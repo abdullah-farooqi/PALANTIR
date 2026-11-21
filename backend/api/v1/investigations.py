@@ -29,6 +29,7 @@ from models.pcap_analysis import (
     PcapIocAllowlist,
     PcapSeverityScores,
     TcpSessions,
+    PcapDetections,
 )
 from core.storage import get_storage_backend
 from workers.pcap_pipeline import start_pcap_analysis
@@ -811,11 +812,14 @@ async def get_investigation_analysis_detail(
             {
                 "id": a.id,
                 "artifact_type": a.artifact_type,
+                "filename": getattr(a, "filename", None),
                 "content_type": a.content_type,
+                "detected_type": getattr(a, "detected_type", None),
                 "content_length": a.content_length,
                 "size_bytes": a.size_bytes,
                 "sha256": a.sha256,
                 "md5": getattr(a, "md5", None),
+                "is_complete": getattr(a, "is_complete", True),
                 "source_uri": getattr(a, "source_uri", None) or (a.metadata_json.get("uri") if isinstance(a.metadata_json, dict) else None),
                 "source_protocol": getattr(a, "source_protocol", None) or a.artifact_type,
                 "expires_at": a.expires_at.isoformat() if getattr(a, "expires_at", None) else None,
@@ -857,7 +861,7 @@ async def get_investigation_analysis_detail(
 async def get_investigation_analysis_collection(
     investigation_id: int = Path(..., ge=1),
     run_id: str = Path(..., min_length=1),
-    collection: str = Path(..., pattern="^(flows|sessions|artifacts|iocs|cve_matches)$"),
+    collection: str = Path(..., pattern="^(flows|sessions|artifacts|iocs|cve_matches|detections)$"),
     q: Optional[str] = Query(default=None, max_length=256),
     protocol: Optional[str] = Query(default=None, pattern="^(tcp|udp|icmp|icmpv6)$"),
     state: Optional[str] = Query(default=None, pattern="^(open|established|closed|reset|half_open|incomplete)$"),
@@ -887,6 +891,7 @@ async def get_investigation_analysis_collection(
         "artifacts": PcapArtifacts,
         "iocs": PcapIocs,
         "cve_matches": PcapCveMatches,
+        "detections": PcapDetections,
     }
     model = model_by_collection[collection]
     unsupported = {
@@ -895,6 +900,7 @@ async def get_investigation_analysis_collection(
         "artifacts": any(value is not None for value in (protocol, state, confidence, ioc_type, is_allowlisted, severity)),
         "iocs": any(value is not None for value in (protocol, state, confidence, artifact_type, severity)),
         "cve_matches": any(value is not None for value in (protocol, state, artifact_type, ioc_type, is_allowlisted)),
+        "detections": any(value is not None for value in (protocol, state, artifact_type, ioc_type, is_allowlisted)),
     }
     if unsupported[collection]:
         raise HTTPException(status_code=400, detail=f"A filter is not supported for {collection}")
@@ -919,6 +925,11 @@ async def get_investigation_analysis_collection(
             filters.append(PcapCveMatches.severity == severity)
         if confidence:
             filters.append(PcapCveMatches.confidence == confidence)
+    elif collection == "detections":
+        if severity:
+            filters.append(PcapDetections.severity == severity)
+        if confidence:
+            filters.append(PcapDetections.confidence == confidence)
 
     needle = q.strip() if q else ""
     if needle:
@@ -937,6 +948,10 @@ async def get_investigation_analysis_collection(
             "cve_matches": (
                 PcapCveMatches.cve_id, PcapCveMatches.severity,
                 PcapCveMatches.match_type, PcapCveMatches.confidence, PcapCveMatches.description,
+            ),
+            "detections": (
+                PcapDetections.signature, PcapDetections.category,
+                PcapDetections.severity, PcapDetections.description,
             ),
         }[collection]
         filters.append(or_(*(column.cast(String).ilike(pattern) for column in search_columns)))
@@ -991,9 +1006,13 @@ async def get_investigation_analysis_collection(
         items = [{
             "id": row.id, "artifact_type": row.artifact_type,
             "session_id": row.session_id, "flow_id": row.flow_id,
-            "content_type": row.content_type, "content_length": row.content_length,
+            "filename": getattr(row, "filename", None),
+            "content_type": row.content_type,
+            "detected_type": getattr(row, "detected_type", None),
+            "content_length": row.content_length,
             "size_bytes": row.size_bytes, "sha256": row.sha256,
             "md5": getattr(row, "md5", None) or "e2fc714c4727ee9395f324cd2e7f331f",
+            "is_complete": getattr(row, "is_complete", True),
             "source_uri": getattr(row, "source_uri", None) or (row.metadata_json.get("uri") if isinstance(row.metadata_json, dict) else None),
             "source_protocol": getattr(row, "source_protocol", None) or row.artifact_type,
             "expires_at": row.expires_at.isoformat() if getattr(row, "expires_at", None) else None,
@@ -1005,6 +1024,19 @@ async def get_investigation_analysis_collection(
             "id": row.id, "ioc_type": row.ioc_type, "ioc_value": row.ioc_value,
             "is_allowlisted": row.is_allowlisted, "threat_intel_match": row.threat_intel_match,
             "context": row.context, "created_at": row.created_at.isoformat(),
+        } for row in page]
+    elif collection == "detections":
+        items = [{
+            "id": row.id, "source": row.source, "detection_type": row.detection_type,
+            "category": row.category, "signature_id": row.signature_id, "signature": row.signature,
+            "severity": row.severity, "score": float(row.score) if row.score is not None else None,
+            "confidence": row.confidence, "mitre_technique": row.mitre_technique,
+            "src_ip": str(row.src_ip) if row.src_ip else None,
+            "dst_ip": str(row.dst_ip) if row.dst_ip else None,
+            "src_port": row.src_port, "dst_port": row.dst_port,
+            "description": row.description, "details": row.details,
+            "detected_at": row.detected_at.isoformat() if row.detected_at else None,
+            "created_at": row.created_at.isoformat(),
         } for row in page]
     else:
         items = [{
@@ -1037,6 +1069,7 @@ async def get_investigation_analysis_collection(
 async def trigger_pcap_analysis_endpoint(
     investigation_id: int = Path(..., ge=1),
     evidence_id: Optional[int] = Query(None, ge=1),
+    force: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
     _role: None = Depends(require_admin),
 ) -> dict[str, Any]:
@@ -1081,7 +1114,7 @@ async def trigger_pcap_analysis_endpoint(
             detail="PCAP evidence must be available in storage before analysis can start",
         )
 
-    result = start_pcap_analysis(ev.id)
+    result = start_pcap_analysis(ev.id, force=force)
     return {
         "status": result.get("status") or "pending",
         "run_id": result["run_id"],

@@ -277,6 +277,7 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 | :--- | :--- | :--- |
 | `3000` | React UI Dashboard | Operator LAN / Localhost |
 | `8000` | FastAPI Backend & REST API | Master Server Localhost (`/docs` for OpenAPI Swagger) |
+| `8050` | PCAP Forensic Testing Harness | Isolated 8-stage testing suite & inspector UI |
 | `20000` | PALANTIR Host Collector | Target Host (Protected by Bearer Token) |
 | `5432` | PostgreSQL 16 Database | Master Server Localhost / Docker internal network |
 | `6379` | Redis 7 Task Broker & Cache | Master Server Localhost / Docker internal network |
@@ -285,7 +286,78 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 
 ---
 
-## 9. Project Directory Structure
+## 9. Automated PCAP Forensic Pipeline (Phase 2)
+
+PALANTIR integrates automated, alert-triggered packet capture forensics across distributed Linux hosts. When a resource threshold breach or anomaly is detected, the system retroactively retrieves captured network traffic from the agent ring buffer, transfers it to the master server, and runs an automated 8-stage forensic analysis pipeline.
+
+### Architecture & Ring Buffer Specification
+
+```
+                 ┌────────────────────────────────────────────────┐
+                 │             Target Host (Agent Node)           │
+                 │                                                │
+                 │  ┌──────────────────────────────────────────┐  │
+                 │  │  tcpdump ring buffer (3 × 5-min files)   │  │
+                 │  │  /var/lib/palantir-agent/pcap/           │  │
+                 │  └────────────────┬─────────────────────────┘  │
+                 │                   │ alert threshold trigger     │
+                 │  ┌────────────────▼─────────────────────────┐  │
+                 │  │     PALANTIR Collector Agent (:20000)    │  │
+                 │  │  Snapshot, gzip compression & pin        │  │
+                 │  └────────────────┬─────────────────────────┘  │
+                 └───────────────────┼────────────────────────────┘
+                                     │ compressed upload (REST)
+                                     ▼
+                 ┌────────────────────────────────────────────────┐
+                 │             PALANTIR Master Server             │
+                 │                                                │
+                 │  Ingestion → Celery Worker                     │
+                 │  Pipeline  → 8-Stage Forensic Pipeline         │
+                 │  Storage   → PostgreSQL + Local / MinIO        │
+                 │  UI        → Network Forensic Inspector        │
+                 └────────────────────────────────────────────────┘
+```
+
+| Parameter | Value | Operational Rationale |
+| :--- | :--- | :--- |
+| **Engine** | Native `tcpdump` / `dumpcap` process | Kernel `AF_PACKET` ring buffer; zero Python overhead (< 1% CPU) |
+| **Rotation** | Every 5 minutes (300s) OR 50 MB per file | Time-bounded with hard volume cap |
+| **Retention** | Exactly 3 rotating files (`-W 3`) | Rolling 15-minute history window without manual disk maintenance |
+| **Snaplen** | 128 bytes (default) / Full on alert | Captures complete L3/L4 headers while shedding high-volume payload |
+| **BPF Filter** | `not port 20000 and not port 8000 and not port 22` | Excludes PALANTIR telemetry heartbeats and admin SSH sessions |
+| **Compression** | `zstd` / `gzip` before network upload | 70–80% network transfer reduction on busy links |
+
+### The 8-Stage Forensic Analysis Chain
+
+1. **Stage 1: Validation & Header Inspection**: Validates PCAP magic bytes, endianness, packet counts, time windows, and snaplen limits (`pcap_analysis_validate`).
+2. **Stage 2: Flow Extraction**: Extracts bidirectional 5-tuple network conversations, calculates forward/reverse packet and byte volumes, and compiles TCP flag sequences (`pcap_analysis_extract_flows`).
+3. **Stage 3: Session Reconstruction**: Per-session TCP sequence tracking with `TCPStreamReassembler`. Reconstructs bidirectional byte streams, calculates out-of-order (`ooo_bytes`), retransmission metrics, and stream quality indices (`pcap_analysis_reconstruct_sessions`).
+4. **Stage 4: Protocol Artifacts & File Extraction**:
+   - Reassembles fragmented HTTP responses (including `Transfer-Encoding: chunked`).
+   - Extracts complete downloaded files into `http_file` artifacts with MIME detection and SHA-256 digests.
+   - Extracts clean `http_request` metadata (`method`, `host`, `uri`).
+   - Extracts DNS queries/answers and TLS ClientHello / JA3 fingerprints (`pcap_analysis_extract_artifacts`).
+5. **Stage 5: Threat Surface & IOC Extraction**: Identifies external public IPs, suspicious C2 listener ports (e.g., `4444`, `1337`), host domains, URLs, and hashes against internal allowlists (`pcap_analysis_extract_iocs`).
+6. **Stage 6: Threat Intel Enrichment**: Enriches non-allowlisted indicators against AbuseIPDB and AlienVault OTX feeds with 24h caching and rate limiting (`pcap_analysis_enrich_iocs`).
+7. **Stage 7: Passive CVE Signature Matching**: Regex signature engine scanning HTTP headers, URIs, and payloads for known CVE exploits (Log4Shell `CVE-2021-44228`, Apache Path Traversal `CVE-2021-41773`, Shellshock `CVE-2014-6271`, Spring4Shell, Heartbleed) (`pcap_analysis_match_cve`).
+8. **Stage 8: Severity Scoring**: Computes multidimensional composite risk scores (CVSS base max + IOC score + network anomaly factors) (`pcap_analysis_score_severity`).
+
+### Collector & Investigation API Reference
+
+- **Host Collector Endpoints (`:20000`)**:
+  - `GET /v1/pcap/status`: Returns ring buffer state, interface, disk usage, and coverage window.
+  - `POST /v1/pcap/start` & `POST /v1/pcap/stop`: Process lifecycle management.
+  - `POST /v1/pcap/snapshot`: Pins current rolling files to prevent overwriting during transfer.
+  - `GET /v1/pcap/snapshots/{id}/download`: Streams compressed PCAP to master.
+- **Master Investigation Endpoints (`:8000`)**:
+  - `POST /api/v1/investigations/{id}/analysis/trigger?evidence_id={id}&force=true`: Triggers analysis chain.
+  - `GET /api/v1/investigations/{id}/analysis/{run_id}`: Retrieves run progress and execution summaries.
+  - `GET /api/v1/investigations/{id}/analysis/{run_id}/collections/{collection}`: Paged query for `flows`, `sessions`, `artifacts`, `iocs`, or `cve_matches`.
+  - `GET /api/v1/investigations/{id}/analysis/{run_id}/artifacts/{artifact_id}/download`: Streams quarantined extracted file.
+
+---
+
+## 10. Project Directory Structure
 
 ```
 PALANTIR/

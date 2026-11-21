@@ -394,6 +394,8 @@ def pcap_analysis_validate(self, evidence_id: int, run_id: str) -> dict[str, Any
         if packet_count == 0:
             raise ValueError("PCAP file contained zero valid IP or Ethernet packets")
 
+        if snaplen >= 0xFFFFFFFF or snaplen <= 0:
+            snaplen = 65535
         payload_available = snaplen > 128
         result = {
             "run_id": run_id,
@@ -687,6 +689,11 @@ class TCPStreamReassembler:
         self.client_stream = bytearray()
         self.server_stream = bytearray()
 
+        self.client_packets = 0
+        self.server_packets = 0
+        self.client_bytes = 0
+        self.server_bytes = 0
+
         self.total_bytes = 0
         self.reassembled_bytes = 0
         self.missing_bytes = 0
@@ -702,7 +709,10 @@ class TCPStreamReassembler:
         payload = pkt.get("payload") or b""
         self.last_activity = ts
 
+        length = pkt.get("length", len(payload))
         if is_client:
+            self.client_packets += 1
+            self.client_bytes += length
             self.client_win = win
             if flags.get("SYN") and not flags.get("ACK"):
                 self.syn_seen = True
@@ -713,6 +723,8 @@ class TCPStreamReassembler:
                 self.state = "established"
                 self.established_time = ts
         else:
+            self.server_packets += 1
+            self.server_bytes += length
             self.server_win = win
             if flags.get("SYN") and flags.get("ACK"):
                 self.syn_ack_seen = True
@@ -885,7 +897,9 @@ def pcap_analysis_reconstruct_sessions(
                     if len(gh_bytes) >= 20:
                         magic = gh_bytes[:4]
                         endian = "<" if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
-                        snaplen_observed = struct.unpack(f"{endian}I", gh_bytes[16:20])[0]
+                        raw_snap = struct.unpack(f"{endian}I", gh_bytes[16:20])[0]
+                        # 0 or 0xFFFFFFFF (4294967295) in PCAP header means unlimited/maximum snapshot length
+                        snaplen_observed = 65535 if (raw_snap == 0 or raw_snap >= 0xFFFFFFFF) else raw_snap
             except Exception:
                 pass
 
@@ -937,6 +951,15 @@ def pcap_analysis_reconstruct_sessions(
                 is_client = (src_ip == sess_entry["client_ip"] and src_port == sess_entry["client_port"])
                 sess_entry["reassembler"].add_packet(pkt, is_client=is_client)
 
+        # Correlate sessions with flows
+        flow_id_by_key: dict[str, int] = {}
+        with get_sync_session() as session:
+            db_flows = session.execute(
+                select(PcapFlows.id, PcapFlows.flow_key).where(PcapFlows.run_id == run_id)
+            ).all()
+            for fid, fkey in db_flows:
+                flow_id_by_key[fkey] = fid
+
         session_rows: list[TcpSessions] = []
         for flow_k, s_data in sessions_map.items():
             r: TCPStreamReassembler = s_data["reassembler"]
@@ -945,7 +968,12 @@ def pcap_analysis_reconstruct_sessions(
             if not r.syn_seen and r.state == "open":
                 r.state = "incomplete"
 
-            quality = (r.reassembled_bytes / r.total_bytes) if r.total_bytes > 0 else 1.0
+            handshake_complete = bool(r.syn_seen and r.syn_ack_seen)
+            is_midstream = bool(not r.syn_seen and r.state != "open")
+            close_reason = "rst" if r.state == "reset" else ("fin" if r.close_time else None)
+            raw_quality = (r.reassembled_bytes / r.total_bytes) if r.total_bytes > 0 else 1.0
+            quality = max(0.0, min(1.0, float(raw_quality)))
+
             truncated = snaplen_observed <= 128
             if snaplen_observed <= 128:
                 confidence = "low"
@@ -957,11 +985,19 @@ def pcap_analysis_reconstruct_sessions(
             row = TcpSessions(
                 run_id=run_id,
                 evidence_id=evidence_id,
+                flow_id=flow_id_by_key.get(flow_k),
                 src_ip=s_data["client_ip"],
                 dst_ip=s_data["server_ip"],
                 src_port=s_data["client_port"],
                 dst_port=s_data["server_port"],
                 state=r.state,
+                close_reason=close_reason,
+                handshake_complete=handshake_complete,
+                is_midstream=is_midstream,
+                client_packets=r.client_packets,
+                server_packets=r.server_packets,
+                client_bytes=r.client_bytes,
+                server_bytes=r.server_bytes,
                 server_isn=r.server_isn,
                 client_isn=r.client_isn,
                 server_win_size=r.server_win,
@@ -1018,6 +1054,38 @@ def pcap_analysis_reconstruct_sessions(
 # Step 4: Forensic Artifact Extraction (HTTP / DNS / TLS)
 # ─────────────────────────────────────────────────────────────────────────────
 
+
+def _detect_magic_type(content: bytes) -> str | None:
+    if not content:
+        return None
+    if content.startswith(b'%PDF'):
+        return 'application/pdf'
+    if content.startswith(b'PK\x03\x04'):
+        return 'application/zip'
+    if content.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if content.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if content.startswith(b'GIF87a') or content.startswith(b'GIF89a'):
+        return 'image/gif'
+    if content.startswith(b'MZ'):
+        return 'application/x-dosexec'
+    if content.startswith(b'\x7fELF'):
+        return 'application/x-executable'
+    if content.startswith(b'<!DOCTYPE html') or content.startswith(b'<html') or content.startswith(b'<!doctype html'):
+        return 'text/html'
+    if content.startswith(b'<?xml'):
+        return 'application/xml'
+    if content.startswith(b'{') or content.startswith(b'['):
+        try:
+            import json
+            json.loads(content[:4096].decode('utf-8', errors='ignore'))
+            return 'application/json'
+        except Exception:
+            pass
+    return None
+
+
 def parse_http_messages(stream: bytes) -> list[dict[str, Any]]:
     """Parse HTTP request and response structures from reassembled stream bytes."""
     results: list[dict[str, Any]] = []
@@ -1073,13 +1141,45 @@ def parse_http_messages(stream: bytes) -> list[dict[str, Any]]:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
             body_start = hdr_end + 4
-            content_len_hdr = headers.get("content-length")
-            try:
-                content_len = int(content_len_hdr) if content_len_hdr else len(stream) - body_start
-            except ValueError:
-                content_len = len(stream) - body_start
 
-            body = stream[body_start:body_start + max(0, min(content_len, 10 * 1024 * 1024))]
+            # Handle chunked transfer encoding or standard content-length
+            te = headers.get("transfer-encoding", "").lower()
+            if "chunked" in te:
+                raw_chunked = stream[body_start:]
+                body_parts = []
+                idx = 0
+                max_bytes = 10 * 1024 * 1024
+                while idx < len(raw_chunked):
+                    line_end = raw_chunked.find(b"\r\n", idx)
+                    if line_end == -1:
+                        break
+                    chunk_hdr = raw_chunked[idx:line_end].strip()
+                    # Chunk header may contain parameters: e.g. "1a; ext=val"
+                    chunk_hex = chunk_hdr.split(b";", 1)[0].strip()
+                    try:
+                        chunk_size = int(chunk_hex, 16)
+                    except ValueError:
+                        break
+                    if chunk_size == 0:
+                        break
+                    chunk_data_start = line_end + 2
+                    chunk_data_end = chunk_data_start + chunk_size
+                    if chunk_data_end > len(raw_chunked):
+                        body_parts.append(raw_chunked[chunk_data_start:])
+                        break
+                    body_parts.append(raw_chunked[chunk_data_start:chunk_data_end])
+                    idx = chunk_data_end + 2  # skip \r\n
+                    if sum(len(p) for p in body_parts) >= max_bytes:
+                        break
+                body = b"".join(body_parts)[:max_bytes]
+            else:
+                content_len_hdr = headers.get("content-length")
+                try:
+                    content_len = int(content_len_hdr) if content_len_hdr else len(stream) - body_start
+                except ValueError:
+                    content_len = len(stream) - body_start
+                body = stream[body_start:body_start + max(0, min(content_len, 10 * 1024 * 1024))]
+
             results.append({
                 "type": "http_response",
                 "status_code": status_code,
@@ -1138,9 +1238,18 @@ def parse_dns_packet(payload: bytes) -> dict[str, Any] | None:
             offset += 10
             rdata_bytes = payload[offset:offset + rdlen]
             offset += rdlen
-            if atype == 1 and rdlen == 4:
+            if atype == 1 and len(rdata_bytes) == 4:
                 import socket
-                rdata = socket.inet_ntoa(rdata_bytes)
+                try:
+                    rdata = socket.inet_ntoa(rdata_bytes)
+                except (OSError, ValueError):
+                    rdata = rdata_bytes.hex()
+            elif atype == 28 and len(rdata_bytes) == 16:
+                import socket
+                try:
+                    rdata = socket.inet_ntop(socket.AF_INET6, rdata_bytes)
+                except (OSError, ValueError):
+                    rdata = rdata_bytes.hex()
             else:
                 rdata = rdata_bytes.hex()
             answers.append({"type": atype, "ttl": ttl, "rdata": rdata})
@@ -1229,7 +1338,12 @@ def pcap_analysis_extract_artifacts(
     run_id: str | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Extract HTTP bodies, DNS metadata, and TLS ClientHello/JA3 records to storage."""
+    """Extract HTTP bodies, DNS metadata, and TLS ClientHello/JA3 records to storage.
+
+    Two-pass approach:
+      Pass 1 (per-packet): DNS, TLS ClientHello/JA3, HTTP requests (usually single-packet).
+      Pass 2 (stream-level): TCP stream reassembly for HTTP responses (often fragmented).
+    """
     if isinstance(prev_result_or_evidence_id, dict):
         evidence_id = prev_result_or_evidence_id.get("evidence_id")
         run_id = prev_result_or_evidence_id.get("run_id", run_id)
@@ -1260,9 +1374,21 @@ def pcap_analysis_extract_artifacts(
 
         pcap_path = settings.PCAP_STORAGE_DIR / evidence.storage_key
 
+        # Preload flows and sessions for linking
+        db_flows = session.execute(
+            select(PcapFlows.id, PcapFlows.flow_key).where(PcapFlows.run_id == run_id)
+        ).all()
+        flow_id_by_key = {fkey: fid for fid, fkey in db_flows}
+
+        db_sessions = session.execute(
+            select(TcpSessions.id, TcpSessions.flow_id).where(TcpSessions.run_id == run_id)
+        ).all()
+        session_id_by_flow_id = {s.flow_id: s.id for s in db_sessions if s.flow_id}
+
     artifacts_to_insert: list[PcapArtifacts] = []
 
     try:
+        # ── PASS 1: Per-Packet — DNS, TLS, HTTP Requests ────────────────────────
         with open_decompressed_pcap(pcap_path) as decompressed_file:
             packet_iterator: Iterator[dict[str, Any]]
             if SCAPY_AVAILABLE:
@@ -1272,9 +1398,18 @@ def pcap_analysis_extract_artifacts(
                             for pkt in reader:
                                 ts = datetime.fromtimestamp(float(pkt.time), timezone.utc)
                                 proto = None
+                                src_ip = None
+                                dst_ip = None
                                 src_port = None
                                 dst_port = None
                                 payload = b""
+
+                                if IP in pkt:
+                                    src_ip = pkt[IP].src
+                                    dst_ip = pkt[IP].dst
+                                elif IPv6 in pkt:
+                                    src_ip = pkt[IPv6].src
+                                    dst_ip = pkt[IPv6].dst
 
                                 if TCP in pkt:
                                     proto = "tcp"
@@ -1291,6 +1426,8 @@ def pcap_analysis_extract_artifacts(
 
                                 yield {
                                     "timestamp": ts,
+                                    "src_ip": src_ip,
+                                    "dst_ip": dst_ip,
                                     "src_port": src_port,
                                     "dst_port": dst_port,
                                     "protocol": proto,
@@ -1317,10 +1454,14 @@ def pcap_analysis_extract_artifacts(
                     dns_info = parse_dns_packet(payload)
                     if dns_info and dns_info.get("query_name"):
                         art_type = "dns_response" if dns_info["is_response"] else "dns_query"
+                        flow_key, _ = normalize_flow_key(pkt.get("src_ip", ""), pkt.get("dst_ip", ""), pkt.get("src_port", 0), pkt.get("dst_port", 0), pkt.get("protocol", "udp"))
+                        f_id = flow_id_by_key.get(flow_key)
                         artifacts_to_insert.append(
                             PcapArtifacts(
                                 run_id=run_id,
                                 evidence_id=evidence_id,
+                                flow_id=f_id,
+                                session_id=session_id_by_flow_id.get(f_id),
                                 artifact_type=art_type,
                                 storage_prefix=staging_prefix,
                                 metadata_json=dns_info,
@@ -1328,26 +1469,32 @@ def pcap_analysis_extract_artifacts(
                             )
                         )
 
-                # 2. TLS ClientHello extraction (Port 443, 8443 or TLS record)
+                # 2. TLS ClientHello extraction (Port 443, 8443 or TLS record header)
                 if proto == "tcp" and (dst_port in (443, 8443) or payload.startswith(b"\x16\x03")):
                     tls_info = parse_tls_client_hello(payload)
                     if tls_info:
+                        flow_key, _ = normalize_flow_key(pkt.get("src_ip", ""), pkt.get("dst_ip", ""), pkt.get("src_port", 0), pkt.get("dst_port", 0), pkt.get("protocol", "tcp"))
+                        f_id = flow_id_by_key.get(flow_key)
+                        s_id = session_id_by_flow_id.get(f_id)
                         artifacts_to_insert.append(
                             PcapArtifacts(
                                 run_id=run_id,
                                 evidence_id=evidence_id,
+                                flow_id=f_id,
+                                session_id=s_id,
                                 artifact_type="tls_client_hello",
                                 storage_prefix=staging_prefix,
                                 metadata_json=tls_info,
                                 size_bytes=len(payload),
                             )
                         )
-                        # Standalone JA3 artifact
                         if tls_info.get("ja3_hash"):
                             artifacts_to_insert.append(
                                 PcapArtifacts(
                                     run_id=run_id,
                                     evidence_id=evidence_id,
+                                    flow_id=f_id,
+                                    session_id=s_id,
                                     artifact_type="tls_ja3",
                                     storage_prefix=staging_prefix,
                                     metadata_json={"ja3_hash": tls_info["ja3_hash"], "ja3_string": tls_info["ja3_string"]},
@@ -1355,40 +1502,292 @@ def pcap_analysis_extract_artifacts(
                                 )
                             )
 
-                # 3. HTTP extraction
+                # 3. HTTP requests only (per-packet pass).
+                # Responses are handled in Pass 2 (stream-level) to handle fragmentation.
                 if proto == "tcp" and (
-                    src_port in (80, 8080, 8000) or dst_port in (80, 8080, 8000)
-                    or payload.startswith(b"GET ") or payload.startswith(b"POST ")
-                    or payload.startswith(b"HTTP/")
+                    payload.startswith(b"GET ") or payload.startswith(b"POST ")
+                    or payload.startswith(b"PUT ") or payload.startswith(b"DELETE ")
+                    or payload.startswith(b"HEAD ") or payload.startswith(b"OPTIONS ")
+                    or payload.startswith(b"PATCH ")
                 ):
                     http_msgs = parse_http_messages(payload)
                     for msg in http_msgs:
+                        if msg.get("type") != "http_request":
+                            continue
                         body_bytes = msg.pop("body", b"")
-                        storage_key = None
-                        sha256_hash = None
-                        if body_bytes:
-                            # Save body payload to storage backend
-                            content_ext = "html" if "html" in msg.get("content_type", "") else "bin"
-                            storage_key, sha256_hash = storage.save_artifact(
-                                prefix=staging_prefix, content=body_bytes, extension=content_ext
-                            )
+                        headers = msg.get("headers") or {}
+                        host = headers.get("host")
+                        uri = msg.get("uri", "/")
+                        source_uri = f"http://{host}{uri}" if host else uri
 
+                        flow_key, _ = normalize_flow_key(pkt.get("src_ip", ""), pkt.get("dst_ip", ""), pkt.get("src_port", 0), pkt.get("dst_port", 0), pkt.get("protocol", "tcp"))
+                        f_id = flow_id_by_key.get(flow_key)
+                        s_id = session_id_by_flow_id.get(f_id)
                         artifacts_to_insert.append(
                             PcapArtifacts(
                                 run_id=run_id,
                                 evidence_id=evidence_id,
-                                artifact_type=msg["type"],
-                                content_type=msg.get("content_type"),
-                                content_length=msg.get("content_length"),
-                                sha256=sha256_hash,
-                                storage_key=storage_key,
+                                flow_id=f_id,
+                                session_id=s_id,
+                                artifact_type="http_request",
+                                content_type=headers.get("content-type") or None,
+                                content_length=len(body_bytes) if body_bytes else None,
+                                sha256=None,
+                                source_uri=source_uri,
+                                source_protocol="http",
+                                storage_key=None,
                                 storage_prefix=staging_prefix,
-                                metadata_json=msg,
+                                metadata_json={
+                                    "method": msg.get("method"),
+                                    "uri": uri,
+                                    "host": host,
+                                    "headers": headers,
+                                },
                                 size_bytes=len(body_bytes),
                             )
                         )
 
-        # Persist artifacts and proceed to next step
+        # ── PASS 2: Stream-Level HTTP Response Extraction ───────────────────────
+        # Reassemble TCP streams and parse complete HTTP responses, including
+        # bodies fragmented across multiple TCP segments.
+        logger.info("Starting stream-level HTTP response extraction for run %s", run_id)
+        http_sessions_map: dict[str, dict[str, Any]] = {}
+
+        try:
+            with open_decompressed_pcap(pcap_path) as decompressed_file2:
+                snaplen_observed = 65535
+                try:
+                    with open(decompressed_file2, "rb") as f_hdr:
+                        gh_bytes = f_hdr.read(24)
+                        if len(gh_bytes) >= 20:
+                            magic = gh_bytes[:4]
+                            endian = "<" if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
+                            raw_snap = struct.unpack(f"{endian}I", gh_bytes[16:20])[0]
+                            snaplen_observed = 65535 if (raw_snap == 0 or raw_snap >= 0xFFFFFFFF) else raw_snap
+                except Exception:
+                    pass
+
+                stream_pkt_iter: Iterator[dict[str, Any]]
+                if SCAPY_AVAILABLE:
+                    try:
+                        def _scapy_stream_iter() -> Iterator[dict[str, Any]]:
+                            with PcapReader(str(decompressed_file2)) as reader:
+                                for pkt in reader:
+                                    if TCP not in pkt:
+                                        continue
+                                    ts = datetime.fromtimestamp(float(pkt.time), timezone.utc)
+                                    src_ip = None
+                                    dst_ip = None
+                                    if IP in pkt:
+                                        src_ip = pkt[IP].src
+                                        dst_ip = pkt[IP].dst
+                                    elif IPv6 in pkt:
+                                        src_ip = pkt[IPv6].src
+                                        dst_ip = pkt[IPv6].dst
+                                    if not src_ip or not dst_ip:
+                                        continue
+                                    tcp_layer = pkt[TCP]
+                                    f_str = str(tcp_layer.flags)
+                                    flags = {
+                                        "FIN": 1 if "F" in f_str else 0,
+                                        "SYN": 1 if "S" in f_str else 0,
+                                        "RST": 1 if "R" in f_str else 0,
+                                        "PSH": 1 if "P" in f_str else 0,
+                                        "ACK": 1 if "A" in f_str else 0,
+                                        "URG": 1 if "U" in f_str else 0,
+                                    }
+                                    payload = bytes(tcp_layer.payload) if tcp_layer.payload else b""
+                                    yield {
+                                        "timestamp": ts,
+                                        "src_ip": src_ip,
+                                        "dst_ip": dst_ip,
+                                        "src_port": tcp_layer.sport,
+                                        "dst_port": tcp_layer.dport,
+                                        "protocol": "tcp",
+                                        "flags": flags,
+                                        "seq": int(tcp_layer.seq),
+                                        "ack": int(tcp_layer.ack),
+                                        "win": int(tcp_layer.window),
+                                        "payload": payload,
+                                    }
+                        stream_pkt_iter = _scapy_stream_iter()
+                    except Exception as scapy_err2:
+                        logger.debug("Scapy stream iter2 failed (%s), using pure-python", scapy_err2)
+                        stream_pkt_iter = _read_pure_python_packets(decompressed_file2)
+                else:
+                    stream_pkt_iter = _read_pure_python_packets(decompressed_file2)
+
+                HTTP_SERVER_PORTS = {80, 8080, 8000, 8888, 8081}
+
+                for pkt in stream_pkt_iter:
+                    if pkt.get("protocol") != "tcp":
+                        continue
+                    src_ip = pkt.get("src_ip") or ""
+                    dst_ip = pkt.get("dst_ip") or ""
+                    src_port = pkt.get("src_port") or 0
+                    dst_port = pkt.get("dst_port") or 0
+
+                    if src_port not in HTTP_SERVER_PORTS and dst_port not in HTTP_SERVER_PORTS:
+                        continue
+
+                    flow_key, _ = normalize_flow_key(src_ip, dst_ip, src_port, dst_port, "tcp")
+                    flags = pkt.get("flags") or {}
+                    is_syn = bool(flags.get("SYN") and not flags.get("ACK"))
+                    is_syn_ack = bool(flags.get("SYN") and flags.get("ACK"))
+
+                    if flow_key not in http_sessions_map:
+                        if is_syn_ack:
+                            client_ip, client_port = dst_ip, dst_port
+                            server_ip, server_port = src_ip, src_port
+                        elif src_port in HTTP_SERVER_PORTS:
+                            client_ip, client_port = dst_ip, dst_port
+                            server_ip, server_port = src_ip, src_port
+                        else:
+                            client_ip, client_port = src_ip, src_port
+                            server_ip, server_port = dst_ip, dst_port
+
+                        http_sessions_map[flow_key] = {
+                            "client_ip": client_ip,
+                            "client_port": client_port,
+                            "server_ip": server_ip,
+                            "server_port": server_port,
+                            "reassembler": TCPStreamReassembler(snaplen=snaplen_observed),
+                        }
+
+                    sess_entry = http_sessions_map[flow_key]
+                    if is_syn:
+                        sess_entry["client_ip"] = src_ip
+                        sess_entry["client_port"] = src_port
+                        sess_entry["server_ip"] = dst_ip
+                        sess_entry["server_port"] = dst_port
+
+                    is_client = (
+                        src_ip == sess_entry["client_ip"]
+                        and src_port == sess_entry["client_port"]
+                    )
+                    sess_entry["reassembler"].add_packet(pkt, is_client=is_client)
+
+            for flow_key, s_data in http_sessions_map.items():
+                r: TCPStreamReassembler = s_data["reassembler"]
+                client_stream_bytes = bytes(r.client_stream)
+                server_stream_bytes = bytes(r.server_stream)
+
+                if not server_stream_bytes:
+                    continue
+
+                # Correlate with request to get host + URI
+                req_msgs = parse_http_messages(client_stream_bytes)
+                req_info = next((m for m in req_msgs if m.get("type") == "http_request"), None)
+                request_host = ""
+                request_uri = "/"
+                if req_info:
+                    request_host = (req_info.get("headers") or {}).get("host", "")
+                    request_uri = req_info.get("uri", "/")
+
+                # Parse responses from server stream
+                resp_msgs = parse_http_messages(server_stream_bytes)
+                for msg in resp_msgs:
+                    if msg.get("type") != "http_response":
+                        continue
+
+                    body_bytes: bytes = msg.pop("body", b"")
+                    headers: dict = msg.get("headers") or {}
+                    content_type_hdr: str = headers.get("content-type", "application/octet-stream")
+                    content_type_clean = content_type_hdr.split(";")[0].strip()
+
+                    source_uri = None
+                    if request_host and request_uri:
+                        source_uri = f"http://{request_host}{request_uri}"
+                    elif request_uri and request_uri != "/":
+                        source_uri = request_uri
+
+                    # Extract filename from Content-Disposition
+                    filename = None
+                    content_disposition = headers.get("content-disposition", "")
+                    if content_disposition:
+                        for part in content_disposition.split(";"):
+                            part = part.strip()
+                            if part.lower().startswith("filename*="):
+                                raw_fn = part[10:].strip()
+                                filename = raw_fn.split("''", 1)[-1] if "\'\'" in raw_fn else raw_fn.strip('"\'')
+                                break
+                            elif part.lower().startswith("filename="):
+                                filename = part[9:].strip().strip('"\'')
+                                break
+
+                    is_binary = not content_type_clean.startswith("text/")
+                    is_download = bool(filename) or (bool(body_bytes) and is_binary)
+                    art_type = "http_file" if (body_bytes and is_download) else "http_response"
+
+                    storage_key = None
+                    sha256_hash = None
+                    if body_bytes:
+                        if filename and "." in filename:
+                            ext = filename.rsplit(".", 1)[-1].lower()[:10]
+                        elif "zip" in content_type_clean:
+                            ext = "zip"
+                        elif "pdf" in content_type_clean:
+                            ext = "pdf"
+                        elif "png" in content_type_clean:
+                            ext = "png"
+                        elif "jpeg" in content_type_clean or "jpg" in content_type_clean:
+                            ext = "jpg"
+                        elif "html" in content_type_clean:
+                            ext = "html"
+                        elif "json" in content_type_clean:
+                            ext = "json"
+                        elif "javascript" in content_type_clean or "js" in content_type_clean:
+                            ext = "js"
+                        elif "xml" in content_type_clean:
+                            ext = "xml"
+                        else:
+                            ext = "bin"
+                        try:
+                            storage_key, sha256_hash = storage.save_artifact(
+                                prefix=staging_prefix, content=body_bytes, extension=ext
+                            )
+                        except Exception as storage_err:
+                            logger.warning("Failed to store artifact body for run %s flow %s: %s", run_id, flow_key, storage_err)
+
+                    f_id = flow_id_by_key.get(flow_key)
+                    s_id = session_id_by_flow_id.get(f_id)
+                    detected = _detect_magic_type(body_bytes) if body_bytes else None
+                    artifacts_to_insert.append(
+                        PcapArtifacts(
+                            run_id=run_id,
+                            evidence_id=evidence_id,
+                            flow_id=f_id,
+                            session_id=s_id,
+                            artifact_type=art_type,
+                            filename=filename,
+                            content_type=content_type_clean if content_type_clean else None,
+                            detected_type=detected,
+                            content_length=len(body_bytes) if body_bytes else msg.get("content_length"),
+                            sha256=sha256_hash,
+                            is_complete=True,
+                            source_uri=source_uri,
+                            source_protocol="http",
+                            storage_key=storage_key,
+                            storage_prefix=staging_prefix,
+                            metadata_json={
+                                **msg,
+                                "filename": filename,
+                                "status_code": msg.get("status_code"),
+                                "flow_key": flow_key,
+                            },
+                            size_bytes=len(body_bytes) if body_bytes else 0,
+                        )
+                    )
+                    logger.info(
+                        "HTTP %s artifact extracted: uri=%s type=%s sha256=%s size=%d",
+                        art_type, source_uri, content_type_clean, sha256_hash, len(body_bytes),
+                    )
+
+        except Exception as stream_exc:
+            logger.warning("Stream-level HTTP extraction failed for run %s: %s", run_id, stream_exc, exc_info=True)
+            # Non-fatal: per-packet extraction (Pass 1) already captured DNS/TLS/requests
+
+        # Persist all artifacts
         with get_sync_session() as session:
             session.execute(delete(PcapArtifacts).where(PcapArtifacts.run_id == run_id))
             for i in range(0, len(artifacts_to_insert), 500):
@@ -1420,7 +1819,6 @@ def pcap_analysis_extract_artifacts(
                 run.error_message = str(exc)[:1000]
                 session.commit()
         raise
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 6: IOC Extraction & Threat Surface Mapping (Milestone 3)
@@ -1525,7 +1923,7 @@ def pcap_analysis_extract_iocs(
 
     candidates: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def add_ioc(ioc_type: str, ioc_val: str, ctx: dict[str, Any]) -> None:
+    def add_ioc(ioc_type: str, ioc_val: str, ctx: dict[str, Any], flow_id: int | None = None, artifact_id: int | None = None) -> None:
         ioc_val = ioc_val.strip()
         if not ioc_val:
             return
@@ -1535,11 +1933,19 @@ def pcap_analysis_extract_iocs(
             candidates[key] = {
                 "ioc_type": ioc_type,
                 "ioc_value": ioc_val,
+                "flow_id": flow_id,
+                "artifact_id": artifact_id,
+                "occurrence_count": 1,
                 "context": ctx,
                 "is_allowlisted": is_allow,
                 "threat_intel_match": {"allowlist_match": match_desc} if match_desc else None,
             }
         else:
+            candidates[key]["occurrence_count"] += 1
+            if not candidates[key]["flow_id"] and flow_id:
+                candidates[key]["flow_id"] = flow_id
+            if not candidates[key]["artifact_id"] and artifact_id:
+                candidates[key]["artifact_id"] = artifact_id
             for k, v in ctx.items():
                 if k not in candidates[key]["context"]:
                     candidates[key]["context"][k] = v
@@ -1553,58 +1959,75 @@ def pcap_analysis_extract_iocs(
         if fl.src_ip:
             ip_str = str(fl.src_ip)
             itype = "ipv6" if ":" in ip_str else "ipv4"
-            add_ioc(itype, ip_str, {"source": "flow", "protocol": fl.protocol, "role": "src"})
+            add_ioc(itype, ip_str, {"source": "flow", "protocol": fl.protocol, "role": "src"}, flow_id=fl.id)
         if fl.dst_ip:
             ip_str = str(fl.dst_ip)
             itype = "ipv6" if ":" in ip_str else "ipv4"
-            add_ioc(itype, ip_str, {"source": "flow", "protocol": fl.protocol, "role": "dst"})
+            add_ioc(itype, ip_str, {"source": "flow", "protocol": fl.protocol, "role": "dst"}, flow_id=fl.id)
         for p in (fl.src_port, fl.dst_port):
             if p and p in SUSPICIOUS_PORTS:
-                add_ioc("port", str(p), {"source": "flow", "protocol": fl.protocol, "flow_key": fl.flow_key})
+                add_ioc("port", str(p), {"source": "flow", "protocol": fl.protocol, "flow_key": fl.flow_key}, flow_id=fl.id)
 
     # 2. Artifact domains, URLs, JA3, Hashes
     for art in artifacts:
         meta = art.metadata_json or {}
+        a_id = art.id
+        f_id = art.flow_id
         if art.artifact_type in ("dns_query", "dns_response"):
             qname = meta.get("query_name")
             if qname:
-                add_ioc("domain", qname, {"source": "dns", "type": art.artifact_type})
+                add_ioc("domain", qname, {"source": "dns", "type": art.artifact_type}, flow_id=f_id, artifact_id=a_id)
             for ans in meta.get("answers") or []:
                 if ans.get("type") == 1 and ans.get("rdata"):
-                    add_ioc("ipv4", ans["rdata"], {"source": "dns_answer", "domain": qname})
+                    add_ioc("ipv4", ans["rdata"], {"source": "dns_answer", "domain": qname}, flow_id=f_id, artifact_id=a_id)
 
         elif art.artifact_type == "tls_client_hello":
             sni = meta.get("sni")
             if sni:
-                add_ioc("domain", sni, {"source": "tls_sni"})
+                add_ioc("domain", sni, {"source": "tls_sni"}, flow_id=f_id, artifact_id=a_id)
             ja3 = meta.get("ja3_hash")
             if ja3:
-                add_ioc("ja3", ja3, {"source": "tls_ja3", "sni": sni})
+                add_ioc("ja3", ja3, {"source": "tls_ja3", "sni": sni}, flow_id=f_id, artifact_id=a_id)
 
         elif art.artifact_type == "tls_ja3":
             ja3 = meta.get("ja3_hash")
             if ja3:
-                add_ioc("ja3", ja3, {"source": "tls_ja3"})
+                add_ioc("ja3", ja3, {"source": "tls_ja3"}, flow_id=f_id, artifact_id=a_id)
 
         elif art.artifact_type == "http_request":
             headers = meta.get("headers") or {}
             host = headers.get("host")
             if host:
                 host_domain = host.split(":")[0].strip()
-                add_ioc("domain", host_domain, {"source": "http_host"})
+                add_ioc("domain", host_domain, {"source": "http_host"}, flow_id=f_id, artifact_id=a_id)
             uri = meta.get("uri")
             if host and uri:
-                add_ioc("url", f"http://{host}{uri}", {"source": "http_request", "method": meta.get("method")})
+                add_ioc("url", f"http://{host}{uri}", {"source": "http_request", "method": meta.get("method")}, flow_id=f_id, artifact_id=a_id)
+
+        elif art.artifact_type in ("http_response", "http_file"):
+            # Extract domain/URL from the source_uri stored on the artifact
+            if art.source_uri:
+                add_ioc("url", art.source_uri, {"source": "http_response", "artifact_type": art.artifact_type}, flow_id=f_id, artifact_id=a_id)
+                # Also extract hostname from the URI
+                try:
+                    parsed_uri = urllib.parse.urlparse(art.source_uri)
+                    if parsed_uri.hostname:
+                        add_ioc("domain", parsed_uri.hostname, {"source": "http_response_host"}, flow_id=f_id, artifact_id=a_id)
+                except Exception:
+                    pass
 
         if art.sha256:
-            add_ioc("sha256", art.sha256, {"source": "artifact", "artifact_type": art.artifact_type})
+            add_ioc("sha256", art.sha256, {"source": "artifact", "artifact_type": art.artifact_type}, flow_id=f_id, artifact_id=a_id)
 
     iocs_to_insert = [
         PcapIocs(
             run_id=run_id,
             evidence_id=evidence_id,
+            flow_id=c.get("flow_id"),
+            artifact_id=c.get("artifact_id"),
             ioc_type=c["ioc_type"],
             ioc_value=c["ioc_value"],
+            occurrence_count=c.get("occurrence_count", 1),
             context=c["context"],
             is_allowlisted=c["is_allowlisted"],
             threat_intel_match=c["threat_intel_match"],
@@ -1964,9 +2387,12 @@ def pcap_analysis_match_cve(
             for hk, hv in (meta.get("headers") or {}).items():
                 scan_strings.append(f"{hk}: {hv}")
 
-        elif art.artifact_type == "http_response":
+        elif art.artifact_type in ("http_response", "http_file"):
             for hk, hv in (meta.get("headers") or {}).items():
                 scan_strings.append(f"{hk}: {hv}")
+            # Also check the source URI for CVE patterns (e.g. path traversal)
+            if art.source_uri:
+                scan_strings.append(art.source_uri)
 
         for text in scan_strings:
             for sig in CVE_SIGNATURES:
@@ -2312,7 +2738,7 @@ def handle_chain_failure(
 # Dispatcher: Entry point for analysis chain
 # ─────────────────────────────────────────────────────────────────────────────
 
-def start_pcap_analysis(evidence_id: int, run_id: str | None = None) -> dict[str, Any]:
+def start_pcap_analysis(evidence_id: int, run_id: str | None = None, force: bool = False) -> dict[str, Any]:
     """Initialize analysis run and launch the Celery task chain through all phases."""
     with get_sync_session() as session:
         evidence = session.execute(
@@ -2346,23 +2772,24 @@ def start_pcap_analysis(evidence_id: int, run_id: str | None = None) -> dict[str
         if active is not None:
             return {"run_id": active.run_id, "reused": True, "status": active.status}
 
-        fingerprint = evidence.sha256 or evidence.collector_sha256
-        if fingerprint:
-            prior = session.execute(
-                select(PcapAnalysisRuns)
-                .join(InvestigationEvidence, InvestigationEvidence.id == PcapAnalysisRuns.evidence_id)
-                .where(
-                    PcapAnalysisRuns.status == "complete",
-                    or_(
-                        InvestigationEvidence.sha256 == fingerprint,
-                        InvestigationEvidence.collector_sha256 == fingerprint,
-                    ),
-                )
-                .order_by(PcapAnalysisRuns.completed_at.desc().nullslast(), PcapAnalysisRuns.id.desc())
-                .limit(1)
-            ).scalar_one_or_none()
-            if prior is not None:
-                return {"run_id": prior.run_id, "reused": True, "status": prior.status}
+        if not force:
+            fingerprint = evidence.sha256 or evidence.collector_sha256
+            if fingerprint:
+                prior = session.execute(
+                    select(PcapAnalysisRuns)
+                    .join(InvestigationEvidence, InvestigationEvidence.id == PcapAnalysisRuns.evidence_id)
+                    .where(
+                        PcapAnalysisRuns.status == "complete",
+                        or_(
+                            InvestigationEvidence.sha256 == fingerprint,
+                            InvestigationEvidence.collector_sha256 == fingerprint,
+                        ),
+                    )
+                    .order_by(PcapAnalysisRuns.completed_at.desc().nullslast(), PcapAnalysisRuns.id.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+                if prior is not None:
+                    return {"run_id": prior.run_id, "reused": True, "status": prior.status}
 
         run_id = run_id or uuid4().hex
 

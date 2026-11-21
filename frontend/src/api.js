@@ -137,8 +137,8 @@ export const api = {
     request(`/investigations/${id}/analysis/${encodeURIComponent(runId)}${qs({ include_records: includeRecords })}`),
   getInvestigationAnalysisCollection: (id, runId, collection, params = {}) =>
     request(`/investigations/${id}/analysis/${encodeURIComponent(runId)}/collections/${encodeURIComponent(collection)}${qs(params)}`),
-  triggerInvestigationAnalysis: (id, evidenceId) =>
-    request(`/investigations/${id}/analysis/trigger${qs({ evidence_id: evidenceId })}`, { method: 'POST' }),
+  triggerInvestigationAnalysis: (id, evidenceId, force = false) =>
+    request(`/investigations/${id}/analysis/trigger${qs({ evidence_id: evidenceId, force })}`, { method: 'POST' }),
   investigationAnalysisArtifactDownloadUrl: (id, runId, artifactId) =>
     `${BASE}/investigations/${id}/analysis/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}/download`,
   getPivotForensics: (query, iocType = null, runId = null, investigationId = null) =>

@@ -952,7 +952,7 @@ async def test_investigation_pcap_analysis_api(
     # 1. Trigger endpoint
     monkeypatch.setattr(
         "api.v1.investigations.start_pcap_analysis",
-        lambda _ev_id: {"run_id": "new-test-run-id", "reused": False, "status": "pending"},
+        lambda _ev_id, force=False: {"run_id": "new-test-run-id", "reused": False, "status": "pending"},
     )
     trigger_resp = await client.post(f"/api/v1/investigations/{investigation_id}/analysis/trigger")
     assert trigger_resp.status_code == 202

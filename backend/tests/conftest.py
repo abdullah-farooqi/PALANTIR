@@ -44,6 +44,7 @@ def initialize_test_database():
         "20261116_pcap_manifest_contract.sql",
         "20261117_pcap_engine_enrichment.sql",
         "20261118_pcap_threat_intel_cache.sql",
+        "20261126_schema_sync.sql",
     ):
         migration_path = migrations_dir / migration_name
         if not migration_path.exists():

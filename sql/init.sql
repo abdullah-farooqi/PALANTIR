@@ -455,10 +455,10 @@ CREATE TABLE IF NOT EXISTS pcap_analysis_runs (
     step_progress       JSONB DEFAULT NULL,
     rollback_id         VARCHAR(64) DEFAULT NULL,
     exit_code           VARCHAR(32) DEFAULT NULL,
-    purged_scratch_files INT DEFAULT 0,
-    snaplen             INT DEFAULT 65535,
+    purged_scratch_files INT NOT NULL DEFAULT 0,
+    snaplen             BIGINT DEFAULT 65535,
     is_truncated        BOOLEAN NOT NULL DEFAULT FALSE,
-    engine_versions     JSONB NOT NULL DEFAULT '{"suricata": "7.0.2", "zeek": "6.0.4", "ruleset": "v4.12", "engine_version": "v2.4"}',
+    engine_versions     JSONB NOT NULL DEFAULT '{}',
     CONSTRAINT ck_pcap_analysis_runs_evidence_inv
         CHECK (evidence_id IS NOT NULL AND investigation_id IS NOT NULL)
 );
@@ -476,8 +476,8 @@ CREATE TABLE IF NOT EXISTS pcap_flows (
     dst_ip              INET NOT NULL,
     src_port            INT CHECK (src_port >= 0 AND src_port <= 65535),
     dst_port            INT CHECK (dst_port >= 0 AND dst_port <= 65535),
-    protocol            VARCHAR(8) NOT NULL CHECK (protocol IN ('tcp', 'udp', 'icmp', 'icmpv6')),
-    flow_key            VARCHAR(128) NOT NULL,
+    protocol            VARCHAR(8) NOT NULL CHECK (protocol IN ('tcp', 'udp', 'icmp', 'icmpv6', 'sctp', 'gre', 'esp', 'other')),
+    flow_key            VARCHAR(256) NOT NULL,
     packet_count        INT NOT NULL DEFAULT 0 CHECK (packet_count >= 0),
     byte_count          BIGINT NOT NULL DEFAULT 0 CHECK (byte_count >= 0),
     first_seen          TIMESTAMPTZ NOT NULL,
@@ -507,16 +507,24 @@ CREATE TABLE IF NOT EXISTS tcp_sessions (
     id                  BIGSERIAL PRIMARY KEY,
     run_id              VARCHAR(64) NOT NULL REFERENCES pcap_analysis_runs(run_id) ON DELETE CASCADE,
     evidence_id         INT NOT NULL REFERENCES investigation_evidence(id) ON DELETE CASCADE,
+    flow_id             BIGINT REFERENCES pcap_flows(id) ON DELETE SET NULL,
     src_ip              INET NOT NULL,
     dst_ip              INET NOT NULL,
     src_port            INT NOT NULL CHECK (src_port >= 0 AND src_port <= 65535),
     dst_port            INT NOT NULL CHECK (dst_port >= 0 AND dst_port <= 65535),
     state               VARCHAR(16) NOT NULL DEFAULT 'open'
-                        CHECK (state IN ('open', 'established', 'closed', 'reset', 'half_open', 'incomplete')),
+                        CHECK (state IN ('open', 'established', 'closed', 'reset', 'half_open', 'incomplete', 'timed_out')),
+    close_reason        VARCHAR(16),
+    handshake_complete  BOOLEAN NOT NULL DEFAULT FALSE,
+    is_midstream        BOOLEAN NOT NULL DEFAULT FALSE,
     server_isn          BIGINT,
     client_isn          BIGINT,
     server_win_size     INT,
     client_win_size     INT,
+    client_packets      INT NOT NULL DEFAULT 0,
+    server_packets      INT NOT NULL DEFAULT 0,
+    client_bytes        BIGINT NOT NULL DEFAULT 0,
+    server_bytes        BIGINT NOT NULL DEFAULT 0,
     total_bytes         BIGINT NOT NULL DEFAULT 0,
     reassembled_bytes   BIGINT NOT NULL DEFAULT 0,
     missing_bytes       BIGINT NOT NULL DEFAULT 0,
@@ -528,7 +536,7 @@ CREATE TABLE IF NOT EXISTS tcp_sessions (
     established_time    TIMESTAMPTZ,
     close_time          TIMESTAMPTZ,
     last_activity       TIMESTAMPTZ,
-    snaplen             INT NOT NULL,
+    snaplen             BIGINT NOT NULL DEFAULT 65535,
     payload_truncated   BOOLEAN NOT NULL DEFAULT FALSE,
     confidence          VARCHAR(8) NOT NULL DEFAULT 'high'
                         CHECK (confidence IN ('high', 'medium', 'low')),
@@ -551,13 +559,17 @@ CREATE TABLE IF NOT EXISTS pcap_artifacts (
     run_id              VARCHAR(64) NOT NULL REFERENCES pcap_analysis_runs(run_id) ON DELETE CASCADE,
     evidence_id         INT NOT NULL REFERENCES investigation_evidence(id) ON DELETE CASCADE,
     artifact_type       VARCHAR(32) NOT NULL
-                        CHECK (artifact_type IN ('http_request', 'http_response', 'dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_certificate', 'tls_ja3')),
+                        CHECK (artifact_type IN ('http_request', 'http_response', 'http_file', 'dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_certificate', 'tls_ja3', 'tls_ja3s', 'ftp_file', 'smb_file', 'smtp_attachment')),
     session_id          BIGINT REFERENCES tcp_sessions(id) ON DELETE SET NULL,
     flow_id             BIGINT REFERENCES pcap_flows(id) ON DELETE SET NULL,
+    filename            VARCHAR(512),
     content_type        VARCHAR(255),
+    detected_type       VARCHAR(255),
     content_length      BIGINT CHECK (content_length IS NULL OR content_length >= 0),
     sha256              VARCHAR(64),
     md5                 VARCHAR(32),
+    is_complete         BOOLEAN NOT NULL DEFAULT TRUE,
+    extraction_error    TEXT,
     source_uri          VARCHAR(1024),
     source_protocol     VARCHAR(32),
     expires_at          TIMESTAMPTZ,
@@ -585,6 +597,7 @@ CREATE TABLE IF NOT EXISTS pcap_ioc_allowlist (
     id                  SERIAL PRIMARY KEY,
     ioc_type            VARCHAR(32) NOT NULL,
     pattern             VARCHAR(512) NOT NULL,
+    match_type          VARCHAR(16) NOT NULL DEFAULT 'exact',
     description         TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -596,8 +609,11 @@ CREATE TABLE IF NOT EXISTS pcap_iocs (
     id                  SERIAL PRIMARY KEY,
     run_id              VARCHAR(64) NOT NULL REFERENCES pcap_analysis_runs(run_id) ON DELETE CASCADE,
     evidence_id         INTEGER NOT NULL REFERENCES investigation_evidence(id) ON DELETE CASCADE,
+    flow_id             BIGINT REFERENCES pcap_flows(id) ON DELETE SET NULL,
+    artifact_id         BIGINT REFERENCES pcap_artifacts(id) ON DELETE SET NULL,
     ioc_type            VARCHAR(32) NOT NULL,
     ioc_value           VARCHAR(512) NOT NULL,
+    occurrence_count    INT NOT NULL DEFAULT 1,
     context             JSONB NOT NULL DEFAULT '{}',
     is_allowlisted      BOOLEAN NOT NULL DEFAULT FALSE,
     threat_intel_match  JSONB,
@@ -669,7 +685,7 @@ CREATE TABLE IF NOT EXISTS pcap_severity_scores (
     composite_weights   JSONB NOT NULL DEFAULT '{}',
     calculated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT ck_pcap_severity_overall CHECK (overall_score >= 0.0 AND overall_score <= 10.0),
-    CONSTRAINT ck_pcap_severity_level CHECK (overall_severity IN ('low', 'medium', 'high', 'critical'))
+    CONSTRAINT ck_pcap_severity_level CHECK (overall_severity IN ('none', 'low', 'medium', 'high', 'critical'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_pcap_severity_run ON pcap_severity_scores(run_id);
@@ -680,3 +696,33 @@ CREATE INDEX IF NOT EXISTS idx_pcap_severity_level ON pcap_severity_scores(overa
 
 
 
+
+-- PCAP Detections (Suricata, Zeek, Heuristic)
+CREATE TABLE IF NOT EXISTS pcap_detections (
+    id                  BIGSERIAL PRIMARY KEY,
+    run_id              VARCHAR(64) NOT NULL REFERENCES pcap_analysis_runs(run_id) ON DELETE CASCADE,
+    evidence_id         INTEGER NOT NULL REFERENCES investigation_evidence(id) ON DELETE CASCADE,
+    flow_id             BIGINT REFERENCES pcap_flows(id) ON DELETE SET NULL,
+    session_id          BIGINT REFERENCES tcp_sessions(id) ON DELETE SET NULL,
+    source              VARCHAR(16) NOT NULL CHECK (source IN ('suricata', 'zeek', 'heuristic')),
+    detection_type      VARCHAR(16) NOT NULL CHECK (detection_type IN ('signature_alert', 'anomaly', 'behavioral')),
+    category            VARCHAR(64),
+    signature_id        VARCHAR(64),
+    signature           VARCHAR(512),
+    severity            VARCHAR(16) NOT NULL CHECK (severity IN ('info', 'low', 'medium', 'high', 'critical')),
+    score               NUMERIC(3, 1) CHECK (score IS NULL OR (score >= 0.0 AND score <= 10.0)),
+    confidence          VARCHAR(16) NOT NULL DEFAULT 'medium' CHECK (confidence IN ('low', 'medium', 'high')),
+    mitre_technique     VARCHAR(16),
+    src_ip              INET,
+    dst_ip              INET,
+    src_port            INT,
+    dst_port            INT,
+    description         TEXT,
+    details             JSONB NOT NULL DEFAULT '{}',
+    detected_at         TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_pcap_detections_ports CHECK ((src_port IS NULL OR (src_port >= 0 AND src_port <= 65535)) AND (dst_port IS NULL OR (dst_port >= 0 AND dst_port <= 65535)))
+);
+
+CREATE INDEX IF NOT EXISTS idx_pcap_detections_run_sev ON pcap_detections(run_id, severity);
+CREATE INDEX IF NOT EXISTS idx_pcap_detections_category ON pcap_detections(category);

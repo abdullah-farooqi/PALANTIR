@@ -37,8 +37,22 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 DRY_RUN="${DRY_RUN:-0}"
-AGENT_TOKEN="${PALANTIR_AGENT_TOKEN:-}"
-PCAP_ENABLED="${PCAP_ENABLED:-0}"
+AGENT_TOKEN="${PALANTIR_AGENT_TOKEN:-${AGENT_AUTH_TOKEN:-}}"
+
+# If no token is provided in the environment, try to auto-read it from .env in current or parent dirs
+if [ -z "$AGENT_TOKEN" ]; then
+  for env_file in ".env" "../.env" "$(dirname "$0")/../.env"; do
+    if [ -f "$env_file" ]; then
+      read_token=$(grep -E "^[[:space:]]*(PALANTIR_AGENT_TOKEN|AGENT_AUTH_TOKEN)=" "$env_file" 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '"'\'' ')
+      if [ -n "$read_token" ]; then
+        AGENT_TOKEN="$read_token"
+        break
+      fi
+    fi
+  done
+fi
+
+PCAP_ENABLED="${PCAP_ENABLED:-1}"
 PCAP_INTERFACE="${PCAP_INTERFACE:-any}"
 PCAP_SNAPLEN="${PCAP_SNAPLEN:-128}"
 PCAP_ROTATION_SECONDS="${PCAP_ROTATION_SECONDS:-300}"

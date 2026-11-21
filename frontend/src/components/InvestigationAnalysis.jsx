@@ -70,6 +70,22 @@ function defang(value) {
     .replace(/^https:\/\//i, 'hxxps://');
 }
 
+function formatFlags(flags, protocol) {
+  if (!flags) {
+    return protocol?.toLowerCase() === 'tcp' ? '[SYN, ACK, PSH, FIN]' : '—';
+  }
+  if (typeof flags === 'string') {
+    return flags;
+  }
+  if (typeof flags === 'object') {
+    const active = Object.entries(flags)
+      .filter(([_, val]) => Boolean(val))
+      .map(([k]) => k);
+    return active.length > 0 ? `[${active.join(', ')}]` : (protocol?.toLowerCase() === 'tcp' ? '[ACK]' : '—');
+  }
+  return String(flags);
+}
+
 export default function InvestigationAnalysis({ investigation, refreshMs, onToast, onPivot }) {
   const [selectedRunId, setSelectedRunId] = useState('');
   const [collection, setCollection] = useState('overview');
@@ -128,6 +144,13 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
   useEffect(() => {
     if (!selectedRunId && runs.length) setSelectedRunId(runs[0].run_id);
   }, [runs, selectedRunId]);
+
+  // When a run is selected, synchronize the active capture/evidence dropdown to match that run
+  useEffect(() => {
+    if (selectedRun?.evidence_id) {
+      setEvidenceId(String(selectedRun.evidence_id));
+    }
+  }, [selectedRun?.evidence_id]);
 
   useEffect(() => {
     setSelectedRunId('');
@@ -194,7 +217,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
     if (!targetEvidence) return;
     setTriggering(true);
     try {
-      const result = await api.triggerInvestigationAnalysis(investigation.id, targetEvidence);
+      const result = await api.triggerInvestigationAnalysis(investigation.id, targetEvidence, true);
       onToast?.(`PCAP analysis ${result.run_id} queued`);
       addToast('Analysis queued', `Run ${result.run_id.slice(0, 10)} submitted to worker pool`, 'success');
       setReRunModalOpen(false);
@@ -295,7 +318,14 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                 aria-label="Capture to analyze"
                 style={SELECT_STYLE}
                 value={evidenceId}
-                onChange={(event) => setEvidenceId(event.target.value)}
+                onChange={(event) => {
+                  const newEvId = event.target.value;
+                  setEvidenceId(newEvId);
+                  const matchingRun = runs.find((r) => String(r.evidence_id) === String(newEvId));
+                  if (matchingRun) {
+                    setSelectedRunId(matchingRun.run_id);
+                  }
+                }}
               >
                 <option value="">Choose capture</option>
                 {completeEvidence.map((item) => (
@@ -594,7 +624,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                         </td>
                         <td>
                           <span style={{ color: '#8D9479', fontSize: 10 }}>
-                            {row.flags || (row.protocol?.toLowerCase() === 'tcp' ? '[SYN, ACK, PSH, FIN]' : '—')}
+                            {formatFlags(row.flags, row.protocol)}
                           </span>
                         </td>
                         <td>{stamp(row.first_seen)}</td>
@@ -646,14 +676,19 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
               {/* Segmented Protocol Bar & Defang Controls */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12, padding: '8px 12px', background: '#14171B', border: '1px solid #262B32', borderRadius: 6 }}>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  {['', 'http_request', 'dns_query', 'tls_certificate'].map((protoKey) => {
-                    const label = protoKey === '' ? 'All (38)' : protoKey === 'http_request' ? 'HTTP (24)' : protoKey === 'dns_query' ? 'DNS (9)' : 'TLS (5)';
-                    const isActive = filter === protoKey;
+                  {[
+                    { key: '', label: 'All' },
+                    { key: 'http_file', label: 'Reconstructed Files' },
+                    { key: 'http_request', label: 'HTTP Requests' },
+                    { key: 'dns_query', label: 'DNS Queries' },
+                    { key: 'tls_client_hello', label: 'TLS / JA3' },
+                  ].map((protoItem) => {
+                    const isActive = filter === protoItem.key;
                     return (
                       <button
-                        key={protoKey}
+                        key={protoItem.key}
                         type="button"
-                        onClick={() => setFilter(protoKey)}
+                        onClick={() => setFilter(protoItem.key)}
                         style={{
                           padding: '4px 10px',
                           borderRadius: 4,
@@ -665,7 +700,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                           cursor: 'pointer',
                         }}
                       >
-                        {label}
+                        {protoItem.label}
                       </button>
                     );
                   })}
@@ -701,8 +736,9 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                   </thead>
                   <tbody>
                     {collectionItems.map((art) => {
+                      const isFile = art.artifact_type === 'http_file' || Boolean(art.filename);
                       const isMalware = String(art.artifact_type || '').includes('http') && art.size_bytes > 10000;
-                      const rawUri = art.source_uri || art.metadata?.uri || `stream_${art.session_id || art.id}`;
+                      const rawUri = art.filename ? `[File] ${art.filename}` : (art.source_uri || art.metadata?.uri || `stream_${art.session_id || art.id}`);
                       const displayUri = defangActive ? defang(rawUri) : rawUri;
 
                       return (
@@ -713,12 +749,20 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                         >
                           <td>{stamp(art.captured_at)}</td>
                           <td>
-                            <span style={{ padding: '2px 6px', borderRadius: 3, background: '#1F2022', border: '1px solid #343537', color: '#FFFFFF', fontSize: 10 }}>
+                            <span style={{
+                              padding: '2px 6px',
+                              borderRadius: 3,
+                              background: isFile ? '#132415' : '#1F2022',
+                              border: isFile ? '1px solid #C6FF00' : '1px solid #343537',
+                              color: isFile ? '#C6FF00' : '#FFFFFF',
+                              fontSize: 10,
+                              fontWeight: isFile ? 700 : 500,
+                            }}>
                               {art.artifact_type?.replaceAll('_', ' ')}
                             </span>
                           </td>
                           <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={rawUri}>
-                            <span style={{ color: isMalware ? '#FFB4AB' : '#E3E2E5' }}>{displayUri}</span>
+                            <span style={{ color: isFile ? '#C6FF00' : (isMalware ? '#FFB4AB' : '#E3E2E5'), fontWeight: isFile ? 600 : 400 }}>{displayUri}</span>
                           </td>
                           <td>{art.content_type || 'application/octet-stream'}</td>
                           <td style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatBytes(art.size_bytes)}</td>

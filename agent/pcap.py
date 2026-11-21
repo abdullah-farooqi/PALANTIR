@@ -203,8 +203,13 @@ class PCapManager:
                 self._last_error = "tcpdump is not installed in the collector image"
                 return False
             try:
-                self.storage_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-                self._pins_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                self.storage_dir.mkdir(parents=True, exist_ok=True, mode=0o1777)
+                self._pins_dir.mkdir(parents=True, exist_ok=True, mode=0o1777)
+                # tcpdump drops privileges to uid 'tcpdump' after opening the interface,
+                # so the storage directory must be world-writable. chmod fixes dirs
+                # that already exist with wrong permissions from a previous run.
+                self.storage_dir.chmod(0o1777)
+                self._pins_dir.chmod(0o1777)
             except OSError as exc:
                 self._last_error = f"PCAP storage is not writable: {exc}"
                 return False

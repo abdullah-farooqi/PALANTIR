@@ -17,10 +17,11 @@ export default function AnalysisOverviewLifecycle({
   // 1. RUNNING STATE
   if (status === 'running') {
     const activeStep = stepProgress?.step || 'reassemble_sessions';
-    const activePct = stepProgress?.pct ?? 64;
-    const indexed = stepProgress?.streams_indexed ?? 412;
-    const totalStreams = stepProgress?.streams_total ?? 640;
-    const elapsed = stepProgress?.elapsed_seconds ?? 14.1;
+    // When live stepProgress pct is not yet reported by backend, show dynamic calculating progress instead of hardcoded 64%
+    const activePct = stepProgress?.pct != null ? stepProgress.pct : null;
+    const indexed = stepProgress?.streams_indexed != null ? stepProgress.streams_indexed : 'Analyzing';
+    const totalStreams = stepProgress?.streams_total != null ? stepProgress.streams_total : 'streams';
+    const elapsed = stepProgress?.elapsed_seconds ?? 'In progress';
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, fontFamily: "'Space Grotesk', sans-serif" }}>
@@ -159,14 +160,14 @@ export default function AnalysisOverviewLifecycle({
                     <span style={{ fontSize: 9, color: '#C6FF00', fontWeight: 700, fontFamily: "'JetBrains Mono', monospace" }}>ACTIVE</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#BFC7D5', fontFamily: "'JetBrains Mono', monospace" }}>
-                    <span>Reassembling TCP streams…</span>
-                    <span style={{ color: '#C6FF00' }}>{activePct}%</span>
+                    <span>Reassembling TCP streams &amp; extracting payloads…</span>
+                    <span style={{ color: '#C6FF00' }}>{activePct != null ? `${activePct}%` : 'Crunching segments…'}</span>
                   </div>
                   <div style={{ width: '100%', height: 4, background: '#0D0E10', borderRadius: 2, overflow: 'hidden' }}>
-                    <div style={{ width: `${activePct}%`, height: '100%', background: '#C6FF00' }} />
+                    <div style={{ width: `${activePct ?? 100}%`, height: '100%', background: '#C6FF00', animation: activePct == null ? 'pulse 1.2s infinite' : 'none' }} />
                   </div>
                   <span style={{ fontSize: 9, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
-                    {indexed}/{totalStreams} TCP streams indexed · {elapsed}s elapsed
+                    {typeof indexed === 'number' ? `${indexed}/${totalStreams} TCP streams indexed` : 'Reconstructing bidirectional TCP byte streams'} · {typeof elapsed === 'number' ? `${elapsed}s elapsed` : 'Active'}
                   </span>
                 </div>
 
