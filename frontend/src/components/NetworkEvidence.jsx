@@ -5,6 +5,8 @@ import { formatBytes, formatDateTime, formatDuration, formatNumber } from '../li
 import { CAN_WRITE } from '../lib/role';
 import { ErrorLine, Spinner } from './ui';
 import InvestigationAnalysis from './InvestigationAnalysis';
+import InvestigationTimeline from './analysis/InvestigationTimeline';
+import { historySummary, trimNote } from '../lib/analysis';
 
 function statusStyle(status) {
   if (status === 'complete') return { color: '#39e569', borderColor: '#1a4224' };
@@ -17,14 +19,17 @@ function statusStyle(status) {
 
 function Status({ value }) {
   const style = statusStyle(value);
-  return <span style={{ ...style, display: 'inline-block', border: '1px solid', borderRadius: 4, padding: '3px 6px', textTransform: 'uppercase', fontSize: 10, fontWeight: 700, whiteSpace: 'nowrap' }}>{value?.replaceAll('_', ' ') || 'unknown'}</span>;
+  return <span style={{ ...style, display: 'inline-block', border: '1px solid', borderRadius: 4, padding: '3px 6px', textTransform: 'uppercase', fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap' }}>{value?.replaceAll('_', ' ') || 'unknown'}</span>;
 }
 
-export default function NetworkEvidence({ investigation, refreshMs, showAnalysis = false }) {
+export default function NetworkEvidence({ investigation, refreshMs, showAnalysis = false, onPivot }) {
   const [busyAction, setBusyAction] = useState('');
   const [retrying, setRetrying] = useState(() => new Set());
   const [actionMessage, setActionMessage] = useState('');
   const [actionError, setActionError] = useState('');
+  const [focusEvidence, setFocusEvidence] = useState(null);
+  const [analysing, setAnalysing] = useState(null);
+  const [historyMinutes, setHistoryMinutes] = useState('');
   const evidenceState = usePolling(
     () => api.getInvestigationEvidence(investigation.id),
     [investigation.id],
@@ -39,6 +44,7 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
   );
   const items = evidenceState.data?.items || [];
   const capture = captureState.data;
+  const history = historySummary(capture?.history);
 
   async function runCaptureAction(action) {
     setBusyAction(action);
@@ -54,7 +60,7 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
         setActionMessage('Packet capture stopped.');
         captureState.refresh();
       } else {
-        const result = await api.captureInvestigationEvidence(investigation.id);
+        const result = await api.captureInvestigationEvidence(investigation.id, historyMinutes);
         setActionMessage(result.queued_files ? `Snapshot queued for ${result.queued_files} file${result.queued_files === 1 ? '' : 's'}.` : 'No capture files were available. Check the capture status or try again later.');
         evidenceState.refresh();
       }
@@ -62,6 +68,21 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
       setActionError(error.message || 'Capture action failed.');
     } finally {
       setBusyAction('');
+    }
+  }
+
+  async function analyse(fileId) {
+    setAnalysing(fileId);
+    setActionMessage('');
+    setActionError('');
+    try {
+      await api.triggerInvestigationAnalysis(investigation.id, fileId, false);
+      setActionMessage(`Analysis of evidence #${fileId} queued.`);
+      evidenceState.refresh();
+    } catch (error) {
+      setActionError(error.message || 'Could not start the analysis.');
+    } finally {
+      setAnalysing(null);
     }
   }
 
@@ -117,6 +138,13 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
             <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
               {capture?.running ? (
                 <>
+                  {history && (
+                    <select aria-label="How much history to capture" value={historyMinutes} onChange={(event) => setHistoryMinutes(event.target.value)} disabled={Boolean(busyAction)} style={{ minHeight: 36, padding: '0 8px', border: '1px solid #30363d', borderRadius: 4, background: '#101215', color: '#dce0e4', fontSize: 11 }}>
+                      <option value="">All kept history</option>
+                      <option value="15">Last 15 minutes</option>
+                      <option value="30">Last 30 minutes</option>
+                    </select>
+                  )}
                   <button type="button" className="btn sm" onClick={() => runCaptureAction('snapshot')} disabled={Boolean(busyAction)} style={{ minHeight: 36 }}>
                     {busyAction === 'snapshot' ? 'Queuing snapshot…' : 'Capture snapshot'}
                   </button>
@@ -136,16 +164,30 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
         {capture && !captureState.error && (
           <div style={{ display: 'flex', gap: '8px 22px', flexWrap: 'wrap', marginTop: 10, color: '#aab3ac', fontSize: 11 }}>
             <span>Snap length: {capture.snaplen == null ? '—' : `${formatNumber(capture.snaplen, 0)} bytes`}</span>
-            <span>Retained: {capture.retained_bytes == null ? '—' : formatBytes(capture.retained_bytes)}</span>
-            <span>Files: {capture.file_count == null ? '—' : formatNumber(capture.file_count, 0)}</span>
-            <span>Coverage: {capture.coverage_seconds == null ? '—' : formatDuration(capture.coverage_seconds * 1000)}</span>
+            {history ? (
+              <>
+                <span>History kept: {history.kept}</span>
+                <span>{history.full}</span>
+                <span>Space used: {history.space}</span>
+              </>
+            ) : (
+              <>
+                <span>Retained: {capture.retained_bytes == null ? '—' : formatBytes(capture.retained_bytes)}</span>
+                <span>Files: {capture.file_count == null ? '—' : formatNumber(capture.file_count, 0)}</span>
+                <span>Coverage: {capture.coverage_seconds == null ? '—' : formatDuration(capture.coverage_seconds * 1000)}</span>
+              </>
+            )}
           </div>
         )}
+        {history?.warning && <div role="status" style={{ marginTop: 8, color: '#fbbf24', fontSize: 11 }}>{history.warning}</div>}
+        {capture && !captureState.error && !history && <div style={{ marginTop: 8, color: '#fbbf24', fontSize: 11 }}>This host runs an older collector, which keeps only its last few capture files. Update it to keep an hour of history.</div>}
         {captureState.error && <div role="status" style={{ marginTop: 8, color: '#fca5a5', fontSize: 11 }}>Collector status is unavailable: {captureState.error}</div>}
         {capture?.last_error && <div role="status" style={{ marginTop: 8, color: '#fbbf24', fontSize: 11 }}>{capture.last_error}</div>}
         {actionMessage && <div role="status" style={{ marginTop: 8, color: '#a3c4aa', fontSize: 11 }}>{actionMessage}</div>}
         {actionError && <div role="alert" style={{ marginTop: 8, color: '#fca5a5', fontSize: 11 }}>{actionError}</div>}
       </div>
+
+      <InvestigationTimeline investigation={investigation} />
 
       {evidenceState.error && <ErrorLine>{evidenceState.error}</ErrorLine>}
       {evidenceState.loading && !evidenceState.data ? (
@@ -172,10 +214,11 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
                 <tr key={item.file_id} style={{ borderBottom: '1px solid #1c2820', color: '#d8dee9', verticalAlign: 'top' }}>
                   <td style={{ padding: '10px', maxWidth: 260, overflowWrap: 'anywhere', fontFamily: 'JetBrains Mono, monospace' }}>
                     {item.filename || (item.status === 'unavailable' ? 'Capture unavailable' : item.status === 'failed' ? 'Capture transfer failed' : `Evidence #${item.file_id}`)}
+                    {item.trim && <div title={trimNote(item.trim)} style={{ marginTop: 5, color: '#fbbf24', fontFamily: 'inherit' }}>{item.trim.connections_cut ? `Trimmed history · ${formatNumber(item.trim.connections_cut, 0)} connection${item.trim.connections_cut === 1 ? '' : 's'} cut` : 'Older history · nothing cut'}</div>}
                     {item.error_message && <div style={{ marginTop: 5, color: '#9aa39c', fontFamily: 'inherit', lineHeight: 1.4 }}>{item.error_message}</div>}
                     {item.collector_file_id && <details style={{ marginTop: 6, fontFamily: 'inherit' }}>
                       <summary style={{ color: '#9aa39c', cursor: 'pointer' }}>Capture metadata</summary>
-                      <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 10px', margin: '7px 0 0', fontFamily: 'JetBrains Mono, monospace', fontSize: 10, overflowWrap: 'anywhere' }}>
+                      <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 10px', margin: '7px 0 0', fontFamily: 'JetBrains Mono, monospace', fontSize: 11, overflowWrap: 'anywhere' }}>
                         <dt>Trigger</dt><dd style={{ margin: 0 }}>{item.capture_trigger_type || '—'}</dd>
                         <dt>Interface</dt><dd style={{ margin: 0 }}>{item.capture_interface || '—'}</dd>
                         <dt>Snap length</dt><dd style={{ margin: 0 }}>{item.snaplen == null ? '—' : `${formatNumber(item.snaplen, 0)} bytes`}</dd>
@@ -192,7 +235,19 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
                   <td style={{ padding: '10px' }}><Status value={item.transfer_status || item.status} /></td>
                   <td style={{ padding: '10px' }}>
                     <Status value={item.analysis_status || 'not_started'} />
-                    {item.analysis_current_step && <div style={{ color: '#8b93a0', fontSize: 10, marginTop: 5 }}>{item.analysis_current_step.replaceAll('_', ' ')}</div>}
+                    {['pending', 'running'].includes(item.analysis_status) && item.analysis_current_step && (
+                      <div style={{ color: '#8b93a0', fontSize: 11, marginTop: 5 }}>{item.analysis_current_step.replaceAll('_', ' ')}</div>
+                    )}
+                    {showAnalysis && item.analysis_run_id && (
+                      <div style={{ marginTop: 6 }}>
+                        <button type="button" className="btn sm" aria-label={`View analysis results for ${item.filename || `evidence ${item.file_id}`}`} onClick={() => setFocusEvidence({ id: item.file_id, at: Date.now() })}>View results</button>
+                      </div>
+                    )}
+                    {CAN_WRITE && !item.analysis_run_id && item.status === 'complete' && item.download_available && (
+                      <div style={{ marginTop: 6 }}>
+                        <button type="button" className="btn sm" disabled={analysing === item.file_id} onClick={() => analyse(item.file_id)}>{analysing === item.file_id ? 'Queuing…' : 'Analyse'}</button>
+                      </div>
+                    )}
                   </td>
                   <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
                     {item.download_available ? (
@@ -205,7 +260,7 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
                       <button type="button" onClick={() => retryTransfer(item.file_id)} disabled={retrying.has(item.file_id)} style={{ minHeight: 36, padding: '6px 10px', border: '1px solid #785215', borderRadius: 4, background: '#211b10', color: '#fbbf24', cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>
                         {retrying.has(item.file_id) ? 'Retrying…' : 'Retry transfer'}
                       </button>
-                    ) : <span style={{ color: '#7c8580', fontSize: 10 }}>{item.status === 'unavailable' ? 'Unavailable' : item.status === 'complete' ? 'Stored file missing' : 'Not ready'}</span>}
+                    ) : <span style={{ color: '#7c8580', fontSize: 11 }}>{item.status === 'unavailable' ? 'Unavailable' : item.status === 'complete' ? 'Stored file missing' : 'Not ready'}</span>}
                   </td>
                 </tr>
               ))}
@@ -214,7 +269,7 @@ export default function NetworkEvidence({ investigation, refreshMs, showAnalysis
         </div>
       )}
 
-      {showAnalysis && <InvestigationAnalysis investigation={investigation} refreshMs={refreshMs} onToast={(message, isError) => {
+      {showAnalysis && <InvestigationAnalysis investigation={investigation} refreshMs={refreshMs} onPivot={onPivot} focusEvidence={focusEvidence} onToast={(message, isError) => {
         if (isError) setActionError(message);
         else setActionMessage(message);
       }} />}

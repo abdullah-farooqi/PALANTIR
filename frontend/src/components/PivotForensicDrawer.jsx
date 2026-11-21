@@ -5,6 +5,8 @@ import {
   RefreshCw, Shield, ShieldAlert, Terminal, X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useDialog } from '../hooks/useDialog';
+import { clickable } from '../lib/a11y';
 
 export default function PivotForensicDrawer({
   isOpen,
@@ -32,6 +34,7 @@ export default function PivotForensicDrawer({
   async function fetchPivot(q, type) {
     if (!q) return;
     setLoading(true);
+    setData(null);
     try {
       const res = await api.getPivotForensics(q, type);
       setData(res);
@@ -65,13 +68,15 @@ export default function PivotForensicDrawer({
     onToast?.(`Copied ${label} to clipboard`);
   }
 
+  const dialogRef = useDialog(isOpen, onClose);
+
   if (!isOpen) return null;
 
   const defanged = data?.defanged || current.query;
   const original = data?.query || current.query;
-  const threatLevel = data?.threat_level || 'SUSPICIOUS';
+  const threatLevel = data?.threat_level || 'UNKNOWN';
   const isCritical = threatLevel === 'CRITICAL';
-  const isSuspicious = threatLevel === 'SUSPICIOUS';
+  const isSuspicious = threatLevel === 'WARNING';
 
   return (
     <>
@@ -84,6 +89,8 @@ export default function PivotForensicDrawer({
       {/* Slide-over Drawer (540px wide) */}
       <aside
         className="fixed top-12 right-0 bottom-0 w-[540px] max-w-[95vw] bg-[#14171B] border-l border-[#262B32] shadow-2xl z-50 flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-200 select-none text-[#E8EAED]"
+        ref={dialogRef}
+        aria-label="Indicator pivot"
         role="dialog"
         aria-modal="true"
       >
@@ -108,7 +115,7 @@ export default function PivotForensicDrawer({
             </div>
             <div className="flex items-center gap-2 text-[11px]">
               <span className="text-[#8B93A0] uppercase">DEPTH: {history.length + 1}</span>
-              <span className="text-[#262B32]">•</span>
+              <span className="text-[#262B32]" aria-hidden="true">•</span>
               <span className="text-[#C6FF00] font-mono">PIVOT FORENSICS</span>
             </div>
           </div>
@@ -131,7 +138,7 @@ export default function PivotForensicDrawer({
                     }`}
                   >
                     <ShieldAlert size={12} />
-                    {threatLevel} · {data?.confidence || '99%'} CONFIDENCE
+                    {threatLevel}
                   </span>
                 </div>
                 <h2 className="font-mono text-xl font-bold text-[#C6FF00] tracking-tight select-all">
@@ -186,7 +193,7 @@ export default function PivotForensicDrawer({
           {loading ? (
             <div className="flex items-center justify-center py-12 text-[#8B93A0]">
               <RefreshCw size={18} className="animate-spin mr-2 text-[#C6FF00]" />
-              Correlating eBPF traces & PCAP flows…
+              Correlating stored PCAP results…
             </div>
           ) : (
             <>
@@ -197,17 +204,17 @@ export default function PivotForensicDrawer({
                     Classification
                   </span>
                   <span className="text-[#E8EAED] font-semibold text-right">
-                    {data?.classification || 'Analyzed Network Indicator'}
+                    {data?.classification || '—'}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2 border-b border-[#262B32]/60 pb-2 text-[11px]">
                   <div>
-                    <span className="text-[#8B93A0] block text-[10px]">FIRST SEEN (UTC)</span>
-                    <span className="text-[#E8EAED]">{data?.first_seen ? data.first_seen.slice(11, 19) : '14:02:14'}</span>
+                    <span className="text-[#8B93A0] block text-[11px]">FIRST SEEN (UTC)</span>
+                    <span className="text-[#E8EAED]">{data?.first_seen ? data.first_seen.slice(11, 19) : '—'}</span>
                   </div>
                   <div>
-                    <span className="text-[#8B93A0] block text-[10px]">LAST SEEN (UTC)</span>
-                    <span className="text-[#E8EAED]">{data?.last_seen ? data.last_seen.slice(11, 19) : '14:02:45'}</span>
+                    <span className="text-[#8B93A0] block text-[11px]">LAST SEEN (UTC)</span>
+                    <span className="text-[#E8EAED]">{data?.last_seen ? data.last_seen.slice(11, 19) : '—'}</span>
                   </div>
                 </div>
                 <div className="flex items-center justify-between border-b border-[#262B32]/60 pb-2">
@@ -215,19 +222,10 @@ export default function PivotForensicDrawer({
                     Threat Level
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isCritical ? 'bg-[#E5484D]/20 text-[#E5484D]' : 'bg-[#F5A524]/20 text-[#F5A524]'}`}>
+                    <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${isCritical ? 'bg-[#E5484D]/20 text-[#E5484D]' : 'bg-[#F5A524]/20 text-[#F5A524]'}`}>
                       {threatLevel}
                     </span>
-                    <span className="text-[#8B93A0] text-[11px]">Confidence: <strong className="text-[#E8EAED]">{data?.confidence || '99%'}</strong></span>
                   </div>
-                </div>
-                <div className="pt-0.5">
-                  <span className="text-[10px] text-[#8B93A0] uppercase font-sans font-semibold block">
-                    Reverse DNS / Autonomous System
-                  </span>
-                  <span className="text-[#C6FF00] mt-0.5 block truncate">
-                    {data?.reverse_dns || 'c2.blackhat-ops[.]net (AS13335 · Cloudflare/Proxy)'}
-                  </span>
                 </div>
               </div>
 
@@ -240,7 +238,7 @@ export default function PivotForensicDrawer({
                       Correlated Flows
                     </span>
                   </div>
-                  <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#C6FF00] border border-[#C6FF00]/40 text-[10px]">
+                  <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#C6FF00] border border-[#C6FF00]/40 text-[11px]">
                     {data?.flows?.length || 0} total
                   </span>
                 </div>
@@ -252,17 +250,17 @@ export default function PivotForensicDrawer({
                       <div
                         key={flow.id || i}
                         className="p-2.5 flex flex-col gap-1 hover:bg-[#1B1F24] cursor-pointer transition-colors"
-                        onClick={() => {
+                        {...clickable(() => {
                           const nextIp = flow.dst?.split(':')[0] || flow.src?.split(':')[0];
                           if (nextIp && nextIp !== current.query) handleDrillDown(nextIp, 'IPv4');
-                        }}
+                        })}
                       >
                         <div className="flex items-center justify-between text-[#8B93A0]">
                           <span className="text-[#E8EAED] font-semibold">
                             {flow.timestamp} · Flow #{flow.id}
                           </span>
-                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${flow.is_threat ? 'bg-[#E5484D]/20 text-[#E5484D]' : 'bg-[#262B32] text-[#8B93A0]'}`}>
-                            {flow.threat_label}
+                          <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-[#262B32] text-[#8B93A0] uppercase">
+                            {flow.protocol}
                           </span>
                         </div>
                         <div className="text-[#E8EAED] truncate">
@@ -270,9 +268,6 @@ export default function PivotForensicDrawer({
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-[#8B93A0]">
                           <span>Volume: {flow.volume}</span>
-                          <span className={flow.is_threat ? 'text-[#C6FF00]' : 'text-[#8B93A0]'}>
-                            {flow.state}
-                          </span>
                         </div>
                       </div>
                     ))
@@ -290,7 +285,7 @@ export default function PivotForensicDrawer({
                         Reassembled TCP Sessions
                       </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#8B93A0] text-[10px]">
+                    <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#8B93A0] text-[11px]">
                       {data.sessions.length}
                     </span>
                   </div>
@@ -299,9 +294,9 @@ export default function PivotForensicDrawer({
                       <div key={idx} className="p-2 bg-[#0A0B0D] rounded border border-[#262B32]/60 flex items-center justify-between">
                         <div>
                           <div className="text-[#E8EAED] font-medium">Session #{s.session_id} · {s.state}</div>
-                          <div className="text-[#8B93A0] text-[10px]">Reassembled: {s.reassembled_bytes || 0} bytes</div>
+                          <div className="text-[#8B93A0] text-[11px]">Reassembled: {s.reassembled_bytes || 0} bytes</div>
                         </div>
-                        <span className="text-[#C6FF00] font-bold text-[11px]">{s.confidence || 'HIGH'}</span>
+                        <span className="text-[#C6FF00] font-bold text-[11px]">{s.confidence || '—'}</span>
                       </div>
                     ))}
                   </div>
@@ -318,7 +313,7 @@ export default function PivotForensicDrawer({
                         Matched CVE Vulnerabilities
                       </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#E5484D]/20 text-[#E5484D] text-[10px]">
+                    <span className="px-1.5 py-0.5 rounded bg-[#E5484D]/20 text-[#E5484D] text-[11px]">
                       {data.cves.length}
                     </span>
                   </div>
@@ -327,15 +322,15 @@ export default function PivotForensicDrawer({
                       <div
                         key={idx}
                         className="p-2 bg-[#0A0B0D] rounded border border-[#262B32]/60 flex items-center justify-between cursor-pointer hover:border-[#C6FF00]"
-                        onClick={() => handleDrillDown(cve.cve_id, 'CVE')}
+                        {...clickable(() => handleDrillDown(cve.cve_id, 'CVE'))}
                       >
                         <div>
                           <div className="text-[#C6FF00] font-bold">{cve.cve_id}</div>
-                          <div className="text-[#8B93A0] text-[10px] truncate max-w-[280px]">
-                            {cve.description || 'Remote code execution vulnerability'}
+                          <div className="text-[#8B93A0] text-[11px] truncate max-w-[280px]">
+                            {cve.description || 'No description recorded'}
                           </div>
                         </div>
-                        <span className="text-[#E5484D] font-bold text-xs">CVSS {cve.cvss_score || '9.8'}</span>
+                        <span className="text-[#E5484D] font-bold text-xs">CVSS {cve.cvss_score ?? '—'}</span>
                       </div>
                     ))}
                   </div>
@@ -349,10 +344,10 @@ export default function PivotForensicDrawer({
                     <div className="flex items-center gap-2">
                       <Terminal size={14} className="text-[#C6FF00]" />
                       <span className="font-sans font-semibold uppercase text-xs tracking-wide">
-                        Communicating Fleet Hosts
+                        Hosts With Matching Captures
                       </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#8B93A0] text-[10px]">
+                    <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#8B93A0] text-[11px]">
                       {data.nodes.length}
                     </span>
                   </div>
@@ -361,7 +356,7 @@ export default function PivotForensicDrawer({
                       <span
                         key={n.id}
                         className="px-2 py-1 bg-[#0A0B0D] border border-[#262B32] rounded text-xs text-[#E8EAED] hover:text-[#C6FF00] hover:border-[#C6FF00] cursor-pointer flex items-center gap-1.5"
-                        onClick={() => handleDrillDown(n.hostname, 'Host')}
+                        {...clickable(() => handleDrillDown(n.hostname, 'Host'))}
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-[#C6FF00]" />
                         {n.hostname}
@@ -374,14 +369,6 @@ export default function PivotForensicDrawer({
           )}
         </div>
 
-        {/* Drawer Footer Status */}
-        <div className="h-10 px-4 bg-[#0A0B0D] border-t border-[#262B32] flex items-center justify-between text-[11px] font-mono text-[#8B93A0]">
-          <span>Capture buffer: 100% indexed</span>
-          <div className="flex items-center gap-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#C6FF00]" />
-            <span className="text-[#C6FF00] font-semibold">Live Forensics Active</span>
-          </div>
-        </div>
       </aside>
     </>
   );

@@ -118,8 +118,8 @@ export async function fetchNodeSummary(nodeId) {
   const since = new Date(Date.now() - 5 * 60e3).toISOString();
   const tasks = [
     ...categories.map((c) => newest(nodeId, c, AGENT)),
-    // Two full network snapshots are enough to derive current bandwidth from real counters.
-    api.getSeries(nodeId, 'network', { source: AGENT, kind: 'full', since, limit: 2 }),
+    // Bandwidth needs two different readings; some stored snapshots repeat one, so ask for a few.
+    api.getSeries(nodeId, 'network', { source: AGENT, kind: 'full', since, limit: 5 }),
     // The sparkline uses per-second samples only, not regular snapshots.
     api.getSeries(nodeId, 'system', { source: AGENT, kind: 'samples', since, limit: 300 }),
   ];

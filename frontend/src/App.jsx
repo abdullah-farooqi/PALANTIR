@@ -20,6 +20,8 @@ import FleetGridTab from './components/FleetGridTab';
 import FleetOverviewTab from './components/FleetOverviewTab';
 import CommandPalette from './components/CommandPalette';
 import PivotForensicDrawer from './components/PivotForensicDrawer';
+import { shortcutFor } from './lib/a11y';
+import { useDialog } from './hooks/useDialog';
 
 const read = (k, d) => {
   try {
@@ -57,15 +59,6 @@ function Dashboard() {
   const [prevView, setPrevView] = useState('fleet-overview');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [pivotDrawer, setPivotDrawer] = useState({ isOpen: false, query: '', type: '' });
-  const [killedPids, setKilledPids] = useState(() => new Set());
-  const handleKilledPids = useCallback((pids) => {
-    if (!pids) return;
-    const list = Array.isArray(pids) ? pids : [pids];
-    const nums = list.map(Number).filter((n) => n > 1);
-    if (nums.length > 0) {
-      setKilledPids((prev) => new Set([...prev, ...nums]));
-    }
-  }, []);
 
   const setRange = useCallback((r) => { setRangeState(r); write('palantir.range', r.key); }, []);
   const setRefreshMs = useCallback((v) => { setRefreshMsState(v); write('palantir.refresh', v); }, []);
@@ -181,6 +174,13 @@ function Dashboard() {
         setCommandPaletteOpen((prev) => !prev);
         return;
       }
+      const shortcut = shortcutFor(e);
+      if (shortcut && !showAdd && !pendingRemoveNode && !pivotDrawer.isOpen) {
+        e.preventDefault();
+        if (shortcut === 'palette') setCommandPaletteOpen(true);
+        else { setCommandPaletteOpen(false); navigateShell(shortcut); }
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target && e.target.tagName) || '';
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
@@ -188,6 +188,9 @@ function Dashboard() {
         return;
       }
       if (showAdd || pendingRemoveNode || commandPaletteOpen || pivotDrawer.isOpen) return;
+      // Single-key shortcuts can be switched off in Settings (WCAG 2.1.4).
+      if (e.key === '/') { e.preventDefault(); setCommandPaletteOpen(true); return; }
+      if (read('palantir.singleKeys', 'on') === 'off') return;
       if (e.key === '1') navigateShell('fleet-overview');
       else if (e.key === '2') navigateShell('fleet');
       else if (e.key === '3') navigateShell('events');
@@ -203,10 +206,7 @@ function Dashboard() {
       else if (e.key === 'r') refreshAll();
       else if (e.key === 't') setRange(RANGES[(RANGES.findIndex((r) => r.key === range.key) + 1) % RANGES.length]);
       else if (e.key === 'a' && CAN_WRITE) { e.preventDefault(); setShowAdd(true); }
-      else if (e.key === '/') {
-        const el = document.querySelector('input.app-search-input');
-        if (el) { e.preventDefault(); el.focus(); }
-      } else if (view === 'inventory') {
+      else if (view === 'inventory') {
         const s = INVENTORY_SECTIONS.find((x) => x.hotkey === e.key);
         if (s) setSection(s.value);
       }
@@ -214,6 +214,8 @@ function Dashboard() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [nodes, selectedId, range, view, showAdd, pendingRemoveNode, commandPaletteOpen, pivotDrawer.isOpen, refreshAll, navigateShell, setRange]);
+
+  const removeRef = useDialog(Boolean(pendingRemoveNode), () => setPendingRemoveNode(null));
 
   // ---- render -------------------------------------------------------------------
   let body;
@@ -288,11 +290,11 @@ function Dashboard() {
       </div>
     );
   } else if (view === 'overview') {
-    body = <OverviewTab node={node} state={nodeData} range={range} setRange={setRange} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} killedPids={killedPids} onKilledPids={handleKilledPids} onPivot={openPivot} />;
+    body = <OverviewTab node={node} state={nodeData} range={range} setRange={setRange} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} onPivot={openPivot} />;
   } else if (view === 'inventory') {
-    body = <InventoryTab node={node} state={nodeData} section={section} setSection={setSection} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} onKilledPids={handleKilledPids} onPivot={openPivot} />;
+    body = <InventoryTab node={node} state={nodeData} section={section} setSection={setSection} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} onPivot={openPivot} />;
   } else {
-    body = <OverviewTab node={node} state={nodeData} range={range} setRange={setRange} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} killedPids={killedPids} onKilledPids={handleKilledPids} onPivot={openPivot} />;
+    body = <OverviewTab node={node} state={nodeData} range={range} setRange={setRange} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} onPivot={openPivot} />;
   }
 
   return (
@@ -377,6 +379,7 @@ function Dashboard() {
         >
           <div
             className="box modal hot"
+            ref={removeRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="deactivate-dialog-title"

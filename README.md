@@ -88,7 +88,7 @@ sudo bash scripts/Automatic-Master-Server-Setup.sh
 ### What the Master Setup Script Does:
 1. **System & Dependency Verification**: Checks Docker engine and Node.js / npm (v18+) requirements.
 2. **Automated Secret Generation**: Generates 32-character cryptographic hex secrets in `.env` with strict permissions (`chmod 600`).
-3. **Port Conflict Resolution**: Automatically detects and frees ports `3000`, `8000`, `5432`, and `6379` if occupied.
+3. **Conflict Resolution**: Removes the previous PALANTIR containers and frees ports `3000`, `8000`, `5432` and `6379` without asking. See [Automatic conflict handling](#automatic-conflict-handling).
 4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker`, `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
 5. **Schema & Partition Migration**: Applies PostgreSQL initializations, B-tree indexes, GIN indexes, and range-partitioned tables (`sql/init.sql`).
 6. **Frontend Dashboard Launch**: Installs UI dependencies in `frontend/` and starts the React dashboard on `http://localhost:3000`.
@@ -111,11 +111,24 @@ sudo bash scripts/Automatic-Host-Setup.sh
 
 ### What the Host Setup Script Does:
 1. Verifies Docker engine installation on the target host.
-2. Stops any conflicting collector processes and frees port `20000`.
+2. After the image is downloaded and access is chosen, replaces the previous collector and frees port `20000`. See [Automatic conflict handling](#automatic-conflict-handling).
 3. Opens inbound port `20000/tcp` on the local firewall (UFW) if enabled.
 4. Pulls the latest container image: `abdullahahmadfarooqi/palantir-host-collector:latest`.
 5. Deploys the collector daemon (`palantir-collector`) listening on port `20000` with read-only host mounts (`/proc`, `/sys`, `/etc`, `/var/run/docker.sock`).
 6. Detects the host's LAN IP address and prints the enrollment parameters for your Master UI.
+
+### Automatic conflict handling
+Both setup scripts resolve "port already in use" and "container name already in use" themselves.
+
+| What holds the port or name | What the script does |
+|---|---|
+| A PALANTIR container (`palantir-*`) | Deletes it. Named volumes, so your data, are kept. |
+| Another container | Stops it without deleting it. Start it again with `docker start <name>`. |
+| A system service | `systemctl stop`. It is not disabled, so it can return at the next boot. |
+| Another program | Asks it to exit (`SIGTERM`). Never `kill -9` or `fuser -k`. |
+| SSH, Docker's own processes, Kubernetes, a program that will not exit, or one the script has no permission to see or stop | Leaves it alone and uses the next free port. The master saves it in `.env`; the host script prints the new address to enter on the master. |
+
+To stop nothing that is not PALANTIR's and only move to a free port, set `PALANTIR_FREE_PORTS=0` (for the host script: `sudo env PALANTIR_FREE_PORTS=0 bash …`). On a production server, use this unless you know what is listening.
 
 To inspect the running collector on a target host:
 ```bash
@@ -203,9 +216,20 @@ All `/api/v1/*` routes require a Bearer token (`Authorization: Bearer <TOKEN>`).
 
 ### Network Capture Evidence
 
-Packet capture is opt-in. To enable it on a monitored Linux host, set `PCAP_ENABLED=1` in the setup environment and rerun `scripts/Automatic-Host-Setup.sh`. The installer grants the collector `CAP_NET_RAW`, mounts its state volume, and passes the capture settings through to the container. Capture starts automatically after collector startup; WARNING and CRITICAL alerts ask it to capture a bounded larger-snaplen window, pin the ring-buffer files, and queue a transfer to the master. Manual snapshots keep the configured regular snap length.
+Packet capture is opt-in. To enable it on a monitored Linux host, set `PCAP_ENABLED=1` in the setup environment and rerun `scripts/Automatic-Host-Setup.sh`. The installer grants the collector `CAP_NET_RAW`, mounts its state volume, and passes the capture settings through to the container. Capture starts automatically after collector startup; WARNING and CRITICAL alerts ask it to capture a bounded larger-snaplen window, pin the capture history, and queue a transfer to the master. Manual snapshots keep the configured regular snap length.
 
-The defaults retain up to three closed files, rotate the collector process every five minutes, cap each tcpdump file at about 50 MB, and compress closed files with zstd. `PCAP_MAX_TOTAL_SIZE_MB` sets a second cap across retained files. tcpdump also uses a three-file size ring inside the active interval, so a high-volume attack overwrites the oldest active segment instead of growing the capture without bound. Up to three snapshots can be pinned while transfers finish; a new snapshot is marked unavailable if that limit is reached. High traffic can fill the size cap before a time interval ends, so the 15-minute history is best effort. The 128-byte snap length truncates each packet but can still include application data; it does not guarantee a headers-only capture or preserve full file/payload contents. Set `PCAP_FILTER_EXCLUDE` to a libpcap filter expression containing the traffic to exclude.
+**Capture history.** The collector records one-minute segments. It starts the next `tcpdump` 1.5 seconds before stopping the last, because a stopping `tcpdump` discards packets it has not read yet. It keeps:
+
+| Layer | Contents | Default |
+| --- | --- | --- |
+| Full | Every captured packet | Newest 5 minutes (`PCAP_FULL_SECONDS`) |
+| Trimmed | Each connection's first 16 KB (encrypted) or 1 MB (unencrypted) of data, its start and end packets, and all DNS. Copies that `-i any` records on a second interface are removed. | Up to 60 minutes (`PCAP_HISTORY_SECONDS`) |
+
+Segments are removed by age. `PCAP_MAX_TOTAL_SIZE_MB` (300) caps the history: at the cap the collector first trims minutes early, then removes the oldest, and the UI shows how much history is really held. Trimming records how many bytes each cut connection really moved. Files larger than the limit cannot be rebuilt from trimmed minutes.
+
+A snapshot merges the history into a few files and pins them, in up to `PCAP_MAX_PINNED_SIZE_MB` (300) more, for 6 hours or until the master has them. Allow about 900 MB of disk in the worst case. A WARNING or CRITICAL alert, or an anomaly, fetches the last `PCAP_ALERT_HISTORY_MINUTES` (60), then again after `PCAP_FOLLOWUP_SECONDS` (180) to show what followed. If the host cannot be reached, the master retries after 1, 3, 10 and 30 minutes. The **alert timeline** in each investigation lines these packets up with processes that started or grew, new connections and the process that opened them, and warning logs. The host is sampled about once a minute, so short-lived processes can be missed, and nearness in time does not prove cause.
+
+Packets are captured whole by default (`PCAP_SNAPLEN=262144`), because HTTP headers, file reconstruction and payload signatures need the full contents. This records any unencrypted content, including passwords. Capture files are readable only by the collector's user; protect the master's evidence volume too. HTTPS payloads stay encrypted at any snap length. Set `PCAP_FILTER_EXCLUDE` to a libpcap filter expression containing the traffic to exclude.
 
 The host collector also serves the versioned telemetry contract at `/v1/health`, `/v1/capabilities`, `/v1/snapshot`, and `/v1/snapshot/{category}`. The old `/api/v1/*` endpoints remain available. Category snapshots are independently cached and identify stale or unsupported sources in their status object. See [the agent contract](docs/agent-contract.md) and [JSON schemas](schemas/agent/) for the response and configuration details.
 
@@ -255,7 +279,8 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 | `POSTGRES_DB` | Primary database name | `palantir` |
 | `DATABASE_URL` | Async SQLAlchemy database URL | `postgresql+asyncpg://palantir:...@localhost:5432/palantir` |
 | `SYNC_DATABASE_URL` | Sync psycopg database URL for Celery | `postgresql+psycopg://palantir:...@localhost:5432/palantir` |
-| `REDIS_URL` | Redis broker and caching URL | `redis://localhost:6379/0` |
+| `REDIS_PASSWORD` | Redis broker password (required by Compose) | Secure random hex |
+| `REDIS_URL` | Redis broker and caching URL | `redis://:<password>@localhost:6379/0` |
 | `PALANTIR_API_READ_TOKEN` | Bearer token for read-only API access | Secure 32-char hex |
 | `PALANTIR_API_ADMIN_TOKEN` | Bearer token for administrator API access | Secure 32-char hex |
 | `PALANTIR_API_ENROLL_TOKEN`| Bearer token for automated node enrollment | Secure 32-char hex |
@@ -277,6 +302,7 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 | :--- | :--- | :--- |
 | `3000` | React UI Dashboard | Operator LAN / Localhost |
 | `8000` | FastAPI Backend & REST API | Master Server Localhost (`/docs` for OpenAPI Swagger) |
+| `8050` | PCAP Forensic Testing Harness | Isolated 8-stage testing suite & inspector UI |
 | `20000` | PALANTIR Host Collector | Target Host (Protected by Bearer Token) |
 | `5432` | PostgreSQL 16 Database | Master Server Localhost / Docker internal network |
 | `6379` | Redis 7 Task Broker & Cache | Master Server Localhost / Docker internal network |
@@ -285,7 +311,80 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 
 ---
 
-## 9. Project Directory Structure
+## 9. Automated PCAP Forensic Pipeline (Phase 2)
+
+PALANTIR integrates automated, alert-triggered packet capture forensics across distributed Linux hosts. When a resource threshold breach or anomaly is detected, the system retroactively retrieves captured network traffic from the agent ring buffer, transfers it to the master server, and runs an automated 8-stage forensic analysis pipeline.
+
+### Architecture & Ring Buffer Specification
+
+```
+                 ┌────────────────────────────────────────────────┐
+                 │             Target Host (Agent Node)           │
+                 │                                                │
+                 │  ┌──────────────────────────────────────────┐  │
+                 │  │  capture history: 5 min full, 60 trimmed │  │
+                 │  │  /var/lib/palantir-agent/pcap/           │  │
+                 │  └────────────────┬─────────────────────────┘  │
+                 │                   │ alert threshold trigger     │
+                 │  ┌────────────────▼─────────────────────────┐  │
+                 │  │     PALANTIR Collector Agent (:20000)    │  │
+                 │  │  Snapshot, merge, compress & pin         │  │
+                 │  └────────────────┬─────────────────────────┘  │
+                 └───────────────────┼────────────────────────────┘
+                                     │ compressed upload (REST)
+                                     ▼
+                 ┌────────────────────────────────────────────────┐
+                 │             PALANTIR Master Server             │
+                 │                                                │
+                 │  Ingestion → Celery Worker                     │
+                 │  Pipeline  → 8-Stage Forensic Pipeline         │
+                 │  Storage   → PostgreSQL + Local / MinIO        │
+                 │  UI        → Network Forensic Inspector        │
+                 └────────────────────────────────────────────────┘
+```
+
+| Parameter | Value | Operational Rationale |
+| :--- | :--- | :--- |
+| **Engine** | Native `tcpdump` process | Kernel `AF_PACKET` capture. Trimming runs in Python at about 120,000 packets per second per core (measured on one development machine) |
+| **Rotation** | Every minute | A 1.5 s overlap keeps packets from falling between files |
+| **Retention** | 5 minutes full, up to 60 minutes trimmed | See "Capture history" above; 300 MB limit |
+| **Snaplen** | 262144 (full packets, default) | Needed to rebuild HTTP transfers and files; HTTPS stays encrypted |
+| **BPF Filter** | `not port 20000 and not port 8000 and not port 22` | Excludes PALANTIR telemetry heartbeats and admin SSH sessions |
+| **Compression** | `zstd` / `gzip` before network upload | 70–80% network transfer reduction on busy links |
+
+Reboot, crash and IP-change behaviour, systemd units, port overrides and the free threat feeds are described in [docs/resilience.md](docs/resilience.md).
+
+### The Forensic Analysis Chain
+
+The engine is the Palantir Native DPI & Deep Stream Reassembly Engine. It does not run Suricata or Zeek. Each step records its measured duration.
+
+1. **Stage 1: Validation**: Checks PCAP/PCAPNG magic bytes, link type and snaplen from the header only (`pcap_analysis_validate`).
+2. **Stages 2-4: One pass over the capture** (`pcap_analysis_parse_capture`), reported as three steps:
+   - `extract_flows`: bidirectional 5-tuple flows (Ethernet, VLAN, Linux cooked v1/v2, raw IP, IPv4, IPv6 extension headers).
+   - `reconstruct_sessions`: bounded TCP reassembly with gap, retransmission and out-of-order metrics. Streams are never spliced across a gap.
+   - `carve_artifacts`: every HTTP/1.x transaction on any port (keep-alive, pipelined, chunked, gzip/deflate), carved files with magic-byte type, SHA-256 and MD5, DNS over UDP and TCP, and TLS ClientHello / JA3.
+5. **Stage 5: Threat Surface & IOC Extraction**: Identifies external public IPs, suspicious C2 listener ports (e.g., `4444`, `1337`), host domains, URLs, and hashes against internal allowlists (`pcap_analysis_extract_iocs`).
+6. **Stage 6: Threat Intel Enrichment**: Enriches non-allowlisted indicators against AbuseIPDB and AlienVault OTX feeds with 24h caching and rate limiting (`pcap_analysis_enrich_iocs`).
+7. **Stage 7: Passive CVE Signature Matching**: Regex signature engine scanning HTTP headers, URIs, and payloads for known CVE exploits (Log4Shell `CVE-2021-44228`, Apache Path Traversal `CVE-2021-41773`, Shellshock `CVE-2014-6271`, Spring4Shell, Heartbleed) (`pcap_analysis_match_cve`).
+8. **Stage 8: Severity Scoring**: Computes multidimensional composite risk scores (CVSS base max + IOC score + network anomaly factors) (`pcap_analysis_score_severity`).
+
+### Collector & Investigation API Reference
+
+- **Host Collector Endpoints (`:20000`)**:
+  - `GET /v1/pcap/status`: Returns capture state, interface, disk usage, and the history really held.
+  - `POST /v1/pcap/start` & `POST /v1/pcap/stop`: Process lifecycle management.
+  - `POST /v1/pcap/snapshot?trigger_type=…&window_seconds=…`: Merges and pins the history (or its most recent part) for transfer.
+  - `GET /v1/pcap/snapshots/{id}/download`: Streams compressed PCAP to master.
+- **Master Investigation Endpoints (`:8000`)**:
+  - `GET /api/v1/investigations/{id}/timeline`: Processes, connections, captured transfers and logs around the alert.
+  - `POST /api/v1/investigations/{id}/analysis/trigger?evidence_id={id}&force=true`: Triggers analysis chain.
+  - `GET /api/v1/investigations/{id}/analysis/{run_id}`: Retrieves run progress and execution summaries.
+  - `GET /api/v1/investigations/{id}/analysis/{run_id}/collections/{collection}`: Paged query for `flows`, `sessions`, `artifacts`, `iocs`, or `cve_matches`.
+  - `GET /api/v1/investigations/{id}/analysis/{run_id}/artifacts/{artifact_id}/download`: Streams quarantined extracted file.
+
+---
+
+## 10. Project Directory Structure
 
 ```
 PALANTIR/
@@ -321,6 +420,21 @@ PALANTIR/
 ---
 
 ## 10. Building and Publishing Docker Images
+
+### Automatic publishing (GitHub Actions)
+
+`ci.yml` runs the workflow and script checks, backend, collector and frontend tests, and a Docker Compose smoke test. On a push to `main`, `initial_project`, `telemetry_pipeline`, `telemetry_pipeline_with_frontend` or a `v*` tag, it then calls `cd.yml`, which publishes the images that were just tested. Other branches and pull requests are tested but never published.
+
+| Push | Image tags |
+|---|---|
+| `main` | `main`, `sha-<commit>`, `latest` |
+| Tag `vX.Y.Z` | `X.Y.Z`, `sha-<commit>`, `latest`, plus a GitHub release |
+| Tag with a suffix, such as `v1.3.0-rc1` | `1.3.0-rc1`, `sha-<commit>`, plus a pre-release |
+| Other publishing branches | branch name, `sha-<commit>` |
+
+Images go to GHCR, and also to Docker Hub when the `DOCKERHUB_TOKEN` repository secret is set. To publish again, re-run the CI run in GitHub Actions.
+
+### Manual publishing
 
 To build and push updated production images:
 

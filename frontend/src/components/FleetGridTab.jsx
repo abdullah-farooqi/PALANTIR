@@ -8,42 +8,7 @@ import { statusTone } from '../lib/events';
 import { systemSummary, storageSummary, networkFromSeries } from '../lib/metrics';
 
 import { fetchNodeSummary } from '../hooks/useNodeData';
-
-function getOsIconAndLabel(node, sysData) {
-  const osRel = (sysData && sysData.os_release) || {};
-  const osId = (osRel.ID || '').toLowerCase();
-  const osName = (osRel.NAME || '').toLowerCase();
-  const osPretty = (osRel.PRETTY_NAME || '').toLowerCase();
-  const osLike = (osRel.ID_LIKE || '').toLowerCase();
-
-  const relStr = `${osId} ${osName} ${osPretty} ${osLike}`;
-  const hostStr = (node.hostname || '').toLowerCase();
-  const nodeOs = (node.os_type || '').toLowerCase();
-
-  // 1. Precise os_release match first
-  if (relStr.includes('kali')) return { label: 'Kali Linux', img: '/img/kali.png', fallbackImg: '/img/debian.png', badgeClass: 'kali' };
-  if (relStr.includes('mint')) return { label: 'Linux Mint', img: '/img/mint.png', fallbackImg: '/img/ubuntu.png', badgeClass: 'mint' };
-  if (relStr.includes('manjaro')) return { label: 'Manjaro', img: '/img/manjaro.png', fallbackImg: '/img/arch.png', badgeClass: 'manjaro' };
-  if (relStr.includes('pop')) return { label: 'Pop!_OS', img: '/img/pop.png', fallbackImg: '/img/ubuntu.png', badgeClass: 'pop' };
-  if (relStr.includes('arch')) return { label: 'Arch Linux', img: '/img/arch.png', fallbackImg: '/img/linux.png', badgeClass: 'arch' };
-  if (relStr.includes('ubuntu')) return { label: 'Ubuntu', img: '/img/ubuntu.png', fallbackImg: '/img/linux.png', badgeClass: 'ubuntu' };
-  if (relStr.includes('debian')) return { label: 'Debian', img: '/img/debian.png', fallbackImg: '/img/linux.png', badgeClass: 'debian' };
-  if (relStr.includes('fedora') || relStr.includes('rhel') || relStr.includes('centos') || relStr.includes('rocky') || relStr.includes('alma')) return { label: 'RedHat/Fedora', img: '/img/fedora.png', fallbackImg: '/img/linux.png', badgeClass: 'redhat' };
-  if (relStr.includes('alpine')) return { label: 'Alpine', img: '/img/alpine.png', fallbackImg: '/img/linux.png', badgeClass: 'alpine' };
-
-  // 2. Fallback to hostname / node.os_type match if os_release was missing or vague
-  const osStr = `${nodeOs} ${hostStr}`;
-  if (osStr.includes('kali')) return { label: 'Kali Linux', img: '/img/kali.png', fallbackImg: '/img/debian.png', badgeClass: 'kali' };
-  if (osStr.includes('mint')) return { label: 'Linux Mint', img: '/img/mint.png', fallbackImg: '/img/ubuntu.png', badgeClass: 'mint' };
-  if (osStr.includes('manjaro')) return { label: 'Manjaro', img: '/img/manjaro.png', fallbackImg: '/img/arch.png', badgeClass: 'manjaro' };
-  if (osStr.includes('pop')) return { label: 'Pop!_OS', img: '/img/pop.png', fallbackImg: '/img/ubuntu.png', badgeClass: 'pop' };
-  if (osStr.includes('arch')) return { label: 'Arch Linux', img: '/img/arch.png', fallbackImg: '/img/linux.png', badgeClass: 'arch' };
-  if (osStr.includes('ubuntu')) return { label: 'Ubuntu', img: '/img/ubuntu.png', fallbackImg: '/img/linux.png', badgeClass: 'ubuntu' };
-  if (osStr.includes('debian')) return { label: 'Debian', img: '/img/debian.png', fallbackImg: '/img/linux.png', badgeClass: 'debian' };
-  if (osStr.includes('fedora') || osStr.includes('rhel') || osStr.includes('centos') || osStr.includes('rocky') || osStr.includes('alma')) return { label: 'RedHat/Fedora', img: '/img/fedora.png', fallbackImg: '/img/linux.png', badgeClass: 'redhat' };
-
-  return { label: 'Linux OS', img: '/img/linux.png', fallbackImg: '/img/linux.png', badgeClass: 'linux' };
-}
+import { distroFor } from '../lib/a11y';
 
 function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
   const cardRef = useRef(null);
@@ -100,7 +65,7 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
     badgeTone = 'yellow';
   }
 
-  const osInfo = getOsIconAndLabel(node, sys);
+  const osInfo = distroFor(sys?.osRelease, node.os_type);
   const addressUrl = node.collector_url;
   const cleanAddress = addressUrl ? addressUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '—';
   const ipAddress = cleanAddress.endsWith(':20000') ? cleanAddress.replace(':20000', '') : cleanAddress;
@@ -248,8 +213,8 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
           </>
         ) : (
           <div className="offline-telemetry-block" style={{ height: '60px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', width: '100%', background: 'rgba(5, 10, 7, 0.4)', borderRadius: '8px', border: '1px solid rgba(40, 60, 45, 0.3)' }}>
-            <span style={{ fontSize: '11px', fontWeight: '800', color: '#64748b', letterSpacing: '0.08em' }}>{isOnline ? 'NO DATA AVAILABLE' : 'NO TELEMETRY SIGNAL'}</span>
-            <span style={{ fontSize: '10.5px', color: '#475569', marginTop: '3px' }}>
+            <span style={{ fontSize: '11px', fontWeight: '800', color: '#8B93A0', letterSpacing: '0.08em' }}>{isOnline ? 'NO DATA AVAILABLE' : 'NO TELEMETRY SIGNAL'}</span>
+            <span style={{ fontSize: '11px', color: '#8B93A0', marginTop: '3px' }}>
               {isOnline ? 'CPU history not reported yet' : node.last_seen_at ? `Last seen ${formatRelative(node.last_seen_at)}` : 'Connection lost'}
             </span>
           </div>

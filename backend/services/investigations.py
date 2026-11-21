@@ -1,4 +1,6 @@
 import logging
+import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -15,6 +17,9 @@ from models.investigation_evidence import InvestigationEvidence
 from models.node import MonitoredNode
 
 logger = logging.getLogger(__name__)
+
+# Waits before retrying a failed alert snapshot: 44 minutes in total, inside the hour a host keeps.
+SNAPSHOT_RETRY_SECONDS = (60, 180, 600, 1800)
 
 
 async def _maybe_await(value):
@@ -202,6 +207,7 @@ async def _record_pcap_snapshot(
             duration_seconds=item.duration_seconds,
             captured_at=datetime.now(timezone.utc),
             compression=item.compression,
+            capture_trim=item.trim.model_dump() if item.trim else None,
             collector_sha256=item.sha256,
             hash_status=item.hash_status,
             status="queued",
@@ -245,8 +251,26 @@ async def request_pcap_evidence_for_investigation(
     investigation_id: int,
     trigger_type: str = "manual",
     alert_event_id: int | None = None,
+    window_seconds: int | None = None,
 ) -> int:
     """Take a collector snapshot, retain its validated manifest, and queue transfers."""
+    queued, _error = await _snapshot_evidence(
+        session, node_id=node_id, investigation_id=investigation_id, trigger_type=trigger_type,
+        alert_event_id=alert_event_id, window_seconds=window_seconds,
+    )
+    return queued
+
+
+async def _snapshot_evidence(
+    session,
+    *,
+    node_id: int,
+    investigation_id: int,
+    trigger_type: str,
+    alert_event_id: int | None,
+    window_seconds: int | None,
+) -> tuple[int, str | None]:
+    """Return (files queued, error). An error means the collector could not be asked and may answer later."""
     node = (await _execute(session, select(MonitoredNode).where(MonitoredNode.id == node_id))).scalar_one_or_none()
     if node is None or not node.collector_url:
         session.add(InvestigationEvidence(
@@ -260,13 +284,14 @@ async def request_pcap_evidence_for_investigation(
             error_message="The affected node has no active collector URL.",
         ))
         await _maybe_await(session.commit())
-        return 0
+        return 0, None
 
     client = AgentCollectorClient(node.collector_url, timeout=min(settings.PCAP_TRANSFER_TIMEOUT_SECONDS, 30.0))
     try:
-        snapshot = await client.create_pcap_snapshot(trigger_type=trigger_type)
+        snapshot = await client.create_pcap_snapshot(trigger_type=trigger_type, window_seconds=window_seconds)
     except Exception as exc:
         logger.warning("Could not snapshot PCAP evidence for investigation %s: %s", investigation_id, exc)
+        error = f"Collector snapshot failed: {str(exc)[:400]}"
         session.add(InvestigationEvidence(
             investigation_id=investigation_id,
             alert_event_id=alert_event_id,
@@ -275,10 +300,10 @@ async def request_pcap_evidence_for_investigation(
             capture_trigger_type=trigger_type,
             captured_at=datetime.now(timezone.utc),
             status="failed",
-            error_message=f"Collector snapshot failed: {str(exc)[:400]}",
+            error_message=error,
         ))
         await _maybe_await(session.commit())
-        return 0
+        return 0, error
     return await _record_pcap_snapshot(
         session,
         node_id=node_id,
@@ -287,7 +312,72 @@ async def request_pcap_evidence_for_investigation(
         snapshot=snapshot,
         client=client,
         alert_event_id=alert_event_id,
+    ), None
+
+
+def _schedule_alert_snapshot(job: dict[str, Any], countdown: int) -> bool:
+    try:
+        from workers.pcap_tasks import capture_alert_snapshot
+
+        capture_alert_snapshot.apply_async(kwargs=job, countdown=countdown)
+        return True
+    except Exception:
+        logger.exception("Could not schedule an alert snapshot for investigation %s", job["investigation_id"])
+        return False
+
+
+async def capture_trigger_evidence(
+    session,
+    *,
+    node_id: int,
+    investigation_id: int,
+    trigger_type: str,
+    alert_event_id: int | None = None,
+    since: float | None = None,
+    followup: bool = False,
+    attempt: int = 0,
+) -> int:
+    """Fetch a host's history for an alert or anomaly, then what happened just after it.
+
+    ``since`` (Unix time) stays fixed across retries, so a late retry still starts at
+    the same moment. The host can only supply what it has not yet deleted.
+    """
+    now = time.time()
+    since = since if since is not None else now - settings.PCAP_ALERT_HISTORY_MINUTES * 60
+    # Drop the notes left by earlier failed attempts; this attempt records its own result.
+    stale = (await _execute(session, select(InvestigationEvidence).where(
+        InvestigationEvidence.investigation_id == investigation_id,
+        InvestigationEvidence.capture_trigger_type == trigger_type,
+        InvestigationEvidence.status == "failed",
+        InvestigationEvidence.collector_file_id.is_(None),
+    ))).scalars().all() if attempt else []
+    for row in stale:
+        await _maybe_await(session.delete(row))
+
+    queued, error = await _snapshot_evidence(
+        session, node_id=node_id, investigation_id=investigation_id, trigger_type=trigger_type,
+        alert_event_id=alert_event_id, window_seconds=math.ceil(now - since),
     )
+    job = {"node_id": node_id, "investigation_id": investigation_id, "trigger_type": trigger_type,
+           "alert_event_id": alert_event_id}
+    if error is not None:
+        delay = SNAPSHOT_RETRY_SECONDS[attempt] if attempt < len(SNAPSHOT_RETRY_SECONDS) else None
+        scheduled = delay is not None and _schedule_alert_snapshot(
+            {**job, "since": since, "followup": followup, "attempt": attempt + 1}, delay)
+        note = (f" Trying again in {delay // 60} min." if scheduled
+                else f" Gave up after {attempt + 1} attempts.")
+        row = (await _execute(session, select(InvestigationEvidence).where(
+            InvestigationEvidence.investigation_id == investigation_id,
+            InvestigationEvidence.error_message == error,
+        ).order_by(InvestigationEvidence.id.desc()).limit(1))).scalar_one_or_none()
+        if row is not None:
+            row.error_message = error + note
+            await _maybe_await(session.commit())
+    elif queued and not followup and attempt == 0 and settings.PCAP_FOLLOWUP_SECONDS:
+        # A late first success already includes the aftermath, so only a prompt one needs a second look.
+        _schedule_alert_snapshot({**job, "since": now - 30, "followup": True, "attempt": 0},
+                                 settings.PCAP_FOLLOWUP_SECONDS)
+    return queued
 
 
 async def request_pcap_evidence_for_alert(
@@ -331,7 +421,7 @@ async def request_pcap_evidence_for_alert(
             await _maybe_await(session.commit())
             return 0
 
-    return await request_pcap_evidence_for_investigation(
+    return await capture_trigger_evidence(
         session,
         node_id=node_id,
         investigation_id=investigation_id,

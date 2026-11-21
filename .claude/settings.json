@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Edit(*)",
+      "Write(*)",
+      "MultiEdit",
+      "WebFetch",
+      "NotebookEdit(*)"
+    ]
+  },
+  "enabledPlugins": {
+    "frontend-design@anthropic-plugin-directory": true,
+    "ponytail@ponytail": true,
+    "unslop@heydamir": true,
+    "graphify@graphify": true,
+    "playwright-skill@playwright-skill": true,
+    "github@anthropic-plugin-directory": true,
+    "context7@context7-marketplace": true,
+    "playwright@anthropic-plugin-directory": true,
+    "figma@claude-plugins-official": true
+  }
+}

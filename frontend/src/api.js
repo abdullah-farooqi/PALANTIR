@@ -124,7 +124,9 @@ export const api = {
     }),
   deleteInvestigation: (id) => request(`/investigations/${id}`, { method: 'DELETE' }),
   getInvestigationEvidence: (id) => request(`/investigations/${id}/evidence`),
-  captureInvestigationEvidence: (id) => request(`/investigations/${id}/evidence/capture`, { method: 'POST' }),
+  captureInvestigationEvidence: (id, historyMinutes) =>
+    request(`/investigations/${id}/evidence/capture${qs({ history_minutes: historyMinutes })}`, { method: 'POST' }),
+  getInvestigationTimeline: (id) => request(`/investigations/${id}/timeline`),
   retryInvestigationEvidenceTransfer: (id, fileId) =>
     request(`/investigations/${id}/evidence/${encodeURIComponent(fileId)}/retry`, { method: 'POST' }),
   investigationEvidenceDownloadUrl: (id, fileId) =>
@@ -137,8 +139,12 @@ export const api = {
     request(`/investigations/${id}/analysis/${encodeURIComponent(runId)}${qs({ include_records: includeRecords })}`),
   getInvestigationAnalysisCollection: (id, runId, collection, params = {}) =>
     request(`/investigations/${id}/analysis/${encodeURIComponent(runId)}/collections/${encodeURIComponent(collection)}${qs(params)}`),
-  triggerInvestigationAnalysis: (id, evidenceId) =>
-    request(`/investigations/${id}/analysis/trigger${qs({ evidence_id: evidenceId })}`, { method: 'POST' }),
+  triggerInvestigationAnalysis: (id, evidenceId, force = false) =>
+    request(`/investigations/${id}/analysis/trigger${qs({ evidence_id: evidenceId, force })}`, { method: 'POST' }),
+  getAnalysisHttp: (id, runId, params = {}) =>
+    request(`/investigations/${id}/analysis/${runId}/http${qs(params)}`),
+  getAnalysisConnections: (id, runId, params = {}) =>
+    request(`/investigations/${id}/analysis/${runId}/connections${qs(params)}`),
   investigationAnalysisArtifactDownloadUrl: (id, runId, artifactId) =>
     `${BASE}/investigations/${id}/analysis/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}/download`,
   getPivotForensics: (query, iocType = null, runId = null, investigationId = null) =>

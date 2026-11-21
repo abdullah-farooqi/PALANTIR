@@ -302,7 +302,7 @@ def test_canonical_action_routes_validate_and_delegate_with_auth(monkeypatch):
 
 def test_canonical_pcap_routes_keep_auth_and_trigger_metadata(monkeypatch):
     monkeypatch.setattr(collector, "AGENT_TOKEN", "configured-token")
-    monkeypatch.setattr(collector._PCAP_MANAGER, "snapshot", lambda trigger_type="manual": {
+    monkeypatch.setattr(collector._PCAP_MANAGER, "snapshot", lambda trigger_type="manual", window_seconds=None: {
         "snapshot_id": "a" * 32, "files": [], "trigger_type": trigger_type,
     })
 

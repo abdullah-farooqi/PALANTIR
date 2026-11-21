@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, Check, Copy, Download, ShieldAlert, X } from 'lucide-react';
 import { formatBytes } from '../../lib/format';
+import { useDialog } from '../../hooks/useDialog';
 
 export default function ArtifactQuarantineModal({
   isOpen,
@@ -14,14 +15,16 @@ export default function ArtifactQuarantineModal({
   const [copiedSha, setCopiedSha] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
 
+  const dialogRef = useDialog(Boolean(isOpen && artifact), () => { if (!isDownloading) onClose(); });
+
   if (!isOpen || !artifact) return null;
 
   const sha256 = artifact.sha256 || '—';
   const md5 = artifact.md5 || '—';
-  const fileName = artifact.fileName || artifact.metadata?.filename || `artifact_${artifact.id}.bin`;
-  const sizeFormatted = artifact.size_bytes ? formatBytes(artifact.size_bytes) : '18.4 KB';
-  const contentType = artifact.content_type || 'application/octet-stream';
-  const sourceUri = artifact.source_uri || artifact.metadata?.uri || 'HTTP stream extraction';
+  const fileName = artifact.filename || `artifact_${artifact.id}.bin`;
+  const sizeFormatted = formatBytes(artifact.size_bytes ?? 0);
+  const contentType = artifact.detected_type || artifact.content_type || 'unknown type';
+  const sourceUri = artifact.source_uri || artifact.metadata?.uri || 'source not recorded';
 
   const handleCopySha = () => {
     navigator.clipboard.writeText(sha256);
@@ -36,7 +39,7 @@ export default function ArtifactQuarantineModal({
     try {
       const response = await fetch(downloadUrl, { credentials: 'include' });
       if (response.status === 410) {
-        throw new Error('Cache expired from sandbox worker (TTL 24h)');
+        throw new Error('This artifact has expired');
       }
       if (!response.ok) {
         throw new Error(`Download failed with status ${response.status}`);
@@ -81,6 +84,7 @@ export default function ArtifactQuarantineModal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="artifact-modal-title"
@@ -105,7 +109,7 @@ export default function ArtifactQuarantineModal({
               <ShieldAlert size={18} />
             </div>
             <div>
-              <div style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: '#E5484D', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+              <div style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#E5484D', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
                 Hazard Artifact Quarantine · Frame 02
               </div>
               <h2 id="artifact-modal-title" style={{ margin: 0, fontSize: 16, fontWeight: 600, color: '#FFFFFF' }}>
@@ -164,14 +168,14 @@ export default function ArtifactQuarantineModal({
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>File Name</span>
+              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>File Name</span>
               <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
-                {fileName} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 10 }}>({contentType} · {sizeFormatted})</span>
+                {fileName} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 11 }}>({contentType} · {sizeFormatted})</span>
               </span>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>Source</span>
+              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Source</span>
               <span style={{ color: '#BFC7D5', maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={sourceUri}>
                 {sourceUri}
               </span>
@@ -180,7 +184,7 @@ export default function ArtifactQuarantineModal({
             {/* SHA-256 with copy button */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>SHA-256 Checksum</span>
+                <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>SHA-256 Checksum</span>
                 <button
                   type="button"
                   onClick={handleCopySha}
@@ -188,7 +192,7 @@ export default function ArtifactQuarantineModal({
                     background: 'transparent',
                     border: 0,
                     color: '#C6FF00',
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: 600,
                     cursor: 'pointer',
                     display: 'flex',
@@ -200,14 +204,14 @@ export default function ArtifactQuarantineModal({
                   <span>{copiedSha ? 'COPIED' : 'COPY HASH'}</span>
                 </button>
               </div>
-              <div style={{ background: '#1F2022', padding: '6px 8px', borderRadius: 4, border: '1px solid #262B32', fontSize: 10, color: '#22D3EE', wordBreak: 'break-all', userSelect: 'all' }}>
+              <div style={{ background: '#1F2022', padding: '6px 8px', borderRadius: 4, border: '1px solid #262B32', fontSize: 11, color: '#22D3EE', wordBreak: 'break-all', userSelect: 'all' }}>
                 {sha256}
               </div>
             </div>
 
             {/* MD5 */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>MD5</span>
+              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>MD5</span>
               <span style={{ color: '#BFC7D5', userSelect: 'all' }}>{md5}</span>
             </div>
           </div>
@@ -241,12 +245,7 @@ export default function ArtifactQuarantineModal({
         </div>
 
         {/* Footer */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid #262B32', paddingTop: 16 }}>
-          <span style={{ fontSize: 11, color: '#8D9479', display: 'flex', alignItems: 'center', gap: 6, fontFamily: "'JetBrains Mono', monospace" }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#C6FF00' }} />
-            Isolation Verified
-          </span>
-
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', borderTop: '1px solid #262B32', paddingTop: 16 }}>
           <div style={{ display: 'flex', gap: 10 }}>
             <button
               type="button"

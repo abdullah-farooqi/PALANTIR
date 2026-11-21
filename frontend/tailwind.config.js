@@ -19,7 +19,7 @@ export default {
         fg: {
           DEFAULT: '#E8EAED',
           muted: '#8B93A0',
-          dim: '#656C77',
+          dim: '#8B93A0',
         },
         lime: {
           DEFAULT: '#C6FF00',

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import logging
 import os
@@ -12,6 +13,45 @@ from pathlib import Path
 from core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+PCAP_CLASSIC_MAGICS = (b"\xa1\xb2\xc3\xd4", b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
+PCAPNG_MAGIC = b"\x0a\x0d\x0d\x0a"
+
+
+def read_capture_head(path: Path, compression: str, size: int = 4096) -> bytes:
+    """Return the first bytes of a capture, decompressing only that much."""
+    try:
+        if compression == "gzip":
+            with gzip.open(path, "rb") as stream:
+                return stream.read(size)
+        if compression == "zstd":
+            import zstandard
+
+            with path.open("rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as stream:
+                head = b""
+                while len(head) < size:
+                    chunk = stream.read(size - len(head))
+                    if not chunk:
+                        break
+                    head += chunk
+                return head
+        with path.open("rb") as stream:
+            return stream.read(size)
+    except Exception as exc:
+        raise ValueError(f"Capture could not be read as {compression} data: {exc}") from exc
+
+
+def validate_pcap_magic(path: Path, compression: str) -> bytes:
+    """Reject anything that is not PCAP/PCAPNG. Returns the header bytes."""
+    head = read_capture_head(path, compression)
+    if head[:4] not in PCAP_CLASSIC_MAGICS and head[:4] != PCAPNG_MAGIC:
+        raise ValueError("File is not a PCAP or PCAPNG capture (unrecognized magic bytes)")
+    return head
+
+
+def compression_for_path(path: Path) -> str:
+    return {".gz": "gzip", ".zst": "zstd"}.get(path.suffix.lower(), "none")
 
 
 class StorageBackend(ABC):

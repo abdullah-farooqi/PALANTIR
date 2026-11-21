@@ -32,11 +32,9 @@ from workers.pcap_pipeline import (
     handle_chain_failure,
     normalize_flow_key,
     open_decompressed_pcap,
-    pcap_analysis_extract_artifacts,
-    pcap_analysis_extract_flows,
     pcap_analysis_extract_iocs,
     pcap_analysis_match_cve,
-    pcap_analysis_reconstruct_sessions,
+    pcap_analysis_parse_capture,
     pcap_analysis_score_severity,
     pcap_analysis_validate,
     start_pcap_analysis,
@@ -187,7 +185,7 @@ def test_pcap_validation_valid(tmp_path, monkeypatch):
 
     res = pcap_analysis_validate(evidence_id=ev_id, run_id=run_id)
     assert res["status"] == "valid"
-    assert res["packet_count"] == 4
+    assert res["link_type"] == "Ethernet"
     assert res["payload_available"] is True
     assert res["snaplen"] == 2048
 
@@ -274,8 +272,8 @@ def test_flow_extraction_persists_flows(tmp_path, monkeypatch):
         session.commit()
         ev_id = ev.id
 
-    res = pcap_analysis_extract_flows(ev_id, run_id=run_id)
-    assert res["status"] == "flows_extracted"
+    res = pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    assert res["status"] == "complete"
     assert res["flow_count"] == 2  # 1 TCP bidirectional flow + 1 UDP flow
 
     with get_sync_session() as session:
@@ -434,8 +432,8 @@ def test_tcp_session_reconstruction(tmp_path, monkeypatch):
         session.commit()
         ev_id = ev.id
 
-    res = pcap_analysis_reconstruct_sessions(ev_id, run_id=run_id)
-    assert res["status"] == "sessions_reconstructed"
+    res = pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    assert res["status"] == "complete"
     assert res["session_count"] == 1
 
     with get_sync_session() as session:
@@ -495,7 +493,7 @@ def test_artifact_extraction_http(tmp_path, monkeypatch):
         session.commit()
         ev_id = ev.id
 
-    res = pcap_analysis_extract_artifacts(ev_id, run_id=run_id)
+    res = pcap_analysis_parse_capture(ev_id, run_id=run_id)
     assert res["status"] == "complete"
     assert res["artifact_count"] >= 2
 
@@ -559,7 +557,7 @@ def test_artifact_extraction_dns(tmp_path, monkeypatch):
         session.commit()
         ev_id = ev.id
 
-    res = pcap_analysis_extract_artifacts(ev_id, run_id=run_id)
+    res = pcap_analysis_parse_capture(ev_id, run_id=run_id)
     assert res["status"] == "complete"
     assert res["artifact_count"] == 1
 
@@ -625,7 +623,7 @@ def test_artifact_extraction_tls(tmp_path, monkeypatch):
         session.commit()
         ev_id = ev.id
 
-    res = pcap_analysis_extract_artifacts(ev_id, run_id=run_id)
+    res = pcap_analysis_parse_capture(ev_id, run_id=run_id)
     assert res["status"] == "complete"
     assert res["artifact_count"] >= 2
 
@@ -681,8 +679,8 @@ def test_snaplen_truncation_confidence(tmp_path, monkeypatch):
         session.commit()
         ev_id = ev.id
 
-    res = pcap_analysis_reconstruct_sessions(ev_id, run_id=run_id)
-    assert res["status"] == "sessions_reconstructed"
+    res = pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    assert res["status"] == "complete"
 
     with get_sync_session() as session:
         sess = session.execute(
@@ -1023,7 +1021,7 @@ def test_severity_scoring_composite(tmp_path, monkeypatch):
 
     res = pcap_analysis_score_severity(ev_id, run_id=run_id)
     assert res["status"] == "complete"
-    assert res["overall_score"] >= 5.0
+    assert res["overall_score"] == 4.5  # the CVE alone; an unlisted public IP is not evidence
 
     with get_sync_session() as session:
         score = session.execute(

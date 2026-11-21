@@ -64,8 +64,8 @@ export function Chips({ options, value, onChange }) {
           {o.hotkey && (
             <span
               style={{
-                fontSize: 10,
-                color: value === o.value ? '#14301a' : '#728c78',
+                fontSize: 11,
+                color: value === o.value ? '#14301a' : '#C9D0DA',
                 background: value === o.value ? '#39e569' : 'rgba(255,255,255,0.08)',
                 padding: '0 4px',
                 borderRadius: 3,
@@ -292,12 +292,12 @@ export function DataTable({ columns, rows, rowKey, filter = '', initialSort, lim
             return (
               <tr
                 key={k}
-                role={onRowClick ? 'button' : 'row'}
                 tabIndex={onRowClick ? 0 : undefined}
                 className={`${onRowClick ? 'click focus-visible:ring-1 focus-visible:ring-[#C6FF00]' : ''} ${selectedKey !== undefined && selectedKey === k ? 'sel' : ''}`}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
                 onKeyDown={onRowClick ? (e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  // A key pressed on a button inside the row belongs to that button only.
+                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                     e.preventDefault();
                     onRowClick(row);
                   }

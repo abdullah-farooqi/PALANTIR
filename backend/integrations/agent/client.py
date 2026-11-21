@@ -164,11 +164,15 @@ class AgentCollectorClient:
                 raise
             return await self._get("/api/v1/capture/files", params=params)
 
-    async def create_pcap_snapshot(self, trigger_type: str = "manual") -> dict[str, Any]:
+    async def create_pcap_snapshot(self, trigger_type: str = "manual", window_seconds: int | None = None) -> dict[str, Any]:
         if trigger_type not in {"manual", "alert", "anomaly"}:
             raise ValueError("Invalid PCAP trigger type")
+        params: dict[str, Any] = {"trigger_type": trigger_type}
+        if window_seconds is not None:
+            params["window_seconds"] = max(60, min(604800, window_seconds))
         try:
-            return await self._post("/v1/pcap/snapshot", params={"trigger_type": trigger_type}, timeout=max(self.timeout, 45.0))
+            # The collector merges and hashes the history before answering.
+            return await self._post("/v1/pcap/snapshot", params=params, timeout=max(self.timeout, 150.0))
         except RuntimeError as exc:
             if not self._canonical_route_missing(exc):
                 raise

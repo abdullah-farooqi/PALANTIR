@@ -21,6 +21,11 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
+# Seconds between scheduled runs of tasks slower than the default stale threshold
+# (see beat_schedule in workers/celery_app.py).
+_SLOW_TASK_INTERVALS = {"anomaly_evaluation": 300}
+
+
 def _worker_status(row: ServiceHeartbeat | None, now: datetime) -> dict:
     if row is None:
         return {"status": "unknown", "last_started_at": None, "last_completed_at": None, "error_code": None}
@@ -29,7 +34,10 @@ def _worker_status(row: ServiceHeartbeat | None, now: datetime) -> dict:
         status = "running" if (now - started).total_seconds() <= settings.WORKER_HEARTBEAT_STALE_SECONDS else "stale"
     elif row.last_completed_at is None:
         status = "unknown"
-    elif (now - _utc(row.last_completed_at)).total_seconds() > settings.WORKER_HEARTBEAT_STALE_SECONDS:
+    elif (now - _utc(row.last_completed_at)).total_seconds() > max(
+        # A task is only stale once it has missed a run.
+        settings.WORKER_HEARTBEAT_STALE_SECONDS, 2 * _SLOW_TASK_INTERVALS.get(row.name, 0)
+    ):
         status = "stale"
     else:
         status = "healthy" if row.status == "completed" else row.status

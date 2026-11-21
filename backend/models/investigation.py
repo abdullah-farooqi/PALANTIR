@@ -23,6 +23,8 @@ class AgentInvestigation(Base):
     error_message = Column(Text, nullable=True)
     summary = Column(Text, nullable=True)
     raw_output = Column(JSONB, nullable=True)
+    # The alert timeline, saved once its window closes: host samples are deleted after a day.
+    timeline = Column(JSONB(none_as_null=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("progress >= 0 AND progress <= 100", name="ck_investigation_progress"),

@@ -45,8 +45,11 @@ export function usePolling(fetcher, deps, intervalMs, enabled = true) {
 
   useEffect(() => {
     if (!enabled || !intervalMs) return undefined;
-    const id = setInterval(() => run(false), intervalMs);
-    return () => clearInterval(id);
+    // A hidden tab asks for nothing, and catches up as soon as it is seen again.
+    const id = setInterval(() => { if (!document.hidden) run(false); }, intervalMs);
+    const onShow = () => { if (!document.hidden) run(false); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onShow); };
   }, [run, intervalMs, enabled]);
 
   const refresh = useCallback(() => run(false), [run]);

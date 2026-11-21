@@ -9,6 +9,7 @@ import DeleteInvestigationModal from './DeleteInvestigationModal';
 import { CAN_WRITE } from '../lib/role';
 import { describeTrigger, severityTone, statusTone } from '../lib/events';
 import { formatDateTime, formatDuration, formatRelative, formatNumber, formatBytes, scoreToPercent } from '../lib/format';
+import { clickable } from '../lib/a11y';
 
 function formatMetricValue(key, val) {
   if (val === null || val === undefined) return { label: key, value: '—' };
@@ -84,7 +85,7 @@ function Evidence({ inv }) {
           <span style={{ color: '#39e569', fontWeight: 800 }}>ASSESSMENT:</span>
           <span style={{ color: '#fff', fontWeight: 700 }}>{out.assessment.result}</span>
           {out.assessment.root_cause_inferred === false && (
-            <span style={{ color: '#728c78' }}>— telemetry evidence captured, no automated root cause inferred</span>
+            <span style={{ color: '#8B93A0' }}>— telemetry evidence captured, no automated root cause inferred</span>
           )}
         </div>
       )}
@@ -111,7 +112,7 @@ function Evidence({ inv }) {
           {out.trigger.alert_name && (
             <>
               <b style={{ color: '#fff' }}>{out.trigger.alert_name}</b>
-              <span style={{ color: '#728c78', fontFamily: 'JetBrains Mono, monospace' }}>{out.trigger.chart}</span>
+              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{out.trigger.chart}</span>
             </>
           )}
           {out.trigger.severity && <Badge tone={severityTone(out.trigger.severity)}>{out.trigger.severity}</Badge>}
@@ -175,7 +176,7 @@ function Evidence({ inv }) {
                     );
                   })
                 ) : (
-                  <span style={{ color: '#6b7a6f' }}>—</span>
+                  <span style={{ color: '#8B93A0' }}>—</span>
                 )}
               </div>
             </div>
@@ -188,14 +189,14 @@ function Evidence({ inv }) {
         CONCURRENT ACTIVE ALERTS ({(ev.active_alerts || []).length})
       </div>
       {(ev.active_alerts || []).length === 0 ? (
-        <div style={{ color: '#728c78', fontSize: 11.5, marginBottom: 14 }}>No other active alerts recorded during incident window.</div>
+        <div style={{ color: '#8B93A0', fontSize: 11.5, marginBottom: 14 }}>No other active alerts recorded during incident window.</div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 14 }}>
           {(ev.active_alerts || []).map((a) => (
             <div key={a.id} className="row" style={{ gap: 8, fontSize: 12 }}>
               <Badge tone={severityTone(a.severity)}>{a.severity}</Badge>
               <b style={{ color: '#fff' }}>{a.alert_name}</b>
-              <span style={{ color: '#728c78', fontFamily: 'JetBrains Mono, monospace' }}>{a.chart}</span>
+              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{a.chart}</span>
             </div>
           ))}
         </div>
@@ -206,7 +207,7 @@ function Evidence({ inv }) {
         RECENT ANOMALOUS CONTEXTS ({(ev.recent_anomalies || []).length})
       </div>
       {(ev.recent_anomalies || []).length === 0 ? (
-        <div style={{ color: '#728c78', fontSize: 11.5 }}>No recent anomaly events in evaluation baseline.</div>
+        <div style={{ color: '#8B93A0', fontSize: 11.5 }}>No recent anomaly events in evaluation baseline.</div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           {(ev.recent_anomalies || []).map((a) => (
@@ -304,7 +305,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
       key: 'queued_at',
       label: 'QUEUED',
       render: (r) => (
-        <span style={{ color: '#728c78', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
+        <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
           {formatRelative(r.queued_at)}
         </span>
       ),
@@ -344,6 +345,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
           controls={
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <select
+                aria-label="Filter investigations by status"
                 className="in"
                 style={{
                   background: '#040805',
@@ -453,7 +455,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                 }}
               >
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>TARGET HOST</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>TARGET HOST</div>
                   <div
                     style={{
                       color: '#22d3ee',
@@ -465,47 +467,47 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                       textDecoration: onPivot ? 'underline' : 'none',
                       textUnderlineOffset: '3px',
                     }}
-                    onClick={() => {
+                    {...clickable(() => {
                       const target = current.node_hostname || (node ? node.hostname : '');
                       if (target && onPivot) onPivot(target, 'Domain');
-                    }}
+                    })}
                     title={onPivot ? 'Correlate in Pivot Forensic Drawer' : undefined}
                   >
                     {current.node_hostname || (node ? node.hostname : `Node #${current.node_id}`)}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>HOST IP / ENDPOINT</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>HOST IP / ENDPOINT</div>
                   <div style={{ color: '#fbbf24', fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
                     {current.node_ip || (node && node.collector_url ? node.collector_url.replace(/^https?:\/\//, '').replace(/:\d+.*$/, '') : '—')}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>TRIGGER</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>TRIGGER</div>
                   <div style={{ color: '#fff', fontWeight: 700, fontSize: 13, marginTop: 2 }}>{describeTrigger(current)}</div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>JOB ID</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>JOB ID</div>
                   <div style={{ color: '#06b6d4', fontSize: 11.5, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
                     {current.job_id ? current.job_id.slice(0, 16) + '…' : '—'}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>QUEUED AT</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>QUEUED AT</div>
                   <div style={{ color: '#d8dee9', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.queued_at)}</div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>COMPLETED AT</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>COMPLETED AT</div>
                   <div style={{ color: '#d8dee9', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.completed_at)}</div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>QUEUE DELAY</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>QUEUE DELAY</div>
                   <div style={{ color: '#39e569', fontWeight: 600, fontSize: 12, marginTop: 2 }}>
                     {current.queue_delay_ms === null || current.queue_delay_ms === undefined ? '—' : formatDuration(current.queue_delay_ms)}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 11, color: '#728c78', textTransform: 'uppercase' }}>PROGRESS</div>
+                  <div style={{ fontSize: 11, color: '#8B93A0', textTransform: 'uppercase' }}>PROGRESS</div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
                     <div className="pbar" style={{ width: 80 }}>
                       <i style={{ width: `${current.progress}%`, background: current.status === 'failed' ? 'var(--red)' : '#39e569' }} />
@@ -525,7 +527,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
 
               {current.raw_output && (
                 <details style={{ marginTop: 14 }}>
-                  <summary style={{ color: '#728c78', fontSize: 11.5, cursor: 'pointer', userSelect: 'none' }}>
+                  <summary style={{ color: '#8B93A0', fontSize: 11.5, cursor: 'pointer', userSelect: 'none' }}>
                     ▸ View Raw JSON Evidence
                   </summary>
                   <pre className="pre" style={{ marginTop: 6, maxHeight: 250, fontSize: 11 }}>
@@ -578,6 +580,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
         isOpen={Boolean(pendingDelete)}
         onClose={() => setPendingDelete(null)}
         investigation={pendingDelete}
+        hostname={pendingDelete ? (pendingDelete.node_hostname || (fleet?.data?.nodes || []).find((n) => n.id === pendingDelete.node_id)?.hostname) : undefined}
         onSuccess={(deletedId) => {
           if (selected === deletedId) setSelected(null);
           state.refresh();

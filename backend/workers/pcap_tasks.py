@@ -7,12 +7,14 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, or_, select, text
 
 from core.config import settings
 from core.database import get_sync_session
+from core.storage import validate_pcap_magic
 from integrations.agent.client import AgentCollectorClient
 from integrations.agent.pcap_contract import PcapFileManifest, validate_pcap_file
+from models.investigation import AgentInvestigation
 from models.investigation_evidence import InvestigationEvidence
 from models.node import MonitoredNode
 from workers.celery_app import celery_app
@@ -20,6 +22,8 @@ from workers.celery_app import celery_app
 logger = logging.getLogger(__name__)
 _UPLOAD_LEASE = timedelta(minutes=10)
 _PCAP_STORAGE_LOCK = 739104221
+# Waits between transfer attempts: about 42 minutes, while the host keeps the files pinned for 6 hours.
+_TRANSFER_RETRY_SECONDS = (30, 120, 600, 1800)
 
 
 async def _get_source_manifest(
@@ -68,6 +72,10 @@ def _verify_transfer(manifest_item: PcapFileManifest, content_type: str, size_by
     digest = _sha256(path)
     if digest != manifest_item.sha256:
         raise RuntimeError("PCAP transfer SHA-256 does not match the collector manifest")
+    try:
+        validate_pcap_magic(path, compression)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     return compression, suffix, digest
 
 
@@ -100,7 +108,12 @@ def _release_snapshot_if_done(snapshot_id: str | None, node_id: int) -> None:
             pending = session.execute(
                 select(func.count(InvestigationEvidence.id)).where(
                     InvestigationEvidence.capture_snapshot_id == snapshot_id,
-                    InvestigationEvidence.status.in_(("queued", "uploading")),
+                    # A failed transfer keeps the host's copy, so Retry still has something to fetch.
+                    or_(
+                        InvestigationEvidence.status.in_(("queued", "uploading")),
+                        and_(InvestigationEvidence.status == "failed",
+                             InvestigationEvidence.collector_file_id.is_not(None)),
+                    ),
                 )
             ).scalar_one()
             node = session.execute(
@@ -259,8 +272,6 @@ def transfer_pcap_artifact(self, evidence_id: int):
             destination.unlink(missing_ok=True)
         retrying = self.request.retries < self.max_retries
         _mark_failed(evidence_id, str(exc), retrying=retrying)
-        if not retrying:
-            _release_snapshot_if_done(snapshot_id, node_id)
         logger.warning(
             "PCAP transfer %s failed (attempt %s/%s): %s",
             evidence_id,
@@ -269,5 +280,20 @@ def transfer_pcap_artifact(self, evidence_id: int):
             exc,
         )
         if retrying:
-            raise self.retry(exc=exc, countdown=min(120, 15 * (self.request.retries + 1)))
+            raise self.retry(exc=exc, countdown=_TRANSFER_RETRY_SECONDS[self.request.retries])
         raise
+
+
+@celery_app.task(name="workers.pcap_tasks.capture_alert_snapshot")
+def capture_alert_snapshot(**job):
+    """A retried or follow-up snapshot for an alert or anomaly."""
+    from services.investigations import capture_trigger_evidence
+
+    with get_sync_session() as session:
+        if session.get(AgentInvestigation, job["investigation_id"]) is None:
+            return {"status": "deleted"}
+        node = session.get(MonitoredNode, job["node_id"])
+        if node is None or not node.active:
+            return {"status": "host_unavailable"}
+        queued = asyncio.run(capture_trigger_evidence(session, **job))
+    return {"status": "done", "queued_files": queued}

@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import hashlib
 
 import pytest
@@ -26,10 +27,10 @@ def manifest_item(**overrides):
 
 
 def test_transfer_verification_matches_compression_size_and_digest(tmp_path):
-    payload = b"capture bytes for fixture"
+    payload = gzip.compress(b"\xd4\xc3\xb2\xa1" + b"\x00" * 20)
     file_path = tmp_path / "transfer.partial"
     file_path.write_bytes(payload)
-    item = manifest_item(size_bytes=len(payload))
+    item = manifest_item(size_bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
 
     assert _verify_transfer(item, "application/gzip", len(payload), file_path) == (
         "gzip",
@@ -54,6 +55,15 @@ def test_transfer_verification_rejects_mismatched_content(content_type, size_byt
 
     with pytest.raises(RuntimeError, match=expected_error):
         _verify_transfer(item, content_type, size_bytes, file_path)
+
+
+@pytest.mark.parametrize("payload", [b"not a capture at all, just text", gzip.compress(b"MZ fake executable payload")])
+def test_transfer_verification_rejects_non_pcap_magic(payload, tmp_path):
+    file_path = tmp_path / "transfer.partial"
+    file_path.write_bytes(payload)
+    item = manifest_item(size_bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+    with pytest.raises(RuntimeError, match="magic bytes|could not be read"):
+        _verify_transfer(item, "application/gzip", len(payload), file_path)
 
 
 def test_transfer_verification_waits_for_finalized_compression_and_hash(tmp_path):

@@ -53,11 +53,16 @@ the configured token unless the existing explicit anonymous-control setting is
 enabled.
 
 `GET /v1/pcap/status` reports capture configuration and retention. Manual and alert
-snapshots use `POST /v1/pcap/snapshot?trigger_type=manual|alert`; alert captures run
-the configured larger-snaplen window. Every finalized file advertises its interface,
-snaplen, packet count when parseable, compression, byte counts, and asynchronous
-SHA-256 status. `PCAP_MAX_TOTAL_SIZE_MB` caps retained capture bytes in addition to
-the existing file-count limit. PCAP access still requires `PALANTIR_AGENT_TOKEN`.
+snapshots use `POST /v1/pcap/snapshot?trigger_type=manual|alert|anomaly`, with an
+optional `window_seconds` (60 to 604800) to take only the most recent history. Alert
+captures run the configured larger-snaplen window. A snapshot merges history segments
+into evidence files. Each advertises its interface, snaplen, packet count,
+compression, byte counts and SHA-256. A file cut from older history also carries
+`trim`: packets and bytes seen and kept, duplicate interface copies removed, the
+per-connection limits, and up to 1000 cut connections with their real byte totals.
+Files stay pinned until released or until the snapshot expires. `status.history`
+reports the seconds and bytes really retained. PCAP access still requires
+`PALANTIR_AGENT_TOKEN`.
 
 ## Configuration
 
@@ -73,7 +78,16 @@ New settings are optional for existing deployments:
 | `UNREDACTED_LOGS` | `0` | Permit raw values on canonical log reads |
 | `PCAP_ALERT_SNAPLEN` | `4096` | Snap length during alert capture window |
 | `PCAP_ALERT_WINDOW_SECONDS` | `10` | Alert capture duration, from 1 to 30 seconds |
-| `PCAP_MAX_TOTAL_SIZE_MB` | `PCAP_MAX_SIZE_MB × PCAP_MAX_FILES` | Total retained PCAP byte limit |
+| `PCAP_ROTATION_SECONDS` | `60` | Length of one capture segment, 10 to 3600 |
+| `PCAP_HISTORY_SECONDS` | `3600` | How long segments are kept |
+| `PCAP_FULL_SECONDS` | `300` | How long segments stay complete before trimming |
+| `PCAP_TRIM_ENABLED` | `1` | `0` keeps every packet, so far less history fits |
+| `PCAP_MAX_SIZE_MB` | `50` | Size at which tcpdump starts another file inside a segment |
+| `PCAP_MAX_TOTAL_SIZE_MB` | `300` | Disk limit for the rolling history |
+| `PCAP_MAX_PINNED_SIZE_MB` | same as total | Extra disk for evidence waiting to be fetched |
+| `PCAP_SNAPSHOT_TTL_SECONDS` | `21600` | How long unfetched evidence is kept |
+
+`PCAP_MAX_FILES` is no longer used.
 
 See [the snapshot envelope schema](../schemas/agent/snapshot-envelope.schema.json) and
 the related endpoint schemas under `schemas/agent/`.

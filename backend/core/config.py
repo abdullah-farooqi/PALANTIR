@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     def cors_origins(self) -> list[str]:
         return [origin for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin]
 
+    API_RATE_LIMIT_PER_MINUTE: int = Field(
+        default=1200, ge=0, le=100000,
+        description="Per-client request ceiling per minute; 0 disables rate limiting",
+    )
+
     # Database
     DATABASE_URL: str = Field(
         default="postgresql+asyncpg://palantir:palantir@localhost:5432/palantir",
@@ -135,6 +140,9 @@ class Settings(BaseSettings):
     PCAP_MAX_UPLOAD_MB: int = Field(default=200, ge=1, le=4096)
     PCAP_TRANSFER_TIMEOUT_SECONDS: int = Field(default=180, ge=10, le=3600)
     PCAP_ALERT_COOLDOWN_SECONDS: int = Field(default=900, ge=0, le=86400)
+    # How much of the host's capture history an alert fetches, and when to fetch what happened next (0 = never).
+    PCAP_ALERT_HISTORY_MINUTES: int = Field(default=60, ge=1, le=10080)
+    PCAP_FOLLOWUP_SECONDS: int = Field(default=180, ge=0, le=1800)
     PCAP_EVIDENCE_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
     PCAP_EVIDENCE_STORAGE_LIMIT_GB: int = Field(default=50, ge=1, le=4096)
     PCAP_STORAGE_BACKEND: str = Field(default="local", pattern="^(local|minio)$")
@@ -148,6 +156,21 @@ class Settings(BaseSettings):
     PCAP_ALLOWLIST_DOMAINS: str = Field(default="")
     ABUSEIPDB_API_KEY: str = Field(default="", description="Optional AbuseIPDB API key for IOC enrichment")
     OTX_API_KEY: str = Field(default="", description="Optional AlienVault OTX API key for IOC enrichment")
+    MALWAREBAZAAR_API_KEY: str = Field(
+        default="", description="Optional abuse.ch key; sends SHA-256 hashes of rebuilt files to MalwareBazaar"
+    )
+    VIRUSTOTAL_API_KEY: str = Field(
+        default="", description="Optional VirusTotal key; sends SHA-256 hashes of rebuilt files to VirusTotal"
+    )
+    PCAP_HASH_LOOKUP_MAX_FILES: int = Field(default=25, ge=1, le=200)
+    COPILOT_LLM_URL: str = Field(
+        default="", description="Optional OpenAI-compatible chat completions URL; empty keeps keyword routing"
+    )
+    COPILOT_LLM_MODEL: str = Field(default="", description="Model name sent to COPILOT_LLM_URL")
+    COPILOT_LLM_API_KEY: str = Field(default="", description="Optional bearer key for COPILOT_LLM_URL")
+    PCAP_THREAT_FEEDS_ENABLED: bool = Field(
+        default=True, description="Download free public IP blocklists daily and match them offline"
+    )
     PCAP_THREAT_INTEL_RATE_PER_MIN: int = Field(default=10, ge=1, le=60)
     NODE_REACHABLE_SECONDS: int = Field(default=180, ge=30)
     NODE_STALE_SECONDS: int = Field(default=900, ge=60)

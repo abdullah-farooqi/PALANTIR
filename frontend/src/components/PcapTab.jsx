@@ -1,20 +1,34 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { usePolling } from '../hooks/usePolling';
+import { useDebounced } from '../hooks/useDebounced';
 import { describeTrigger } from '../lib/events';
 import { formatDateTime } from '../lib/format';
+import { filterInvestigations, pickInvestigation } from '../lib/analysis';
 import { Badge, Box, Empty, ErrorLine, Spinner } from './ui';
 import NetworkEvidence from './NetworkEvidence';
 
-export default function PcapTab({ onOpenInvestigations, refreshMs }) {
-  const state = usePolling(() => api.searchInvestigations({ limit: 100 }), [], refreshMs, true);
+export default function PcapTab({ onOpenInvestigations, refreshMs, onPivot }) {
+  const [includeEmpty, setIncludeEmpty] = useState(false);
+  const [search, setSearch] = useState('');
+  const query = useDebounced(search.trim(), 300);
+  // The server searches, so older investigations are found however many newer ones exist.
+  const state = usePolling(
+    () => api.searchInvestigations({ limit: 500, has_evidence: includeEmpty || query ? undefined : true, q: query || undefined }),
+    [includeEmpty, Boolean(query)],
+    refreshMs,
+    true,
+  );
   const investigations = state.data?.items || [];
+  const { refresh } = state;
+  useEffect(() => { refresh(); }, [query, refresh]);
+  const shown = filterInvestigations(investigations, search);
   const [selectedId, setSelectedId] = useState(null);
   useEffect(() => {
-    if (investigations.length && !investigations.some((item) => item.id === selectedId)) {
-      setSelectedId(investigations[0].id);
-    }
-  }, [investigations, selectedId]);
+    if (state.loading) return;
+    const next = pickInvestigation(investigations, selectedId);
+    if (next !== selectedId) setSelectedId(next);
+  }, [investigations, selectedId, state.loading]);
   const selected = investigations.find((item) => item.id === selectedId) || null;
 
   return (
@@ -35,13 +49,26 @@ export default function PcapTab({ onOpenInvestigations, refreshMs }) {
       {state.error && <ErrorLine>{state.error}</ErrorLine>}
       {state.loading && !state.data ? (
         <Empty><Spinner /> loading investigations…</Empty>
-      ) : investigations.length === 0 ? (
-        <Empty>No investigations are available yet. WARNING and CRITICAL alerts create investigation records.</Empty>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-          <Box className="min-w-0 xl:col-span-4" title="INVESTIGATIONS" right={<span className="font-mono text-xs text-[#8B93A0]">{investigations.length} RECORDS</span>}>
+          <Box className="min-w-0 xl:col-span-3" title="INVESTIGATIONS" right={<span className="font-mono text-xs text-[#8B93A0]">{shown.length} RECORDS</span>}>
+            <input
+              type="search"
+              aria-label="Find an investigation by number or host"
+              placeholder="Find by number or host"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full h-9 px-3 mb-2 bg-[#0A0B0D] border border-[#262B32] rounded text-xs font-mono text-[#E8EAED] focus:border-[#C6FF00] focus:outline-none"
+            />
+            <label className="flex items-center gap-2 text-xs text-[#8B93A0] mb-2 cursor-pointer">
+              <input type="checkbox" checked={includeEmpty} onChange={(e) => setIncludeEmpty(e.target.checked)} style={{ accentColor: '#C6FF00' }} />
+              Include investigations without captures{search.trim() ? ' (search always includes them)' : ''}
+            </label>
             <div className="flex flex-col gap-1.5 max-h-[calc(100vh-250px)] overflow-y-auto">
-              {investigations.map((item) => {
+              {shown.length === 0 && (
+                <Empty>{search.trim() || investigations.length ? 'No investigation matches your search.' : 'No investigation has a capture yet. Take a snapshot from an investigation.'}</Empty>
+              )}
+              {shown.map((item) => {
                 const active = selectedId === item.id;
                 return (
                   <button
@@ -58,13 +85,16 @@ export default function PcapTab({ onOpenInvestigations, refreshMs }) {
                     </span>
                     <span className="block mt-1 text-xs">{item.node_hostname || `Node #${item.node_id}`}</span>
                     <span className="block mt-1 font-mono text-[11px] text-[#8B93A0]">{describeTrigger(item)} · {formatDateTime(item.queued_at)}</span>
+                    <span className="block mt-1 font-mono text-[11px]" style={{ color: item.evidence_count > 0 ? '#C6FF00' : '#8B93A0' }}>
+                      {item.evidence_count > 0 ? `${item.evidence_count} capture file${item.evidence_count === 1 ? '' : 's'}` : 'no capture evidence'}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </Box>
-          <Box className="min-w-0 xl:col-span-8" title={selected ? `INVESTIGATION #${selected.id}` : 'NETWORK EVIDENCE'}>
-            {selected ? <NetworkEvidence investigation={selected} refreshMs={refreshMs} showAnalysis /> : <Empty>Select an investigation to view network evidence.</Empty>}
+          <Box className="min-w-0 xl:col-span-9" title={selected ? `INVESTIGATION #${selected.id}` : 'NETWORK EVIDENCE'}>
+            {selected ? <NetworkEvidence key={selected.id} investigation={selected} refreshMs={refreshMs} showAnalysis onPivot={onPivot} /> : <Empty>Select an investigation to view network evidence.</Empty>}
           </Box>
         </div>
       )}

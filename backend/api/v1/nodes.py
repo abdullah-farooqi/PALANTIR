@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, computed_field, field_validator
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_session
+from services.heartbeat import HeartbeatRejected, apply_heartbeat
 from core.api_auth import require_admin, require_node_enrollment, require_read
 from core.security import redact_sensitive_message, validate_collector_url
 from integrations.agent.pcap_contract import validate_pcap_file_list
@@ -95,6 +96,9 @@ class NodeSearchResponse(BaseModel):
     items: List[NodeResponse]
     has_more: bool
     next_cursor: Optional[str] = None
+
+
+INACTIVE_HOST = "This host is deactivated, so PALANTIR no longer contacts its collector. Stored captures stay available."
 
 
 @router.get("", response_model=List[NodeResponse])
@@ -287,6 +291,29 @@ async def register_monitored_node(
         )
 
 
+class HeartbeatRequest(BaseModel):
+    machine_id: str = Field(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9-]+$")
+    collector_url: str = Field(..., min_length=8, max_length=512)
+    timestamp: int = Field(..., ge=0)
+    signature: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]+$")
+
+    model_config = {"extra": "forbid"}
+
+
+# No bearer dependency: collectors do not hold API tokens. The HMAC signature,
+# made with the shared agent token, is the authentication.
+@router.post("/heartbeat")
+async def receive_collector_heartbeat(
+    report: HeartbeatRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    try:
+        return await apply_heartbeat(session, **report.model_dump())
+    except HeartbeatRejected as exc:
+        logger.warning("Rejected collector heartbeat: %s", exc.detail)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
 @router.get("/{node_id}", response_model=NodeResponse)
 async def get_monitored_node(
     node_id: int = Path(..., ge=1, description="Monitored node ID"),
@@ -365,6 +392,8 @@ async def kill_node_process(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.kill_process(pid, signal_type=signal_type)
@@ -384,6 +413,8 @@ async def get_node_capture_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
         result = await AgentCollectorClient(node.collector_url).get_pcap_status()
         if isinstance(result, dict) and result.get("last_error") is not None:
@@ -406,6 +437,8 @@ async def get_node_capture_files(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
         payload = await AgentCollectorClient(node.collector_url).get_pcap_files(snapshot_id)
         validated_files = [item.model_dump(mode="json") for item in validate_pcap_file_list(payload)]
@@ -428,6 +461,8 @@ async def start_node_capture(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
         return await AgentCollectorClient(node.collector_url).start_pcap_capture()
     except Exception as exc:
@@ -446,6 +481,8 @@ async def stop_node_capture(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
         return await AgentCollectorClient(node.collector_url).stop_pcap_capture()
     except Exception as exc:
@@ -466,6 +503,8 @@ async def stop_node_container(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.stop_container(container_id, timeout_seconds=timeout_seconds)
@@ -487,6 +526,8 @@ async def stop_node_vm(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.stop_vm(vm_id, force=force)
@@ -507,6 +548,8 @@ async def start_node_container(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.start_container(container_id)
@@ -528,6 +571,8 @@ async def restart_node_container(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.restart_container(container_id, timeout_seconds=timeout_seconds)
@@ -549,6 +594,8 @@ async def get_node_container_logs(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.get_container_logs(container_id, tail=tail)
@@ -569,6 +616,8 @@ async def start_node_vm(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.start_vm(vm_id)
@@ -590,6 +639,8 @@ async def restart_node_vm(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if not node.collector_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
         res = await collector.restart_vm(vm_id, force=force)

@@ -30,6 +30,40 @@ def _validate_current_file_shape(files: Any) -> None:
             raise ValueError("version 1.0 PCAP file manifest has missing required values")
 
 
+class PcapTrimConnection(BaseModel):
+    """A connection whose later packets the collector dropped, with what it really moved."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    proto: Literal["tcp", "udp"]
+    client_ip: StrictStr = Field(max_length=45)
+    client_port: StrictInt = Field(ge=0, le=65535)
+    server_ip: StrictStr = Field(max_length=45)
+    server_port: StrictInt = Field(ge=0, le=65535)
+    first_seen: StrictInt = Field(ge=0)
+    last_seen: StrictInt = Field(ge=0)
+    client_bytes: StrictInt = Field(ge=0)
+    server_bytes: StrictInt = Field(ge=0)
+    dropped_packets: StrictInt = Field(ge=0)
+    dropped_bytes: StrictInt = Field(ge=0)
+
+
+class PcapTrimReport(BaseModel):
+    """Present only on evidence cut from older history, so it is never shown as complete."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    packets_seen: StrictInt = Field(ge=0)
+    packets_kept: StrictInt = Field(ge=0)
+    bytes_seen: StrictInt = Field(ge=0)
+    bytes_kept: StrictInt = Field(ge=0)
+    copies_removed: StrictInt = Field(default=0, ge=0)
+    encrypted_limit_bytes: StrictInt = Field(ge=0)
+    plain_limit_bytes: StrictInt = Field(ge=0)
+    connections_cut: StrictInt = Field(ge=0)
+    connections: list[PcapTrimConnection] = Field(max_length=1000)
+
+
 class PcapFileManifest(BaseModel):
     """One collector artifact. Unknown fields are ignored for forward compatibility."""
 
@@ -49,6 +83,7 @@ class PcapFileManifest(BaseModel):
     packet_count: StrictInt | None = Field(default=None, ge=0)
     sha256: StrictStr | None = None
     hash_status: Literal["pending", "complete", "unavailable", "queue_full"] = "pending"
+    trim: PcapTrimReport | None = None
 
     @model_validator(mode="before")
     @classmethod

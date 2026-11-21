@@ -1,60 +1,67 @@
-import os
-import pytest
+import re
 from pathlib import Path
-from sqlalchemy import text
-from core.database import sync_engine, AsyncSessionLocal
-from models.node import MonitoredNode
-from sqlalchemy import select
+
+import pytest
+from sqlalchemy.engine import make_url
+
+from core.config import settings
+
+# Tests must never write to the database or task queue the running stack uses:
+# their fake hosts and investigations would appear in the UI and be polled.
+# Set before core.database and the Celery app are imported, as both read these at import.
+_LIVE = make_url(settings.SYNC_DATABASE_URL)
+TEST_DATABASE = _LIVE.database if _LIVE.database.endswith("_test") else f"{_LIVE.database}_test"
+settings.SYNC_DATABASE_URL = _LIVE.set(database=TEST_DATABASE).render_as_string(hide_password=False)
+settings.DATABASE_URL = make_url(settings.DATABASE_URL).set(database=TEST_DATABASE).render_as_string(hide_password=False)
+TEST_REDIS_INDEX = 15  # shortcut: assumes the live stack does not use Redis database 15
+settings.REDIS_URL = re.sub(r"/\d*$", "", settings.REDIS_URL) + f"/{TEST_REDIS_INDEX}"
+
+from core.database import sync_engine  # noqa: E402
+
+SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
+
+
+def _run_script(path: Path) -> None:
+    """Whole file in one call: splitting on ";" breaks DO $$ ... $$ blocks."""
+    raw = sync_engine.raw_connection()
+    try:
+        with raw.cursor() as cursor:
+            cursor.execute(path.read_text())
+        raw.commit()
+    finally:
+        raw.close()
 
 
 @pytest.fixture(scope="session", autouse=True)
 def initialize_test_database():
-    """
-    Auto-initialize database schema from sql/init.sql if tables are not yet created.
-    Guarantees clean execution on bare test runners (e.g. GitHub Actions CI).
-    """
-    possible_paths = [
-        Path(__file__).resolve().parent.parent.parent / "sql" / "init.sql",
-        Path("/app/sql/init.sql"),
-        Path("sql/init.sql"),
-        Path("../sql/init.sql"),
-    ]
-    init_sql_path = None
-    for p in possible_paths:
-        if p.exists():
-            init_sql_path = p
-            break
+    """Create the separate test database and its schema, and empty the test task queue."""
+    import psycopg
+    from psycopg import sql
+    from redis import Redis
 
-    if init_sql_path:
-        try:
-            with sync_engine.begin() as conn:
-                res = conn.execute(text("SELECT to_regclass('public.monitored_nodes')")).scalar()
-                if not res:
-                    sql_text = init_sql_path.read_text()
-                    for statement in sql_text.split(";"):
-                        stmt = statement.strip()
-                        if stmt:
-                            conn.execute(text(stmt))
-        except Exception as e:
-            # If DB is not available (e.g. unit tests without DB), allow tests to proceed or fail gracefully
-            pass
+    with psycopg.connect(_LIVE.set(drivername="postgresql").render_as_string(hide_password=False),
+                         autocommit=True) as admin:
+        if not admin.execute("SELECT 1 FROM pg_database WHERE datname = %s", (TEST_DATABASE,)).fetchone():
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(TEST_DATABASE)))
+    with sync_engine.connect() as conn:
+        fresh = conn.exec_driver_sql("SELECT to_regclass('public.monitored_nodes')").scalar() is None
+    if fresh:
+        _run_script(SQL_DIR / "init.sql")
+    for migration in sorted((SQL_DIR / "migrations").glob("*.sql")):
+        _run_script(migration)  # all are idempotent; the master setup applies them the same way
+    client = Redis.from_url(settings.REDIS_URL)
+    client.flushdb()
+    client.close()
 
-    migrations_dir = Path(__file__).resolve().parents[2] / "sql" / "migrations"
-    for migration_name in (
-        "20261116_pcap_manifest_contract.sql",
-        "20261117_pcap_engine_enrichment.sql",
-        "20261118_pcap_threat_intel_cache.sql",
-    ):
-        migration_path = migrations_dir / migration_name
-        if not migration_path.exists():
-            continue
-        try:
-            with sync_engine.begin() as conn:
-                for statement in migration_path.read_text().split(";"):
-                    statement = statement.strip()
-                    if statement:
-                        conn.execute(text(statement))
-        except Exception:
-            # Keep database-free unit tests runnable; DB-backed cases report the actual failure.
-            pass
 
+@pytest.fixture(autouse=True)
+def no_live_query_model(monkeypatch):
+    """Tests must never call a model the operator has configured."""
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "COPILOT_LLM_URL", "")
+    monkeypatch.setattr(settings, "PCAP_THREAT_FEEDS_ENABLED", False)
+    monkeypatch.setattr(settings, "ABUSEIPDB_API_KEY", "")
+    monkeypatch.setattr(settings, "OTX_API_KEY", "")
+    monkeypatch.setattr(settings, "MALWAREBAZAAR_API_KEY", "")
+    monkeypatch.setattr(settings, "VIRUSTOTAL_API_KEY", "")

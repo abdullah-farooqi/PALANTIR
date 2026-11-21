@@ -5,7 +5,8 @@ import {
   Settings2, ShieldCheck, Sparkles, X,
 } from 'lucide-react';
 import { UI_ROLE } from '../lib/role';
-import { formatClock, formatRelative } from '../lib/format';
+import { formatClock, formatRelative, formatTime } from '../lib/format';
+import { connectionState } from '../lib/a11y';
 
 export const VIEWS = [
   { key: 'fleet-overview', label: 'Fleet Overview' },
@@ -13,7 +14,7 @@ export const VIEWS = [
   { key: 'events', label: 'Alerts & Events' },
   { key: 'logs', label: 'Logs' },
   { key: 'investigations', label: 'Investigations' },
-  { key: 'agent', label: 'Copilot Preview' },
+  { key: 'agent', label: 'Query Console' },
   { key: 'settings', label: 'Settings' },
   { key: 'overview', label: 'Host Overview', sub: true },
   { key: 'inventory', label: 'Host Inventory', sub: true },
@@ -34,8 +35,10 @@ const MAIN_NAV = [
   { key: 'logs', label: 'Logs', icon: Logs },
   { key: 'investigations', label: 'Investigations', icon: ShieldCheck },
   { key: 'pcap', label: 'Network Evidence', icon: Activity },
-  { key: 'agent', label: 'Copilot Preview', icon: Sparkles, preview: true },
+  { key: 'agent', label: 'Query Console', icon: Sparkles },
 ];
+
+const OWN_HEADING = ['fleet-overview', 'fleet', 'pcap', 'agent'];
 
 function getPage(view) {
   if (view === 'overview') return 'Host Overview';
@@ -61,8 +64,9 @@ export function TopBar({
   const operationsComponents = [opsHealth?.api, opsHealth?.database, opsHealth?.redis, opsHealth?.celery?.workers, opsHealth?.celery?.beat_dispatch, ...Object.values(opsHealth?.tasks || {})].filter(Boolean);
   const healthComponents = operationsComponents.length ? operationsComponents : summaryComponents;
   const unhealthyComponents = healthComponents.filter((component) => !['running', 'healthy'].includes(component.status)).length;
-  const healthTone = !healthComponents.length ? 'unknown' : opsHealth?.status === 'degraded' || unhealthyComponents ? 'warn' : 'ok';
-  const healthDetail = healthTone === 'unknown' ? 'health state unavailable' : healthTone === 'ok' ? 'dependency checks healthy' : `${unhealthyComponents || 1} health check(s) need attention`;
+  const connection = connectionState(fleet);
+  const healthTone = connection ? 'warn' : !healthComponents.length ? 'unknown' : opsHealth?.status === 'degraded' || unhealthyComponents ? 'warn' : 'ok';
+  const healthDetail = connection ? 'cannot reach the server; health is unknown' : healthTone === 'unknown' ? 'health state unavailable' : healthTone === 'ok' ? 'dependency checks healthy' : unhealthyComponents ? `${unhealthyComponents} health check(s) need attention` : 'the pipeline reports a degraded state';
   const fleetCount = summary?.nodes?.enabled ?? fleet?.data?.nodes?.length ?? 0;
   const hostViews = ['overview', 'inventory'];
   const selectedHostView = hostViews.includes(view);
@@ -100,8 +104,8 @@ export function TopBar({
         <div className="shell-nav-label">WORKSPACE</div>
         <nav className="shell-nav">
           {MAIN_NAV.map(({ key, label, icon: Icon, preview }) => (
-            <button key={key} className={`shell-nav-item ${navActive(key) ? 'active' : ''}`} onClick={() => navigate(key)} aria-current={navActive(key) ? 'page' : undefined} title={collapsed ? label : undefined}>
-              <Icon size={17} strokeWidth={1.8} />
+            <button key={key} className={`shell-nav-item ${navActive(key) ? 'active' : ''}`} onClick={() => navigate(key)} aria-current={navActive(key) ? 'page' : undefined} aria-label={label} title={`${label} (Alt+${MAIN_NAV.findIndex((item) => item.key === key) + 1})`}>
+              <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
               <span className="shell-nav-text">{label}</span>
               {preview && <span className="shell-preview-label">PREVIEW</span>}
             </button>
@@ -113,7 +117,7 @@ export function TopBar({
           <div className="shell-sidebar-status-head"><Activity size={14} /><span className="shell-nav-text">PIPELINE STATUS</span><StatusDot tone={healthTone} /></div>
           <div className="shell-nav-text shell-sidebar-status-copy">{fleetCount} registered {fleetCount === 1 ? 'host' : 'hosts'} · {healthDetail}</div>
         </div>
-        <button className={`shell-nav-item shell-settings-item ${view === 'settings' ? 'active' : ''}`} onClick={() => navigate('settings')} aria-current={view === 'settings' ? 'page' : undefined} title={collapsed ? 'Settings' : undefined}>
+        <button className={`shell-nav-item shell-settings-item ${view === 'settings' ? 'active' : ''}`} onClick={() => navigate('settings')} aria-current={view === 'settings' ? 'page' : undefined} aria-label="Settings" title="Settings (Alt+8)">
           <Settings2 size={17} strokeWidth={1.8} /><span className="shell-nav-text">Settings</span>
         </button>
         <div className="shell-user-row">
@@ -130,35 +134,19 @@ export function TopBar({
             {selectedHostView && node && <><button onClick={() => navigate('fleet')}>Hosts</button><span className="shell-crumb-sep">/</span><strong>{node.hostname}</strong><span className="shell-crumb-sep">/</span></>}
             <strong>{getPage(view)}</strong>
           </div>
-          <div
-            className="shell-global-search"
-            onClick={(e) => {
-              if (onOpenCommandPalette && e.target.tagName !== 'INPUT') {
-                onOpenCommandPalette();
-              }
-            }}
-          >
+          <div className="shell-global-search">
             <Search size={15} aria-hidden="true" />
             <input
               className="app-search-input"
               value={query || ''}
               onChange={(event) => setQuery(event.target.value)}
-              onFocus={() => {
-                if (onOpenCommandPalette) onOpenCommandPalette();
-              }}
-              placeholder="Search hosts or commands…"
-              aria-label="Search hosts or press Ctrl+K for command palette"
+              placeholder="Filter hosts…"
+              aria-label="Filter hosts by name or address"
             />
-            <kbd
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenCommandPalette && onOpenCommandPalette();
-              }}
-              style={{ cursor: 'pointer' }}
-              title="Open command palette (Ctrl+K)"
-            >
-              Ctrl+K
-            </kbd>
+            <button type="button" className="shell-palette-button" onClick={onOpenCommandPalette} aria-label="Open command palette" title="Open command palette (Ctrl+K, / or Alt+9)">
+              <Search size={17} aria-hidden="true" className="shell-palette-icon" />
+              <kbd>Ctrl+K</kbd>
+            </button>
           </div>
           <div className="shell-topbar-right">
             <span className="shell-freshness" title={summary?.latest_metric_at ? `Latest metric collected ${summary.latest_metric_at}` : 'No metric has been collected yet'}>
@@ -166,7 +154,7 @@ export function TopBar({
               <span>{summary?.latest_metric_at ? `LATEST DATA ${formatRelative(summary.latest_metric_at)}` : 'NO DATA YET'}</span>
             </span>
             <span className={`shell-health-pill ${healthTone}`} title={healthDetail}>
-              <StatusDot tone={healthTone} /><span>{healthTone === 'ok' ? 'SYSTEMS NORMAL' : healthTone === 'warn' ? 'CHECK PIPELINE' : 'HEALTH UNKNOWN'}</span>
+              <StatusDot tone={healthTone} /><span>{connection ? 'OFFLINE' : healthTone === 'ok' ? 'SYSTEMS NORMAL' : healthTone === 'warn' ? 'CHECK PIPELINE' : 'HEALTH UNKNOWN'}</span>
             </span>
             <span className="shell-clock"><Clock3 size={14} /><span>{formatClock(now)}</span></span>
           </div>
@@ -180,7 +168,16 @@ export function TopBar({
             <button className="shell-refresh-button" onClick={onRefresh} disabled={refreshing} title="Refresh fleet and current host data"><RefreshCw size={14} className={refreshing ? 'is-spinning' : ''} /><span>Refresh</span></button>
           </div>
         </div>
-        <main className="term-main shell-content">{children}</main>
+        <main className="term-main shell-content">
+          {!OWN_HEADING.includes(view) && <h1 className="sr-only">{getPage(view)}</h1>}
+          {connection === 'lost' && (
+            <div role="alert" className="shell-offline">
+              <span>Connection to the PALANTIR server was lost. What you see is from {fleet.updatedAt ? formatTime(fleet.updatedAt) : 'earlier'} and may be out of date.</span>
+              <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Retrying…' : 'Retry now'}</button>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );
