@@ -1,0 +1,120 @@
+"""Regressions found in investigation #1029: wrong reuse, wrong points, our own polling shown as a problem."""
+
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from core.database import get_sync_session
+from models.investigation import AgentInvestigation
+from models.investigation_evidence import InvestigationEvidence
+from models.metric import MetricSnapshot
+from models.node import MonitoredNode
+from models.pcap_analysis import PcapAnalysisRuns, PcapIocs, PcapSeverityScores
+from services.pcap_views import collector_endpoints
+from tests.test_pcap_forensics import _client, _read_auth, _seed_run
+from tests.test_pcap_pipeline import build_custom_tcp_packet, make_custom_pcap
+from workers.pcap_pipeline import (
+    _share_points,
+    pcap_analysis_extract_iocs,
+    pcap_analysis_parse_capture,
+    pcap_analysis_score_severity,
+    start_pcap_analysis,
+)
+
+
+@pytest.mark.parametrize("total,weights", [(35, [35.0]), (35, [35.0, 35.0]), (71, [45.0, 21.0, 9.0, 0.0]), (0, [1.0])])
+def test_factor_points_always_add_up_to_the_score(total, weights):
+    assert sum(_share_points(total, weights)) == total
+
+
+def test_a_run_in_another_investigation_is_never_reused(tmp_path, monkeypatch):
+    """The same capture attached to a second investigation must be analysed there too."""
+    digest = uuid4().hex * 2
+    first_ev, _inv, first_run = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    with get_sync_session() as session:
+        original = session.get(InvestigationEvidence, first_ev)
+        original.sha256 = digest
+        other = AgentInvestigation(node_id=original.node_id, trigger_type="manual", status="complete")
+        session.add(other)
+        session.flush()
+        copy = InvestigationEvidence(
+            investigation_id=other.id, node_id=original.node_id, evidence_type="pcap_collection",
+            file_name="copy.pcap", storage_key=original.storage_key, status="complete", sha256=digest,
+        )
+        session.add(copy)
+        session.commit()
+        copy_id, other_id = copy.id, other.id
+
+    result = start_pcap_analysis(copy_id)
+
+    assert result["reused"] is False and result["run_id"] != first_run
+    with get_sync_session() as session:
+        run = session.execute(select(PcapAnalysisRuns).where(PcapAnalysisRuns.run_id == result["run_id"])).scalar_one()
+        assert run.investigation_id == other_id
+    assert start_pcap_analysis(first_ev)["run_id"] == first_run  # same investigation still reuses
+
+
+def test_collector_endpoints_skip_hostnames_and_bad_urls():
+    urls = ["http://172.15.92.4:20001", "http://collector.lan:20000", None, "nonsense", "http://10.0.0.5"]
+    assert collector_endpoints(urls) == [("10.0.0.5", 80), ("172.15.92.4", 20001)]
+
+
+@pytest.mark.asyncio
+async def test_own_polling_and_own_address_are_not_findings(tmp_path, monkeypatch):
+    me, public = "8.8.4.100", "93.184.216.34"
+    packets = [
+        build_custom_tcp_packet(me, public, 40000, 443, 1, 1, 0x18, b"data"),
+        build_custom_tcp_packet(public, me, 443, 40000, 1, 5, 0x10),
+    ]
+    packets += [build_custom_tcp_packet(me, "172.15.92.4", 41000 + n, 20001, 1, 0, 0x02) for n in range(8)]
+    ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap(packets))
+    with get_sync_session() as session:
+        node_id = session.get(InvestigationEvidence, ev_id).node_id
+        offline = MonitoredNode(hostname=f"offline-{uuid4().hex[:8]}", collector_url="http://172.15.92.4:20001", active=False)
+        session.add(offline)
+        session.add(MetricSnapshot(node_id=node_id, category="network", data={
+            "data": {"interfaces": [{"name": "wlan0", "addresses": [{"family": "ipv4", "address": me}]}]}
+        }))
+        session.commit()
+
+    result = pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    for stage in (pcap_analysis_extract_iocs, pcap_analysis_score_severity):
+        result = stage(result, run_id=run_id)
+
+    with get_sync_session() as session:
+        own = session.execute(select(PcapIocs).where(PcapIocs.run_id == run_id, PcapIocs.ioc_value == me)).scalar_one()
+        score = session.execute(select(PcapSeverityScores).where(PcapSeverityScores.run_id == run_id)).scalar_one()
+    assert own.is_allowlisted and "own address" in str(own.threat_intel_match)
+    assert float(score.overall_score) == 0 and all(f["points"] == 0 for f in score.top_risk_factors)
+    assert not any("half-open" in f["title"] for f in score.top_risk_factors)
+
+    async with _client(**_read_auth(monkeypatch)) as client:
+        detail = (await client.get(
+            f"/api/v1/investigations/{inv_id}/analysis/{run_id}", params={"include_records": False}
+        )).json()
+    assert detail["highlights"]["unanswered_connections"] == 0
+    assert detail["highlights"]["internal_flows"] == 8
+    assert detail["intel_sources"] == []
+
+
+@pytest.mark.asyncio
+async def test_search_finds_an_investigation_by_number_or_host(tmp_path, monkeypatch):
+    _ev, inv_id, _run = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    async with _client(**_read_auth(monkeypatch)) as client:
+        by_number = (await client.get("/api/v1/investigations/search", params={"q": f"INV #{inv_id}"})).json()["items"]
+        host = by_number[0]["node_hostname"]
+        by_host = (await client.get("/api/v1/investigations/search", params={"q": host})).json()["items"]
+        wildcard = (await client.get("/api/v1/investigations/search", params={"q": "%"})).json()["items"]
+    assert [i["id"] for i in by_number] == [inv_id]
+    assert inv_id in {i["id"] for i in by_host} and wildcard == []
+
+
+@pytest.mark.asyncio
+async def test_a_deactivated_host_is_not_contacted(tmp_path, monkeypatch):
+    _ev, inv_id, _run = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    with get_sync_session() as session:
+        node_id = session.get(AgentInvestigation, inv_id).node_id
+    async with _client(**_read_auth(monkeypatch)) as client:
+        response = await client.get(f"/api/v1/nodes/{node_id}/capture/status")
+    assert response.status_code == 409 and "deactivated" in response.json()["detail"]

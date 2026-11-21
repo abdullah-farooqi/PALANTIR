@@ -1,9 +1,9 @@
-import gzip
 import hashlib
+import io
 import os
 import struct
 import sys
-from datetime import timedelta
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,23 +11,161 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pcap import PCapManager, build_bpf_filter
+from pcap import PCapError, PCapManager, build_bpf_filter
+from trim import Trimmer, iter_records, merge_connections, read_header
 
+NOW = time.time()
+
+
+def pcap_bytes(packets, link=101):
+    """packets: (unix time, raw IP packet)."""
+    data = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 262144, link)
+    for stamp, packet in packets:
+        data += struct.pack("<IIII", int(stamp), int(stamp % 1 * 1_000_000), len(packet), len(packet)) + packet
+    return data
+
+
+def tcp(payload=b"", *, seq=1, flags=0x18, sport=40000, dport=80, src=(10, 0, 0, 1), dst=(93, 184, 216, 34)):
+    segment = struct.pack("!HHIIBBHHH", sport, dport, seq, 0, 0x50, flags, 65535, 0, 0) + payload
+    return struct.pack("!BBHHHBBH4B4B", 0x45, 0, 20 + len(segment), 1, 0, 64, 6, 0, *src, *dst) + segment
+
+
+def reply(payload=b"", *, seq=1, flags=0x18, sport=40000, dport=80):
+    return tcp(payload, seq=seq, flags=flags, sport=dport, dport=sport, src=(93, 184, 216, 34), dst=(10, 0, 0, 1))
+
+
+def kept_payloads(data):
+    stream = io.BytesIO(data)
+    _header, endian, _scale, _link = read_header(stream)
+    return [packet[40:] for *_rest, packet in iter_records(stream, endian)]
+
+
+def run_trim(trimmer, packets):
+    out = io.BytesIO()
+    report = trimmer.trim(io.BytesIO(pcap_bytes(packets)), out)
+    return out.getvalue(), report
+
+
+def test_trim_keeps_the_start_of_a_connection_and_counts_what_it_dropped():
+    packets = [(NOW, tcp(flags=0x02, seq=0))]
+    packets += [(NOW, tcp(bytes([65 + i]) * 1000, seq=1 + i * 1000)) for i in range(5)]
+    packets += [(NOW, tcp(flags=0x11, seq=5001))]
+
+    data, report = run_trim(Trimmer(encrypted_limit=500, plain_limit=2000), packets)
+
+    # SYN, the two packets inside the allowance, and the FIN that shows how it ended.
+    assert [p[:1] for p in kept_payloads(data)] == [b"", b"A", b"B", b""]
+    [cut] = report["connections"]
+    assert cut["client_ip"] == "10.0.0.1" and cut["server_port"] == 80
+    assert cut["client_bytes"] == 5000  # the real amount sent survives the trim
+    assert cut["dropped_packets"] == 3
+    assert report["packets_seen"] == 7 and report["packets_kept"] == 4
+
+
+def test_trim_allowance_carries_over_to_the_next_segment():
+    trimmer = Trimmer(plain_limit=1000)
+    run_trim(trimmer, [(NOW, tcp(b"a" * 1000, seq=1))])
+
+    data, report = run_trim(trimmer, [(NOW + 60, tcp(b"b" * 1000, seq=1001))])
+
+    assert kept_payloads(data) == []
+    assert report["connections"][0]["client_bytes"] == 1000
+
+
+def test_trim_gives_encrypted_traffic_a_smaller_allowance():
+    hello = b"\x16\x03\x01" + b"x" * 97
+    packets = [(NOW, tcp(hello, seq=1, dport=443))]
+    packets += [(NOW, tcp(b"\x17\x03\x03" + b"y" * 97, seq=101 + i * 100, dport=443)) for i in range(4)]
+
+    data, _report = run_trim(Trimmer(encrypted_limit=200, plain_limit=100_000), packets)
+
+    assert len(kept_payloads(data)) == 2
+
+
+def test_copies_and_retransmits_do_not_use_up_the_allowance():
+    first, second = tcp(b"a" * 600, seq=1), tcp(b"b" * 600, seq=601)
+
+    data, report = run_trim(Trimmer(plain_limit=1000), [(NOW, first), (NOW, first), (NOW, first), (NOW, second)])
+
+    assert len(kept_payloads(data)) == 4  # the second block was still inside the allowance
+    assert report["connections"] == []
+
+
+def test_copies_seen_on_a_second_interface_are_removed_but_retransmits_are_kept():
+    def cooked(packet, interface):
+        return struct.pack("!HHIHBB8s", 0x0800, 0, interface, 1, 0, 6, b"\0" * 8) + packet
+
+    packet = tcp(b"hello", seq=1)
+    out = io.BytesIO()
+    report = Trimmer().trim(io.BytesIO(pcap_bytes(
+        [(NOW, cooked(packet, 2)), (NOW + 0.001, cooked(packet, 3)), (NOW + 0.3, cooked(packet, 2))], link=276)), out)
+
+    assert (report["packets_kept"], report["copies_removed"]) == (2, 1)
+
+
+def test_a_new_connection_on_reused_ports_gets_a_new_allowance_without_losing_the_old_summary():
+    packets = [
+        (NOW, tcp(flags=0x02, seq=100)), (NOW, tcp(b"a" * 900, seq=101)), (NOW, tcp(b"b" * 900, seq=1001)),
+        (NOW + 1, tcp(flags=0x02, seq=500000)), (NOW + 1, tcp(b"c" * 900, seq=500001)),
+    ]
+
+    data, report = run_trim(Trimmer(plain_limit=500), packets)
+
+    assert [p[:1] for p in kept_payloads(data)] == [b"", b"a", b"", b"c"]
+    assert [row["client_bytes"] for row in report["connections"]] == [1800]
+
+
+def test_trim_attributes_bytes_to_the_side_that_sent_them():
+    packets = [(NOW, tcp(flags=0x02, seq=0)), (NOW, tcp(b"q" * 10, seq=1)),
+               (NOW, reply(b"r" * 900, seq=1)), (NOW, reply(b"s" * 900, seq=901))]
+
+    _data, report = run_trim(Trimmer(plain_limit=500), packets)
+
+    assert (report["connections"][0]["client_bytes"], report["connections"][0]["server_bytes"]) == (10, 1800)
+
+
+def test_merged_summaries_add_up_per_connection():
+    row = {"proto": "tcp", "client_ip": "a", "client_port": 1, "server_ip": "b", "server_port": 2,
+           "first_seen": 10, "last_seen": 20, "client_bytes": 5, "server_bytes": 6,
+           "dropped_packets": 1, "dropped_bytes": 7}
+
+    merged, total = merge_connections([[row], [{**row, "first_seen": 30, "last_seen": 40}]], 10)
+
+    assert total == 1
+    assert (merged[0]["first_seen"], merged[0]["last_seen"], merged[0]["client_bytes"]) == (10, 40, 10)
+
+
+# ── capture manager ──────────────────────────────────────────────────────────
 
 def manager_for(path: Path, **overrides) -> PCapManager:
     config = {
-        "enabled": False,
-        "interface": "any",
-        "snaplen": 128,
-        "rotation_seconds": 300,
-        "max_files": 3,
-        "max_size_mb": 50,
-        "filter_exclude": "port 20000 or port 8000",
-        "storage_dir": path,
-        "compression": "none",
+        "enabled": False, "interface": "any", "snaplen": 262144, "rotation_seconds": 60,
+        "max_size_mb": 50, "filter_exclude": "port 20000 or port 8000", "storage_dir": path,
+        "compression": "none", "history_seconds": 3600, "full_seconds": 300,
     }
     config.update(overrides)
-    return PCapManager(**config)
+    manager = PCapManager(**config)
+    manager._prepare_storage()
+    return manager
+
+
+def add_segment(manager, age_seconds, packets=None, index=0):
+    """A closed one-minute segment that ended ``age_seconds`` ago."""
+    finished = time.time() - age_seconds
+    started = finished - 60
+    name = f"capture_{datetime.fromtimestamp(started, timezone.utc):%Y%m%dT%H%M%SZ}_{index:012x}.pcap"
+    prefix = manager.ring_dir / name
+    prefix.write_bytes(pcap_bytes(packets or [(started + 1, tcp(b"data", seq=1 + index, sport=41000 + index))]))
+    manager._register_closed_files(prefix, datetime.fromtimestamp(started, timezone.utc),
+                                   finished_at=datetime.fromtimestamp(finished, timezone.utc))
+    return name
+
+
+def snapshot_of(manager, window=None):
+    with manager._ring_lock:
+        ids = manager._build_bundles(window)
+    manager._pin("a" * 32, ids, datetime.now(timezone.utc) + timedelta(hours=1))
+    return manager.files("a" * 32)
 
 
 def test_bpf_filter_excludes_configured_expression_without_ssh_default():
@@ -35,96 +173,196 @@ def test_bpf_filter_excludes_configured_expression_without_ssh_default():
     assert build_bpf_filter("") == ""
 
 
-def test_tcpdump_command_uses_numeric_file_size_limit(tmp_path):
-    manager = manager_for(tmp_path, max_size_mb=10)
-
-    command = manager._build_tcpdump_command(tmp_path / "capture.pcap")
+def test_tcpdump_splits_large_segments_without_overwriting_them(tmp_path):
+    command = manager_for(tmp_path, max_size_mb=10)._build_tcpdump_command(tmp_path / "capture.pcap")
 
     assert command[command.index("-C") + 1] == "10"
-    assert "10M" not in command
+    assert "-W" not in command  # a ring inside one segment would silently overwrite a burst
+    assert command[command.index("-Z") + 1] == "root"
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("snaplen", 32), ("rotation_seconds", 1), ("max_files", 0), ("max_size_mb", 0), ("compression", "zip")],
+    [("snaplen", 32), ("rotation_seconds", 1), ("max_size_mb", 0), ("compression", "zip"),
+     ("history_seconds", 10), ("full_seconds", 7200)],
 )
 def test_invalid_capture_configuration_is_rejected(tmp_path, field, value):
     with pytest.raises(ValueError):
         manager_for(tmp_path, **{field: value})
 
 
-def test_finalized_capture_is_listed_and_resolved_by_opaque_file_id(tmp_path):
+def test_captures_are_readable_only_by_the_collector(tmp_path):
+    manager = manager_for(tmp_path / "pcap", compression="gzip")
+    add_segment(manager, 10)
+    manager.maintain()
+    snapshot_of(manager)
+
+    for path in [manager.storage_dir, *manager.storage_dir.rglob("*")]:
+        assert path.stat().st_mode & 0o007 == 0, path
+    written = [p for p in manager.storage_dir.rglob("*.gz")]
+    assert written and all(p.stat().st_mode & 0o077 == 0 for p in written)
+
+
+def test_old_segments_are_removed_by_age_not_by_count(tmp_path):
+    manager = manager_for(tmp_path, history_seconds=600, full_seconds=120)
+    names = [add_segment(manager, age, index=n) for n, age in enumerate((900, 500, 400, 300, 200, 100, 0))]
+
+    manager.maintain()
+
+    assert sorted(manager._segments) == sorted(names[1:])
+
+
+def test_only_segments_past_the_full_window_are_trimmed(tmp_path):
+    manager = manager_for(tmp_path, compression="gzip")
+    old = add_segment(manager, 600, index=1)
+    new = add_segment(manager, 10, index=2)
+
+    manager.maintain()
+
+    assert manager._segments[old]["trimmed"] and manager._segments[old]["trim"]["packets_seen"] == 1
+    assert not manager._segments[new]["trimmed"] and manager._segments[new]["compressed"]
+    history = manager.status()["history"]
+    assert history["segments"] == 2 and history["trimmed_segments"] == 1
+
+
+def test_disk_limit_trims_before_it_deletes_and_deletes_the_oldest_first(tmp_path):
+    manager = manager_for(tmp_path, max_total_bytes=3 * 1024 * 1024)
+    manager._trimmer = Trimmer(plain_limit=100_000)
+
+    def bulk(index):
+        return [(NOW - 100 + index, tcp(b"x" * 60000, seq=1 + n * 60000, sport=42000 + index)) for n in range(40)]
+
+    names = [add_segment(manager, 100 - n * 10, bulk(n), index=n) for n in range(3)]  # about 7 MB, all recent
+
+    manager.maintain()
+
+    assert manager._history()["stored_bytes"] <= manager.max_total_bytes
+    assert sorted(manager._segments) == sorted(names)  # trimming was enough
+    assert manager._segments[names[0]]["trimmed"] and not manager._segments[names[-1]]["trimmed"]
+
+    manager.max_total_bytes = manager._segments[names[-1]]["stored_bytes"]
+    manager.maintain()
+
+    assert list(manager._segments) == [names[-1]]
+    assert manager.status()["history"]["removed_for_space"] == 2
+
+
+def test_coverage_does_not_count_the_time_capture_was_off(tmp_path):
     manager = manager_for(tmp_path)
-    started_at = datetime.now(timezone.utc) - timedelta(minutes=5)
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    capture = tmp_path / filename
-    capture.write_bytes(b"pcap fixture packet data plus bytes")
+    add_segment(manager, 1800, index=1)
+    add_segment(manager, 0, index=2)
 
-    manager._register_closed_files(capture, started_at)
-
-    files = manager.files()
-    assert len(files) == 1
-    assert files[0]["file_id"] == filename
-    assert files[0]["status"] == "ready"
-    path, media_type = manager.file_path(filename)
-    assert path == capture
-    assert media_type == "application/vnd.tcpdump.pcap"
+    assert 118 <= manager.status()["history"]["covered_seconds"] <= 122
 
 
-@pytest.mark.parametrize("file_id", ["../secret.pcap", "/tmp/capture.pcap", "capture_bad.pcap"])
-def test_file_lookup_rejects_untrusted_paths(tmp_path, file_id):
+def test_snapshot_merges_segments_into_one_file_per_layer(tmp_path):
+    manager = manager_for(tmp_path, compression="gzip")
+    for index, age in enumerate((900, 840, 100, 40)):
+        add_segment(manager, age, index=index)
+    manager.maintain()
+
+    files = snapshot_of(manager)
+
+    assert [(f["packet_count"], f["trim"] is not None) for f in files] == [(2, True), (2, False)]
+    for item in files:
+        path, media_type = manager.file_path(item["file_id"])
+        assert media_type == "application/gzip"
+        assert item["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert item["status"] == "ready" and item["hash_status"] == "complete"
+    assert len(manager._segments) == 4  # the rolling history is untouched
+
+
+def test_snapshot_window_takes_only_recent_history(tmp_path):
     manager = manager_for(tmp_path)
-    with pytest.raises(FileNotFoundError):
-        manager.file_path(file_id)
+    for index, age in enumerate((1800, 900, 10)):
+        add_segment(manager, age, index=index)
+
+    [item] = snapshot_of(manager, window=600)
+
+    assert item["packet_count"] == 1
 
 
-def test_active_or_unfinalized_capture_cannot_be_downloaded(tmp_path):
+def test_large_snapshots_are_split_and_overlapping_packets_written_once(tmp_path):
+    manager = manager_for(tmp_path, bundle_bytes=200)
+    shared = (NOW - 79, tcp(b"seen by both recorders", seq=7))  # while the second recorder was starting
+    add_segment(manager, 78, [(NOW - 100, tcp(b"one", seq=1)), shared], index=1)
+    add_segment(manager, 20, [shared, (NOW - 60, tcp(b"two", seq=40))], index=2)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [2, 2]
+    manager.release_snapshot("a" * 32)
+    manager.bundle_bytes = 10_000
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [3]
+
+
+def test_release_deletes_evidence_files_but_keeps_history(tmp_path):
     manager = manager_for(tmp_path)
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    (tmp_path / filename).write_bytes(b"still writing")
-    with pytest.raises(FileNotFoundError, match="not finalized"):
-        manager.file_path(filename)
+    add_segment(manager, 10)
+    [item] = snapshot_of(manager)
+
+    assert manager.release_snapshot("a" * 32)
+
+    assert not (tmp_path / item["filename"]).exists()
+    assert len(manager._segments) == 1 and manager.files() == []
 
 
-def test_unknown_snapshot_does_not_return_the_entire_file_list(tmp_path):
+def test_pinned_evidence_outlives_the_history_and_a_restart(tmp_path):
+    manager = manager_for(tmp_path, history_seconds=300, full_seconds=60)
+    add_segment(manager, 250)
+    [item] = snapshot_of(manager)
+    manager.maintain(now=time.time() + 3600)
+    assert manager._segments == {}
+
+    restarted = manager_for(tmp_path, history_seconds=300, full_seconds=60)
+
+    assert restarted.files("a" * 32)[0]["file_id"] == item["file_id"]
+    assert restarted.file_path(item["file_id"])[0].is_file()
+
+
+def test_expired_pins_delete_their_evidence_files(tmp_path):
     manager = manager_for(tmp_path)
-    assert manager.files("f" * 32) == []
+    add_segment(manager, 10)
+    [item] = snapshot_of(manager)
+    manager._pins["a" * 32]["expires_at"] = datetime.now(timezone.utc).isoformat()
+
+    assert manager.files() == []
+    assert not (tmp_path / item["filename"]).exists()
 
 
-def test_snapshot_pin_survives_manager_restart_and_can_be_released(tmp_path):
+def test_restart_adopts_captures_made_by_an_older_collector(tmp_path):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    name = f"capture_{stamp}_0123456789ab.pcap"
+    (tmp_path / name).write_bytes(pcap_bytes([(NOW, tcp(b"legacy"))]))
+    (tmp_path / f"{name}.json").write_text("{}")
     manager = manager_for(tmp_path)
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    capture = tmp_path / filename
-    capture.write_bytes(b"pcap fixture packet data plus bytes")
-    manager._register_closed_files(capture, datetime.now(timezone.utc) - timedelta(minutes=1))
-    snapshot_id = "a" * 32
-    manager._pin(snapshot_id, [filename], datetime.now(timezone.utc) + timedelta(minutes=5))
 
-    restarted = manager_for(tmp_path)
-    assert restarted.files(snapshot_id)[0]["file_id"] == filename
-    assert restarted.release_snapshot(snapshot_id)
-    assert restarted.files(snapshot_id) == []
+    manager._recover_storage()
+
+    assert list(manager._segments) == [name]
+    assert (manager.ring_dir / name).is_file() and not (tmp_path / name).exists()
+    assert manager_for(tmp_path)._segments.keys() == {name}
+
+
+def test_second_snapshot_is_refused_when_host_evidence_space_is_full(tmp_path, monkeypatch):
+    manager = manager_for(tmp_path, max_pinned_bytes=10)
+    add_segment(manager, 10)
+    monkeypatch.setattr(manager, "status", lambda: {"running": True})
+    monkeypatch.setattr(manager, "_rotated", type("Done", (), {
+        "clear": lambda self: None, "wait": lambda self, timeout=None: True})())
+
+    first = manager.snapshot()
+    with pytest.raises(PCapError, match="space for evidence"):
+        manager.snapshot()
+
+    assert [f["file_id"] for f in manager.files()] == [first["files"][0]["file_id"]]
 
 
 def test_snapshot_manifest_preserves_the_requested_trigger(tmp_path, monkeypatch):
     manager = manager_for(tmp_path)
-
-    class SnapshotEvent:
-        def clear(self):
-            pass
-
-        def set(self):
-            pass
-
-        def wait(self, timeout=None):
-            manager._snapshot_result = {"snapshot_id": "a" * 32, "files": []}
-            return True
-
-    manager._snapshot_completed = SnapshotEvent()
-    manager._snapshot_requested = SnapshotEvent()
     monkeypatch.setattr(manager, "status", lambda: {"running": True})
+    monkeypatch.setattr(manager, "_rotated", type("Done", (), {
+        "clear": lambda self: None, "wait": lambda self, timeout=None: True})())
 
-    assert manager.snapshot(trigger_type="alert")["trigger_type"] == "alert"
+    assert manager.snapshot(trigger_type="anomaly")["trigger_type"] == "anomaly"
 
 
 def test_active_snapshot_count_is_bounded(tmp_path):
@@ -134,181 +372,21 @@ def test_active_snapshot_count_is_bounded(tmp_path):
     assert not manager._pin("b" * 32, [], expires_at)
 
 
-def test_gzip_compression_keeps_the_original_capture_as_a_downloadable_artifact(tmp_path):
-    manager = manager_for(tmp_path, compression="gzip")
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    capture = tmp_path / filename
-    payload = b"pcap fixture bytes" * 16
-    capture.write_bytes(payload)
-    manager._register_closed_files(capture, datetime.now(timezone.utc) - timedelta(minutes=1))
-    manager._compress_one(capture)
-    manager._hash_queue.join()
-
-    path, media_type = manager.file_path(filename)
-    assert media_type == "application/gzip"
-    with gzip.open(path, "rb") as stream:
-        assert stream.read() == payload
-    item = manager.files()[0]
-    assert item["size_bytes"] == path.stat().st_size
-    assert item["original_size_bytes"] == len(payload)
-    assert item["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-    assert item["hash_status"] == "complete"
+@pytest.mark.parametrize("file_id", ["../secret.pcap", "/tmp/capture.pcap", "capture_bad.pcap"])
+def test_file_lookup_rejects_untrusted_paths(tmp_path, file_id):
+    with pytest.raises(FileNotFoundError):
+        manager_for(tmp_path).file_path(file_id)
 
 
-def test_compressing_files_advertise_the_pending_compression_format(tmp_path):
-    manager = manager_for(tmp_path, compression="zstd")
-    filename = "capture_20261112T120000Z_0123456789ab.pcap000"
-    capture = tmp_path / filename
-    capture.write_bytes(b"pcap fixture packet data plus bytes")
-    manager._register_closed_files(capture.with_name(capture.name.removesuffix("000")), datetime.now(timezone.utc))
-    manager._compressing.add(filename)
-
-    item = manager.files()[0]
-    assert item["filename"] == f"{filename}.zst"
-    assert item["compression"] == "zstd"
-    assert item["status"] == "compressing"
-
-
-def test_finalized_compression_is_detected_after_configuration_changes(tmp_path):
-    manager = manager_for(tmp_path, compression="gzip")
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    capture = tmp_path / filename
-    capture.write_bytes(b"pcap fixture packet data plus bytes")
-    manager._register_closed_files(capture, datetime.now(timezone.utc))
-    manager._compress_one(capture)
-
-    restarted = manager_for(tmp_path, compression="none")
-    item = restarted.files()[0]
-    assert item["compression"] == "gzip"
-    assert item["filename"].endswith(".gz")
-    assert restarted.file_path(filename)[0].suffix == ".gz"
-
-
-def test_await_files_transfer_ready_waits_for_complete_digest(tmp_path):
+def test_history_segments_cannot_be_downloaded_directly(tmp_path):
     manager = manager_for(tmp_path)
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    capture = tmp_path / filename
-    payload = b"pcap fixture packet data plus bytes"
-    capture.write_bytes(payload)
-    manager._register_closed_files(capture, datetime.now(timezone.utc) - timedelta(minutes=1))
-
-    ready = manager._await_files_transfer_ready([filename], timeout=5.0)
-
-    assert len(ready) == 1
-    assert ready[0]["status"] == "ready"
-    assert ready[0]["hash_status"] == "complete"
-    assert ready[0]["sha256"] == hashlib.sha256(payload).hexdigest()
-    assert ready[0]["compression"] == "none"
+    name = add_segment(manager, 10)
+    with pytest.raises(FileNotFoundError):
+        manager.file_path(name)
 
 
-def test_compress_failure_requeues_raw_file_hash(tmp_path, monkeypatch):
-    manager = manager_for(tmp_path, compression="gzip")
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    capture = tmp_path / filename
-    payload = b"pcap fixture bytes" * 8
-    capture.write_bytes(payload)
-
-    def boom(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(gzip, "GzipFile", boom)
-    manager._write_json_atomic(
-        manager._metadata_path(filename),
-        {
-            "file_id": filename,
-            "capture_started_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
-            "capture_finished_at": datetime.now(timezone.utc).isoformat(),
-            "duration_seconds": 60,
-            "original_size_bytes": len(payload),
-            "interface": "any",
-            "snaplen": 128,
-            "packet_count": None,
-            "sha256": None,
-            "hash_status": "pending",
-        },
-    )
-    manager._compress_one(capture)
-    manager._hash_queue.join()
-
-    item = manager.files()[0]
-    assert capture.exists()
-    assert item["compression"] == "none"
-    assert item["status"] == "ready"
-    assert item["hash_status"] == "complete"
-    assert item["sha256"] == hashlib.sha256(payload).hexdigest()
-
-
-def test_normalize_compression_label_maps_suffix_aliases():
-    assert PCapManager._normalize_compression_label("gz") == "gzip"
-    assert PCapManager._normalize_compression_label("zst") == "zstd"
-    assert PCapManager._normalize_compression_label(None) == "none"
-
-
-def test_packet_timestamps_are_read_from_rotated_pcap_files(tmp_path):
+def test_unknown_snapshot_does_not_return_the_entire_file_list(tmp_path):
     manager = manager_for(tmp_path)
-    filename = "capture_20261112T120000Z_0123456789ab.pcap000"
-    capture = tmp_path / filename
-    global_header = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 128, 1)
-    packet_header = struct.Struct("<IIII")
-    packets = (
-        packet_header.pack(1_700_000_000, 100_000, 32, 32) + b"a" * 32
-        + packet_header.pack(1_700_000_002, 900_000, 24, 24) + b"b" * 24
-    )
-    capture.write_bytes(global_header + packets)
-
-    manager._register_closed_files(capture.with_name(capture.name.removesuffix("000")), datetime.now(timezone.utc))
-
-    item = manager.files()[0]
-    assert item["capture_started_at"] == "2023-11-14T22:13:20.100000+00:00"
-    assert item["capture_finished_at"] == "2023-11-14T22:13:22.900000+00:00"
-    assert item["duration_seconds"] == 2
-
-
-def test_capture_metadata_includes_packet_count_snaplen_and_file_digest(tmp_path):
-    manager = manager_for(tmp_path)
-    filename = "capture_20261112T120000Z_0123456789ab.pcap"
-    capture = tmp_path / filename
-    global_header = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 128, 1)
-    packet = struct.pack("<IIII", 1_700_000_000, 100_000, 4, 4) + b"data"
-    payload = global_header + packet * 2
-    capture.write_bytes(payload)
-    manager._register_closed_files(capture, datetime.now(timezone.utc) - timedelta(minutes=1))
-    manager._hash_queue.join()
-
-    item = manager.files()[0]
-
-    assert item["packet_count"] == 2
-    assert item["snaplen"] == 128
-    assert item["interface"] == "any"
-    assert item["sha256"] == hashlib.sha256(payload).hexdigest()
-    assert item["hash_status"] == "complete"
-
-
-def test_alert_capture_configuration_is_bounded_and_keeps_manual_snaplen(tmp_path):
-    manager = manager_for(tmp_path, snaplen=128, alert_snaplen=2048, alert_window_seconds=5)
-
-    assert manager.default_snaplen == 128
-    assert manager.alert_snaplen == 2048
-    assert manager.alert_window_seconds == 5
-    assert manager.max_total_bytes == 150 * 1024 * 1024
-
-
-def test_total_byte_cap_evicts_oldest_unpinned_ring_files(tmp_path):
-    manager = manager_for(tmp_path, max_size_mb=1, max_total_bytes=1_100_000)
-    first = tmp_path / "capture_20261112T120000Z_0123456789ab.pcap"
-    second = tmp_path / "capture_20261112T120100Z_1123456789ab.pcap"
-    first.write_bytes(b"a" * 800_000)
-    second.write_bytes(b"b" * 800_000)
-    now = datetime.now(timezone.utc)
-    manager._register_closed_files(first, now - timedelta(minutes=2))
-    manager._register_closed_files(second, now - timedelta(minutes=1))
-    manager._hash_queue.join()
-    os.utime(manager._metadata_path(first.name), (now.timestamp() - 60, now.timestamp() - 60))
-    os.utime(manager._metadata_path(second.name), (now.timestamp(), now.timestamp()))
-
-    manager._prune()
-
-    assert not first.exists()
-    assert second.exists()
-    assert manager.status()["dropped_files"] >= 1
-
+    add_segment(manager, 10)
+    snapshot_of(manager)
+    assert manager.files("f" * 32) == []

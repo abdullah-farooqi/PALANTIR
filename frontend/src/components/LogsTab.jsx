@@ -82,7 +82,8 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                 outline: 'none',
                 fontFamily: 'JetBrains Mono, monospace',
               }}
-              placeholder="search message..."
+              aria-label="Search log messages"
+                placeholder="search message..."
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -99,11 +100,13 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                 outline: 'none',
                 fontFamily: 'JetBrains Mono, monospace',
               }}
-              placeholder="service..."
+              aria-label="Filter logs by service"
+                placeholder="service..."
               value={service}
               onChange={(e) => setService(e.target.value)}
             />
             <select
+              aria-label="Filter by severity"
               className="in"
               style={{
                 background: '#040805',
@@ -167,7 +170,7 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
               border: '1px solid #142e1a',
               borderRadius: 8,
               padding: '16px 18px',
-              color: '#728c78',
+              color: '#8B93A0',
               fontSize: 12,
               lineHeight: 1.6,
             }}
@@ -221,7 +224,9 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                       style={{ cursor: 'pointer' }}
                     >
                       <td style={{ color: '#94a3b8', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }} title={formatDateTime(e.event_at)}>
-                        {formatTime(e.event_at)}
+                        <button type="button" className="cell-button" aria-expanded={open === e.id} aria-label={`${open === e.id ? 'Hide' : 'Show'} details of the ${e.severity || ''} log line at ${formatTime(e.event_at)}`} onClick={(ev) => { ev.stopPropagation(); setOpen(open === e.id ? null : e.id); }}>
+                          <span aria-hidden="true">{open === e.id ? '▾' : '▸'}</span>{formatTime(e.event_at)}
+                        </button>
                       </td>
                       <td style={{ color: '#a3c4aa', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
                         {scope === 'fleet' ? e.hostname : e.source}
@@ -233,7 +238,7 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                             border: `1px solid ${sevBorder}`,
                             color: sevColor,
                             fontWeight: 700,
-                            fontSize: 10.5,
+                            fontSize: 11,
                             padding: '1px 6px',
                             borderRadius: 4,
                             textTransform: 'uppercase',
@@ -246,7 +251,7 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                       <td>
                         <span style={{ color: '#06b6d4', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }}>
                           {e.service || '—'}
-                          {e.pid ? <span style={{ color: '#728c78' }}>[{e.pid}]</span> : ''}
+                          {e.pid ? <span style={{ color: '#8B93A0' }}>[{e.pid}]</span> : ''}
                         </span>
                       </td>
                       <td style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', color: '#d8dee9', fontSize: 12 }}>

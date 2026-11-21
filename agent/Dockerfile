@@ -13,5 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY collector.py .
 COPY pcap.py .
+COPY trim.py .
+COPY heartbeat.py .
 EXPOSE 20000
 CMD ["uvicorn", "collector:app", "--host", "0.0.0.0", "--port", "20000"]

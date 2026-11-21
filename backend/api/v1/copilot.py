@@ -1,16 +1,18 @@
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import cast, func, or_, select, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.api_auth import require_read
+from core.config import settings
 from core.database import get_session
 from models.alert import AlertEvent
-from models.investigation import AgentInvestigation
 from models.node import MonitoredNode
 from models.pcap_analysis import (
     PcapAnalysisRuns,
@@ -21,6 +23,7 @@ from models.pcap_analysis import (
     PcapSeverityScores,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/copilot", tags=["Copilot Preview"])
 
 
@@ -32,26 +35,22 @@ class CopilotQueryRequest(BaseModel):
 PRESET_PROMPTS = [
     {
         "id": "summarize_alerts",
-        "label": "1. Summarize active alerts",
-        "hotkey": "Alt+1",
+        "label": "Summarize active alerts",
         "prompt": "Summarize active alerts across the fleet and rank by urgency.",
     },
     {
         "id": "pcap_findings",
-        "label": "2. What PCAP findings look worst?",
-        "hotkey": "Alt+2",
+        "label": "What PCAP findings look worst?",
         "prompt": "What PCAP findings look worst on this host?",
     },
     {
         "id": "ioc_threats",
-        "label": "3. List threat-intel IOCs",
-        "hotkey": "Alt+3",
+        "label": "List threat-intel IOCs",
         "prompt": "List non-allowlisted IOCs with threat intel matches.",
     },
     {
         "id": "cve_matches",
-        "label": "4. Show CVE matches from captures",
-        "hotkey": "Alt+4",
+        "label": "Show CVE matches from captures",
         "prompt": "Show CVE matches from recent PCAP analysis.",
     },
 ]
@@ -61,21 +60,87 @@ PRESET_PROMPTS = [
 async def get_copilot_presets(_role: None = Depends(require_read)) -> Dict[str, Any]:
     return {
         "presets": PRESET_PROMPTS,
-        "model": "palantir-analysis-sql-v1",
+        **_engine_info(bool(settings.COPILOT_LLM_URL)),
         "state": "LIVE",
         "version": "v1.0",
     }
+
+
+INTENTS = {
+    "alerts": "host monitoring alerts and warnings that are firing now, such as CPU, memory or disk; "
+              "never about attacks or network traffic contents",
+    "iocs": "suspicious or malicious IP addresses, domains or hashes seen in traffic, and threat intelligence",
+    "cves": "exploit attempts, attack signatures or known software vulnerabilities (CVE) detected in traffic",
+    "findings": "overall summary or risk assessment of packet capture (PCAP) analysis",
+    "search": "the question names one specific IP address, domain, URL or file hash to look up",
+}
+# Preset buttons have a known meaning, so no model is consulted for them.
+PRESET_INTENTS = {"summarize_alerts": "alerts", "pcap_findings": "findings", "ioc_threats": "iocs", "cve_matches": "cves"}
+
+
+def _keyword_intent(prompt: str) -> str:
+    lower = prompt.lower()
+    if "summarize active alert" in lower or "summarize alerts" in lower:
+        return "alerts"
+    if "ioc" in lower or "threat intel" in lower or "indicator" in lower:
+        return "iocs"
+    if "cve" in lower or "vulnerab" in lower:
+        return "cves"
+    if any(word in lower for word in ("pcap", "finding", "worst", "tuesday", "server")):
+        return "findings"
+    return "search"
+
+
+async def _llm_intent(prompt: str) -> str | None:
+    """Ask the configured model which fixed query fits. Only the typed question leaves the server.
+
+    The reply is accepted only if it is exactly one known label, and the answer text
+    always comes from the database, so the model cannot invent findings.
+    """
+    if not settings.COPILOT_LLM_URL or any(prompt == preset["prompt"] for preset in PRESET_PROMPTS):
+        return None
+    menu = "\n".join(f"{name}: {meaning}" for name, meaning in INTENTS.items())
+    headers = {"Authorization": f"Bearer {settings.COPILOT_LLM_API_KEY}"} if settings.COPILOT_LLM_API_KEY else {}
+    try:
+        # A cold local model takes a while to load.
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                settings.COPILOT_LLM_URL,
+                headers=headers,
+                json={
+                    "model": settings.COPILOT_LLM_MODEL,
+                    "temperature": 0,
+                    "messages": [
+                        {"role": "system", "content": f"Classify the question. Reply with one label only.\n{menu}"},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+            )
+        response.raise_for_status()
+        label = str(response.json()["choices"][0]["message"]["content"]).strip().strip(".\"'`").lower()
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.warning("Query routing model unavailable, using keywords: %s", type(exc).__name__)
+        return None
+    return label if label in INTENTS else None
+
+
+def _engine_info(routed_by_llm: bool) -> dict[str, str]:
+    if routed_by_llm:
+        return {"engine": "llm_routed_sql", "model": settings.COPILOT_LLM_MODEL or "unnamed model"}
+    return {"engine": "rule_based_keyword_sql", "model": "palantir-analysis-sql-v1"}
 
 
 async def _resolve_node(session: AsyncSession, host: str | None) -> MonitoredNode | None:
     if host:
         node = (
             await session.execute(
-                select(MonitoredNode).where(MonitoredNode.hostname.ilike(host)).limit(1)
+                select(MonitoredNode).where(func.lower(MonitoredNode.hostname) == host.lower())
+                .order_by(MonitoredNode.active.desc(), MonitoredNode.id).limit(1)
             )
         ).scalar_one_or_none()
-        if node:
-            return node
+        if node is None:  # answering about a different host would look like an answer about this one
+            raise HTTPException(status_code=404, detail=f"No registered host is named '{host}'")
+        return node
     return (
         await session.execute(
             select(MonitoredNode).where(MonitoredNode.active.is_(True)).order_by(MonitoredNode.id).limit(1)
@@ -91,7 +156,9 @@ async def execute_copilot_query(
 ) -> Dict[str, Any]:
     prompt = req.prompt.strip()
     now = datetime.now(timezone.utc)
-    lower = prompt.lower()
+    llm_intent = await _llm_intent(prompt)
+    preset_intent = next((PRESET_INTENTS[p["id"]] for p in PRESET_PROMPTS if p["prompt"] == prompt), None)
+    intent = preset_intent or llm_intent or _keyword_intent(prompt)
     node = await _resolve_node(session, req.host)
     target_node = node.hostname if node else (req.host or "unknown")
 
@@ -111,26 +178,27 @@ async def execute_copilot_query(
         )
     ).scalars().all()
 
-    process_profile: list[dict[str, Any]] = []
+    matches: list[dict[str, Any]] = []
     sources = ["pcap_analysis_runs", "pcap_iocs", "pcap_cve_matches", "pcap_flows"]
 
-    if "summarize active alert" in lower or "summarize alerts" in lower:
+    if intent == "alerts":
         crit = sum(1 for a in alerts if a.status == "CRITICAL")
         warn = sum(1 for a in alerts if a.status == "WARNING")
         details = [f"{a.alert_name} node#{a.node_id} ({a.status})" for a in alerts[:5]]
         narrative = (
-            f"{len(alerts)} active alerts ({crit} critical, {warn} warning). "
-            + ("; ".join(details) if details else "None currently open.")
+            f"Newest {len(alerts)} WARNING/CRITICAL alert events fleet-wide (limit 10) "
+            f"({crit} critical, {warn} warning); they may since have cleared. "
+            + ("; ".join(details) if details else "None recorded.")
         )
         obs = "Alert table query"
         obs_badge = "SYS_WARN" if crit else "SYS_OK"
         sources = ["alert_events"]
 
-    elif "ioc" in lower or "threat intel" in lower or "indicator" in lower:
+    elif intent == "iocs":
         if not run_ids:
             narrative = f"No completed PCAP analysis runs for {target_node}."
             obs = "No runs"
-            obs_badge = "SYS_OK"
+            obs_badge = "NO_DATA"
         else:
             iocs = (
                 await session.execute(
@@ -138,7 +206,7 @@ async def execute_copilot_query(
                     .where(
                         PcapIocs.run_id.in_(run_ids),
                         PcapIocs.is_allowlisted.is_(False),
-                        PcapIocs.threat_intel_match.is_not(None),
+                        PcapIocs.threat_intel_match.has_key("providers"),
                     )
                     .order_by(PcapIocs.id.desc())
                     .limit(20)
@@ -146,30 +214,27 @@ async def execute_copilot_query(
             ).scalars().all()
             if not iocs:
                 narrative = f"No threat-intel IOC hits in the latest {len(run_ids)} runs on {target_node}."
-                obs = "IOCs clean or enrichment skipped"
-                obs_badge = "SYS_OK"
+                obs = "No threat-intel hit; enrichment may not have run"
+                obs_badge = "NO_HITS"
             else:
                 bits = [f"{i.ioc_type}:{i.ioc_value}" for i in iocs[:8]]
                 narrative = f"{len(iocs)} non-allowlisted IOCs with threat intel on {target_node}: " + "; ".join(bits)
                 obs = "pcap_iocs.threat_intel_match"
                 obs_badge = "NET_WARN"
-                process_profile = [
+                matches = [
                     {
-                        "name": f"{i.ioc_type}:{i.ioc_value}",
-                        "pid": i.id,
-                        "cpu_pct": 0,
-                        "rss": (i.threat_intel_match or {}).get("description", "")[:40] if isinstance(i.threat_intel_match, dict) else "",
-                        "socket_backlog": "threat",
-                        "bar_pct": 50,
+                        "id": i.id,
+                        "label": f"{i.ioc_type}:{i.ioc_value}",
+                        "detail": (i.threat_intel_match or {}).get("description", ""),
                     }
                     for i in iocs[:5]
                 ]
 
-    elif "cve" in lower or "vulnerab" in lower:
+    elif intent == "cves":
         if not run_ids:
             narrative = f"No completed PCAP analysis runs for {target_node}."
             obs = "No runs"
-            obs_badge = "SYS_OK"
+            obs_badge = "NO_DATA"
         else:
             cves = (
                 await session.execute(
@@ -181,19 +246,19 @@ async def execute_copilot_query(
             ).scalars().all()
             if not cves:
                 narrative = f"No CVE signature matches in latest runs on {target_node}."
-                obs = "pcap_cve_matches empty"
-                obs_badge = "SYS_OK"
+                obs = "No built-in signature matched"
+                obs_badge = "NO_HITS"
             else:
                 bits = [f"{c.cve_id} ({c.severity}, cvss={c.cvss_score})" for c in cves[:8]]
                 narrative = f"{len(cves)} CVE matches on {target_node}: " + "; ".join(bits)
                 obs = "pcap_cve_matches"
                 obs_badge = "NET_WARN" if any(c.severity in ("high", "critical") for c in cves) else "SYS_OK"
 
-    elif "pcap" in lower or "finding" in lower or "worst" in lower or "tuesday" in lower or "server" in lower:
+    elif intent == "findings":
         if not run_ids:
             narrative = f"No completed PCAP analysis for {target_node}."
             obs = "No runs"
-            obs_badge = "SYS_OK"
+            obs_badge = "NO_DATA"
         else:
             scores = (
                 await session.execute(
@@ -207,7 +272,7 @@ async def execute_copilot_query(
                     select(func.count(PcapIocs.id)).where(
                         PcapIocs.run_id.in_(run_ids),
                         PcapIocs.is_allowlisted.is_(False),
-                        PcapIocs.threat_intel_match.is_not(None),
+                        PcapIocs.threat_intel_match.has_key("providers"),
                     )
                 )
             ).scalar_one()
@@ -284,26 +349,24 @@ async def execute_copilot_query(
                 f"{len(iocs)} IOCs, {len(flows)} flows, {len(arts)} artifacts."
             )
             obs = "token search across analysis tables"
-            obs_badge = "SYS_OK" if not iocs and not flows else "NET_WARN"
+            obs_badge = "NO_HITS" if not iocs and not flows and not arts else "NET_WARN"
         else:
-            inv_count = (
-                await session.execute(select(func.count(AgentInvestigation.id)))
-            ).scalar_one()
             narrative = (
-                f"Queried analysis store for '{prompt}'. "
-                f"{len(run_ids)} recent complete PCAP runs on {target_node}; "
-                f"{inv_count} investigations total. Ask about IOCs, CVEs, or findings for specifics."
+                "Your question did not match a stored query, so nothing was looked up. "
+                "Ask about active alerts, IOCs, CVE matches or PCAP findings, or include an IP address, domain or hash."
+                if not token else f"No completed PCAP analysis for {target_node}, so '{token}' could not be searched."
             )
-            obs = "generic analysis index"
-            obs_badge = "SYS_OK"
+            obs = "No query ran" if not token else "No runs"
+            obs_badge = "NOT_ANSWERED" if not token else "NO_DATA"
+            sources = []
 
     return {
         "prompt": prompt,
         "timestamp": now.isoformat(),
         "target_host": target_node,
-        "model": "palantir-analysis-sql-v1",
+        **_engine_info(llm_intent is not None),
         "narrative": narrative,
-        "process_profile": process_profile,
+        "matches": matches,
         "diagnostic_observation": obs,
         "diagnostic_badge": obs_badge,
         "evidence_sources": sources,

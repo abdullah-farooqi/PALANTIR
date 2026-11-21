@@ -5,7 +5,11 @@ import { agentStatus, containerSources, listOf, storageSummary, vmSources } from
 import { formatBytes, formatNumber, formatPercent, formatCount } from '../lib/format';
 import { api } from '../api';
 import ContainerRestartModal from './ContainerRestartModal';
+import ConfirmDialog from './ConfirmDialog';
+import { containerFacts, vmFacts } from '../lib/a11y';
+import { useDialog } from '../hooks/useDialog';
 import VmStopModal from './VmStopModal';
+import { clickable } from '../lib/a11y';
 
 
 const SECTIONS = [
@@ -28,7 +32,7 @@ function SourceBadges({ sources }) {
         const isDim = status === 'not_configured';
         const bg = isAvail ? 'rgba(57, 229, 105, 0.12)' : isDim ? 'rgba(255, 255, 255, 0.05)' : 'rgba(250, 204, 21, 0.12)';
         const border = isAvail ? '#2d6b3c' : isDim ? '#1f3324' : '#8c6d32';
-        const color = isAvail ? '#39e569' : isDim ? '#728c78' : '#facc15';
+        const color = isAvail ? '#39e569' : isDim ? '#8B93A0' : '#facc15';
 
         return (
           <span
@@ -66,7 +70,7 @@ const renderStateBadge = (val) => {
           fontWeight: 700,
           padding: '1px 6px',
           borderRadius: 4,
-          fontSize: 10.5,
+          fontSize: 11,
           textTransform: 'uppercase',
           letterSpacing: '0.04em',
         }}
@@ -85,7 +89,7 @@ const renderStateBadge = (val) => {
           fontWeight: 700,
           padding: '1px 6px',
           borderRadius: 4,
-          fontSize: 10.5,
+          fontSize: 11,
           textTransform: 'uppercase',
           letterSpacing: '0.04em',
         }}
@@ -104,7 +108,7 @@ const renderStateBadge = (val) => {
           fontWeight: 700,
           padding: '1px 6px',
           borderRadius: 4,
-          fontSize: 10.5,
+          fontSize: 11,
           textTransform: 'uppercase',
           letterSpacing: '0.04em',
         }}
@@ -119,11 +123,11 @@ const renderStateBadge = (val) => {
         style={{
           background: 'rgba(255, 255, 255, 0.04)',
           border: '1px solid #1f3324',
-          color: '#728c78',
+          color: '#8B93A0',
           fontWeight: 600,
           padding: '1px 6px',
           borderRadius: 4,
-          fontSize: 10.5,
+          fontSize: 11,
           textTransform: 'uppercase',
           letterSpacing: '0.04em',
         }}
@@ -141,7 +145,7 @@ const renderStateBadge = (val) => {
         fontWeight: 600,
         padding: '1px 6px',
         borderRadius: 4,
-        fontSize: 10.5,
+        fontSize: 11,
         textTransform: 'uppercase',
         letterSpacing: '0.04em',
       }}
@@ -203,7 +207,7 @@ function Services({ latest, filter }) {
             {failed} Failed
           </span>
         ) : (
-          <span style={{ background: '#0a160e', border: '1px solid #1a3821', padding: '2px 8px', borderRadius: 5, color: '#728c78' }}>
+          <span style={{ background: '#0a160e', border: '1px solid #1a3821', padding: '2px 8px', borderRadius: 5, color: '#8B93A0' }}>
             0 Failed
           </span>
         )}
@@ -220,19 +224,12 @@ function Services({ latest, filter }) {
   );
 }
 
-function Containers({ latest, filter, containerOverrides = {}, onActionContainer, onViewLogs }) {
+function Containers({ latest, filter, onActionContainer, onViewLogs }) {
   const rows = listOf(latest, 'containers', 'containers').map((c) => {
     const id = c.id || c.name;
     const name = c.name || id;
     let state = c.state;
     let status = c.status;
-    if (containerOverrides[id]) {
-      state = containerOverrides[id].state;
-      status = containerOverrides[id].status;
-    } else if (containerOverrides[name]) {
-      state = containerOverrides[name].state;
-      status = containerOverrides[name].status;
-    }
     return {
       ...c,
       state,
@@ -270,7 +267,7 @@ function Containers({ latest, filter, containerOverrides = {}, onActionContainer
             style={{
               color: isK8s ? '#38bdf8' : '#06b6d4',
               fontWeight: 700,
-              fontSize: 10.5,
+              fontSize: 11,
               textTransform: 'uppercase',
               letterSpacing: '0.04em',
               background: isK8s ? 'rgba(56, 189, 248, 0.1)' : 'transparent',
@@ -348,7 +345,7 @@ function Containers({ latest, filter, containerOverrides = {}, onActionContainer
                     border: '1px solid #7f1d1d',
                     color: '#f87171',
                     padding: '2px 7px',
-                    fontSize: 10.5,
+                    fontSize: 11,
                     fontWeight: 700,
                     letterSpacing: '0.04em',
                     borderRadius: 4,
@@ -369,7 +366,7 @@ function Containers({ latest, filter, containerOverrides = {}, onActionContainer
                     border: '1px solid #78350f',
                     color: '#fbbf24',
                     padding: '2px 7px',
-                    fontSize: 10.5,
+                    fontSize: 11,
                     fontWeight: 700,
                     letterSpacing: '0.04em',
                     borderRadius: 4,
@@ -392,7 +389,7 @@ function Containers({ latest, filter, containerOverrides = {}, onActionContainer
                   border: '1px solid #14532d',
                   color: '#4ade80',
                   padding: '2px 7px',
-                  fontSize: 10.5,
+                  fontSize: 11,
                   fontWeight: 700,
                   letterSpacing: '0.04em',
                   borderRadius: 4,
@@ -414,7 +411,7 @@ function Containers({ latest, filter, containerOverrides = {}, onActionContainer
                 border: '1px solid #164e63',
                 color: '#22d3ee',
                 padding: '2px 7px',
-                fontSize: 10.5,
+                fontSize: 11,
                 fontWeight: 700,
                 letterSpacing: '0.04em',
                 borderRadius: 4,
@@ -444,18 +441,11 @@ function Containers({ latest, filter, containerOverrides = {}, onActionContainer
   );
 }
 
-function Vms({ latest, filter, vmOverrides = {}, onActionVm }) {
+function Vms({ latest, filter, onActionVm }) {
   const rows = listOf(latest, 'vms', 'vms').map((v) => {
     const targetId = v.name || (v.vmid ? String(v.vmid) : '');
     let state = v.state;
     let status = v.status;
-    if (vmOverrides[targetId]) {
-      state = vmOverrides[targetId].state;
-      status = vmOverrides[targetId].status;
-    } else if (v.name && vmOverrides[v.name]) {
-      state = vmOverrides[v.name].state;
-      status = vmOverrides[v.name].status;
-    }
     return {
       ...v,
       state,
@@ -491,7 +481,7 @@ function Vms({ latest, filter, vmOverrides = {}, onActionVm }) {
               fontWeight: 700,
               padding: '1px 6px',
               borderRadius: 4,
-              fontSize: 10.5,
+              fontSize: 11,
               letterSpacing: '0.04em',
             }}
           >
@@ -538,7 +528,7 @@ function Vms({ latest, filter, vmOverrides = {}, onActionVm }) {
                     border: '1px solid #7f1d1d',
                     color: '#f87171',
                     padding: '2px 7px',
-                    fontSize: 10.5,
+                    fontSize: 11,
                     fontWeight: 700,
                     letterSpacing: '0.04em',
                     borderRadius: 4,
@@ -559,7 +549,7 @@ function Vms({ latest, filter, vmOverrides = {}, onActionVm }) {
                     border: '1px solid #78350f',
                     color: '#fbbf24',
                     padding: '2px 7px',
-                    fontSize: 10.5,
+                    fontSize: 11,
                     fontWeight: 700,
                     letterSpacing: '0.04em',
                     borderRadius: 4,
@@ -582,7 +572,7 @@ function Vms({ latest, filter, vmOverrides = {}, onActionVm }) {
                   border: '1px solid #14532d',
                   color: '#4ade80',
                   padding: '2px 7px',
-                  fontSize: 10.5,
+                  fontSize: 11,
                   fontWeight: 700,
                   letterSpacing: '0.04em',
                   borderRadius: 4,
@@ -652,19 +642,19 @@ function Sockets({ latest, filter, onPivot }) {
         return (
           <span
             style={{
-              color: r.remote === '*' ? '#728c78' : isPivotable ? '#C6FF00' : '#94a3b8',
+              color: r.remote === '*' ? '#8B93A0' : isPivotable ? '#C6FF00' : '#94a3b8',
               fontFamily: 'JetBrains Mono, monospace',
               fontSize: 11.5,
               cursor: isPivotable ? 'pointer' : 'default',
               textDecoration: isPivotable ? 'underline' : 'none',
               textUnderlineOffset: '3px',
             }}
-            onClick={(e) => {
+            {...clickable((e) => {
               if (isPivotable && onPivot) {
                 e.stopPropagation();
                 onPivot(r.remote_address, 'IPv4');
               }
-            }}
+            })}
             title={isPivotable ? 'Click to correlate in Pivot Forensic Drawer' : undefined}
           >
             {r.remote}
@@ -682,7 +672,7 @@ function Sockets({ latest, filter, onPivot }) {
       label: 'PID',
       num: true,
       render: (r) => (
-        <span style={{ color: '#728c78', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
+        <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
           {r.pid ?? '—'}
         </span>
       ),
@@ -745,7 +735,7 @@ function Storage({ latest, filter }) {
     {
       key: 'fs',
       label: 'FILESYSTEM',
-      render: (r) => <span style={{ color: '#728c78', fontSize: 11 }}>{r.fs}</span>,
+      render: (r) => <span style={{ color: '#8B93A0', fontSize: 11 }}>{r.fs}</span>,
     },
     {
       key: 'total',
@@ -856,7 +846,7 @@ function Capabilities({ caps }) {
         <span style={{ fontSize: 13, fontWeight: 700, color: '#a3c4aa', letterSpacing: '0.04em' }}>
           HOST COLLECTOR CAPABILITY MATRIX
         </span>
-        <span style={{ fontSize: 11, color: '#728c78', fontFamily: 'JetBrains Mono, monospace' }}>
+        <span style={{ fontSize: 11, color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>
           {entries.length} features probed
         </span>
       </div>
@@ -914,7 +904,7 @@ function Capabilities({ caps }) {
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
                   {Array.isArray(item.sources)
                     ? item.sources.map((s) => (
-                        <span key={s} style={{ fontSize: 10.5, background: 'rgba(255,255,255,0.04)', border: '1px solid #1a3821', padding: '1px 6px', borderRadius: 4, color: '#a3c4aa' }}>
+                        <span key={s} style={{ fontSize: 11, background: 'rgba(255,255,255,0.04)', border: '1px solid #1a3821', padding: '1px 6px', borderRadius: 4, color: '#a3c4aa' }}>
                           {s}
                         </span>
                       ))
@@ -922,12 +912,12 @@ function Capabilities({ caps }) {
                         <span
                           key={k}
                           style={{
-                            fontSize: 10.5,
+                            fontSize: 11,
                             background: active ? 'rgba(57,229,105,0.1)' : 'rgba(255,255,255,0.03)',
                             border: `1px solid ${active ? '#2d6b3c' : '#1a3821'}`,
                             padding: '1px 6px',
                             borderRadius: 4,
-                            color: active ? '#39e569' : '#6b7a6f',
+                            color: active ? '#39e569' : '#8B93A0',
                             fontWeight: active ? 700 : 500,
                           }}
                         >
@@ -944,7 +934,7 @@ function Capabilities({ caps }) {
               )}
 
               {item?.buffer_seconds && (
-                <div style={{ fontSize: 11, color: '#728c78', fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
+                <div style={{ fontSize: 11, color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
                   buffer: {item.buffer_seconds}s • interval: {item.interval_seconds}s
                 </div>
               )}
@@ -965,10 +955,8 @@ function emptyMsg(latest, cat, what) {
   return `No ${what} reported.`;
 }
 
-export default function InventoryTab({ node, state, section, setSection, onBack, onChangeView, onToast, onRefresh, onKilledPids, onPivot }) {
+export default function InventoryTab({ node, state, section, setSection, onBack, onChangeView, onToast, onRefresh, onPivot }) {
   const [filter, setFilter] = useState('');
-  const [containerOverrides, setContainerOverrides] = useState(() => ({}));
-  const [vmOverrides, setVmOverrides] = useState(() => ({}));
 
   // Workload Lifecycle Action Modals
   const [pendingContainerAction, setPendingContainerAction] = useState(null);
@@ -996,6 +984,8 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
     }
   }, [logData]);
 
+  const logsRef = useDialog(Boolean(logContainer), () => setLogContainer(null));
+
   async function handleConfirmContainerAction() {
     if (!pendingContainerAction || !node) return;
     setExecutingContainerAction(true);
@@ -1005,32 +995,14 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
 
     try {
       if (action === 'stop') {
-        const res = await api.stopContainer(node.id, targetId, 10);
-        setContainerOverrides((prev) => ({
-          ...prev,
-          [targetId]: { state: 'exited', status: 'Exited (manual stop)' },
-          [targetName]: { state: 'exited', status: 'Exited (manual stop)' },
-        }));
-        if (res && Array.isArray(res.stopped_pids) && res.stopped_pids.length > 0 && onKilledPids) {
-          onKilledPids(res.stopped_pids);
-        }
-        onToast && onToast(`Container ${targetName} stopped`);
+        await api.stopContainer(node.id, targetId, 10);
+        onToast && onToast(`Stop of ${targetName} accepted by the host. The list updates with the next collection.`);
       } else if (action === 'start') {
         await api.startContainer(node.id, targetId);
-        setContainerOverrides((prev) => ({
-          ...prev,
-          [targetId]: { state: 'running', status: 'Up (just started)' },
-          [targetName]: { state: 'running', status: 'Up (just started)' },
-        }));
-        onToast && onToast(`Container ${targetName} started`);
+        onToast && onToast(`Start of ${targetName} accepted by the host. The list updates with the next collection.`);
       } else if (action === 'restart') {
         await api.restartContainer(node.id, targetId, 10);
-        setContainerOverrides((prev) => ({
-          ...prev,
-          [targetId]: { state: 'running', status: 'Up (just restarted)' },
-          [targetName]: { state: 'running', status: 'Up (just restarted)' },
-        }));
-        onToast && onToast(`Container ${targetName} restarted`);
+        onToast && onToast(`Restart of ${targetName} accepted by the host. The list updates with the next collection.`);
       }
       setPendingContainerAction(null);
       if (onRefresh) onRefresh();
@@ -1051,28 +1023,13 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
     try {
       if (action === 'stop') {
         await api.stopVm(node.id, targetId, forceVm);
-        setVmOverrides((prev) => ({
-          ...prev,
-          [targetId]: { state: 'shut off', status: 'shut off' },
-          [targetName]: { state: 'shut off', status: 'shut off' },
-        }));
         onToast && onToast(`Virtual machine ${targetName} stopped`);
       } else if (action === 'start') {
         await api.startVm(node.id, targetId);
-        setVmOverrides((prev) => ({
-          ...prev,
-          [targetId]: { state: 'running', status: 'running' },
-          [targetName]: { state: 'running', status: 'running' },
-        }));
-        onToast && onToast(`Virtual machine ${targetName} started`);
+        onToast && onToast(`Start request for ${targetName} accepted. The list updates with the next collection.`);
       } else if (action === 'restart') {
         await api.restartVm(node.id, targetId, forceVm);
-        setVmOverrides((prev) => ({
-          ...prev,
-          [targetId]: { state: 'running', status: 'running' },
-          [targetName]: { state: 'running', status: 'running' },
-        }));
-        onToast && onToast(`Virtual machine ${targetName} restarted`);
+        onToast && onToast(forceVm ? `Reset of ${targetName} accepted.` : `Reboot request sent to ${targetName}. The guest decides when to reboot.`);
       }
       setPendingVmAction(null);
       if (onRefresh) onRefresh();
@@ -1150,6 +1107,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   outline: 'none',
                   fontFamily: 'JetBrains Mono, monospace',
                 }}
+                aria-label="Filter inventory records"
                 placeholder="filter records..."
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
@@ -1175,7 +1133,6 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
             <Containers
               latest={latest}
               filter={filter}
-              containerOverrides={containerOverrides}
               onActionContainer={(act) => setPendingContainerAction(act)}
               onViewLogs={handleOpenLogs}
             />
@@ -1184,7 +1141,6 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
             <Vms
               latest={latest}
               filter={filter}
-              vmOverrides={vmOverrides}
               onActionVm={(act) => {
                 setPendingVmAction(act);
                 setForceVm(false);
@@ -1212,127 +1168,21 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
         />
       )}
 
-      {/* Container Action Confirmation Modal (for stop / start) */}
       {pendingContainerAction && pendingContainerAction.action !== 'restart' && (
-        <div
-          className="modal-back"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.75)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-          }}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !executingContainerAction) setPendingContainerAction(null);
-          }}
+        <ConfirmDialog
+          title={`${pendingContainerAction.action === 'stop' ? 'Stop' : 'Start'} container ${pendingContainerAction.container.name || pendingContainerAction.container.id}?`}
+          facts={containerFacts(pendingContainerAction.container, node.hostname)}
+          confirmLabel={pendingContainerAction.action === 'stop' ? 'Stop container' : 'Start container'}
+          busyLabel="Sending…"
+          busy={executingContainerAction}
+          danger={pendingContainerAction.action === 'stop'}
+          onConfirm={handleConfirmContainerAction}
+          onClose={() => setPendingContainerAction(null)}
         >
-          <div
-            className="box modal hot"
-            role="dialog"
-            aria-modal="true"
-            style={{
-              maxWidth: 480,
-              width: '90%',
-              padding: '22px 20px',
-              background: '#070c08',
-              border: `1px solid ${
-                pendingContainerAction.action === 'stop'
-                  ? '#7f1d1d'
-                  : pendingContainerAction.action === 'restart'
-                  ? '#78350f'
-                  : '#14532d'
-              }`,
-              borderRadius: 8,
-              boxShadow: '0 10px 25px rgba(0,0,0,0.8)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-              {pendingContainerAction.action === 'stop' && (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                  <line x1="9" y1="9" x2="15" y2="15" />
-                  <line x1="15" y1="9" x2="9" y2="15" />
-                </svg>
-              )}
-              {pendingContainerAction.action === 'restart' && (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="23 4 23 10 17 10" />
-                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                </svg>
-              )}
-              {pendingContainerAction.action === 'start' && (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polygon points="5 3 19 12 5 21 5 3" />
-                </svg>
-              )}
-              <h3
-                style={{
-                  margin: 0,
-                  fontSize: 16,
-                  fontWeight: 800,
-                  color:
-                    pendingContainerAction.action === 'stop'
-                      ? '#f87171'
-                      : pendingContainerAction.action === 'restart'
-                      ? '#fbbf24'
-                      : '#4ade80',
-                  letterSpacing: '0.04em',
-                }}
-              >
-                {pendingContainerAction.action.toUpperCase()} CONTAINER
-              </h3>
-            </div>
-
-            <p style={{ margin: '0 0 16px', fontSize: 13, color: '#d8dee9', lineHeight: 1.5 }}>
-              Are you sure you want to {pendingContainerAction.action} container{' '}
-              <b>{pendingContainerAction.container.name || pendingContainerAction.container.id}</b>
-              {pendingContainerAction.container.image ? ` (${pendingContainerAction.container.image})` : ''}?
-            </p>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setPendingContainerAction(null)}
-                disabled={executingContainerAction}
-                style={{ background: '#122416', border: '1px solid #244b2c', color: '#a3c4aa' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-hot"
-                onClick={handleConfirmContainerAction}
-                disabled={executingContainerAction}
-                style={{
-                  background:
-                    pendingContainerAction.action === 'stop'
-                      ? '#7f1d1d'
-                      : pendingContainerAction.action === 'restart'
-                      ? '#78350f'
-                      : '#14532d',
-                  border: `1px solid ${
-                    pendingContainerAction.action === 'stop'
-                      ? '#dc2626'
-                      : pendingContainerAction.action === 'restart'
-                      ? '#d97706'
-                      : '#16a34a'
-                  }`,
-                  color: '#fff',
-                  fontWeight: 800,
-                  minWidth: 120,
-                }}
-              >
-                {executingContainerAction
-                  ? `${pendingContainerAction.action === 'stop' ? 'Stopping' : pendingContainerAction.action === 'restart' ? 'Restarting' : 'Starting'}…`
-                  : `${pendingContainerAction.action === 'stop' ? 'Stop Container' : pendingContainerAction.action === 'restart' ? 'Restart Container' : 'Start Container'}`}
-              </button>
-            </div>
-          </div>
-        </div>
+          <p>{pendingContainerAction.action === 'stop'
+            ? 'The service stops and stays stopped. The runtime asks it to exit and forces it after 10 seconds.'
+            : 'The container is started on the host.'}</p>
+        </ConfirmDialog>
       )}
 
       {/* Dedicated VM Stop Modal matching Stitch specification */}
@@ -1350,154 +1200,26 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
         />
       )}
 
-      {/* VM Action Confirmation Modal (for restart / start) */}
       {pendingVmAction && pendingVmAction.action !== 'stop' && (
-        <div
-          className="modal-back"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.75)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-          }}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !executingVmAction) setPendingVmAction(null);
-          }}
+        <ConfirmDialog
+          title={`${pendingVmAction.action === 'restart' ? 'Restart' : 'Start'} virtual machine ${pendingVmAction.vm.name}?`}
+          facts={vmFacts(pendingVmAction.vm, node.hostname)}
+          confirmLabel={pendingVmAction.action === 'restart' ? (forceVm ? 'Hard reset' : 'Request reboot') : 'Start virtual machine'}
+          busyLabel="Sending…"
+          busy={executingVmAction}
+          danger={pendingVmAction.action === 'restart'}
+          onConfirm={handleConfirmVmAction}
+          onClose={() => setPendingVmAction(null)}
         >
-          <div
-            className="box modal hot"
-            role="dialog"
-            aria-modal="true"
-            style={{
-              maxWidth: 480,
-              width: '90%',
-              padding: '22px 20px',
-              background: '#070c08',
-              border: `1px solid ${
-                pendingVmAction.action === 'stop'
-                  ? '#7f1d1d'
-                  : pendingVmAction.action === 'restart'
-                  ? '#78350f'
-                  : '#14532d'
-              }`,
-              borderRadius: 8,
-              boxShadow: '0 10px 25px rgba(0,0,0,0.8)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-              {pendingVmAction.action === 'stop' && (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
-                  <line x1="8" y1="21" x2="16" y2="21"/>
-                  <line x1="12" y1="17" x2="12" y2="21"/>
-                </svg>
-              )}
-              {pendingVmAction.action === 'restart' && (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="23 4 23 10 17 10" />
-                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                </svg>
-              )}
-              {pendingVmAction.action === 'start' && (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polygon points="5 3 19 12 5 21 5 3" />
-                </svg>
-              )}
-              <h3
-                style={{
-                  margin: 0,
-                  fontSize: 16,
-                  fontWeight: 800,
-                  color:
-                    pendingVmAction.action === 'stop'
-                      ? '#f87171'
-                      : pendingVmAction.action === 'restart'
-                      ? '#fbbf24'
-                      : '#4ade80',
-                  letterSpacing: '0.04em',
-                }}
-              >
-                {pendingVmAction.action.toUpperCase()} VIRTUAL MACHINE
-              </h3>
-            </div>
-
-            <p style={{ margin: '0 0 16px', fontSize: 13, color: '#d8dee9', lineHeight: 1.5 }}>
-              Are you sure you want to {pendingVmAction.action} virtual machine <b>{pendingVmAction.vm.name}</b>
-              {pendingVmAction.vm.runtime ? ` (${pendingVmAction.vm.runtime})` : ''}?
-            </p>
-
-            {pendingVmAction.action === 'stop' && (
-              <div style={{ marginBottom: 16 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={forceVm}
-                    onChange={(e) => setForceVm(e.target.checked)}
-                    style={{ accentColor: '#ef4444' }}
-                  />
-                  Force immediate power off (destroy / hard stop)
-                </label>
-              </div>
-            )}
-
-            {pendingVmAction.action === 'restart' && (
-              <div style={{ marginBottom: 16 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={forceVm}
-                    onChange={(e) => setForceVm(e.target.checked)}
-                    style={{ accentColor: '#fbbf24' }}
-                  />
-                  Hard reset instead of graceful reboot
-                </label>
-              </div>
-            )}
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setPendingVmAction(null)}
-                disabled={executingVmAction}
-                style={{ background: '#122416', border: '1px solid #244b2c', color: '#a3c4aa' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-hot"
-                onClick={handleConfirmVmAction}
-                disabled={executingVmAction}
-                style={{
-                  background:
-                    pendingVmAction.action === 'stop'
-                      ? '#7f1d1d'
-                      : pendingVmAction.action === 'restart'
-                      ? '#78350f'
-                      : '#14532d',
-                  border: `1px solid ${
-                    pendingVmAction.action === 'stop'
-                      ? '#dc2626'
-                      : pendingVmAction.action === 'restart'
-                      ? '#d97706'
-                      : '#16a34a'
-                  }`,
-                  color: '#fff',
-                  fontWeight: 800,
-                  minWidth: 120,
-                }}
-              >
-                {executingVmAction
-                  ? `${pendingVmAction.action === 'stop' ? 'Stopping' : pendingVmAction.action === 'restart' ? 'Restarting' : 'Starting'}…`
-                  : `${pendingVmAction.action === 'stop' ? (forceVm ? 'Force Stop' : 'Graceful Stop') : pendingVmAction.action === 'restart' ? (forceVm ? 'Hard Reset' : 'Reboot VM') : 'Start VM'}`}
-              </button>
-            </div>
-          </div>
-        </div>
+          {pendingVmAction.action === 'restart' ? (
+            <>
+              <p>{forceVm
+                ? 'The VM is reset at once, like pressing a reset button. Data not yet written to disk is lost.'
+                : 'The hypervisor asks the guest operating system to reboot. A guest that ignores the request keeps running.'}</p>
+              <label className="confirm-check"><input type="checkbox" checked={forceVm} onChange={(e) => setForceVm(e.target.checked)} disabled={executingVmAction} />Hard reset instead</label>
+            </>
+          ) : <p>The virtual machine is started on the host.</p>}
+        </ConfirmDialog>
       )}
 
       {/* Instant Container Log Stream Modal */}
@@ -1519,6 +1241,8 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
         >
           <div
             className="box modal hot"
+            ref={logsRef}
+            aria-label={`Logs of container ${logContainer.name || logContainer.id}`}
             role="dialog"
             aria-modal="true"
             style={{
@@ -1546,7 +1270,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                     CONTAINER LOGS: {logContainer.name || logContainer.id}
                   </h3>
                   <div style={{ fontSize: 11, color: '#7a9680', marginTop: 2 }}>
-                    Image: <span style={{ color: '#a3c4aa' }}>{logContainer.image || '—'}</span> &bull; Runtime: <span style={{ color: '#06b6d4' }}>{logContainer.runtime || 'docker'}</span>
+                    Image: <span style={{ color: '#a3c4aa' }}>{logContainer.image || '—'}</span> &bull; Runtime: <span style={{ color: '#06b6d4' }}>{logContainer.runtime || 'not reported'}</span>
                   </div>
                 </div>
               </div>
@@ -1589,7 +1313,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 11, color: '#728c78', fontWeight: 600 }}>TAIL:</span>
+                <span style={{ fontSize: 11, color: '#8B93A0', fontWeight: 600 }}>TAIL:</span>
                 {[50, 100, 200, 500].map((t) => (
                   <button
                     key={t}
@@ -1601,8 +1325,8 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                     style={{
                       background: logTail === t ? 'rgba(6, 182, 212, 0.2)' : 'transparent',
                       border: `1px solid ${logTail === t ? '#06b6d4' : '#1a3821'}`,
-                      color: logTail === t ? '#22d3ee' : '#728c78',
-                      fontSize: 10.5,
+                      color: logTail === t ? '#22d3ee' : '#8B93A0',
+                      fontSize: 11,
                       fontWeight: 700,
                       padding: '2px 7px',
                       borderRadius: 4,
@@ -1621,7 +1345,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   style={{
                     background: logWrap ? 'rgba(57, 229, 105, 0.12)' : 'transparent',
                     border: `1px solid ${logWrap ? '#2d6b3c' : '#1a3821'}`,
-                    color: logWrap ? '#39e569' : '#728c78',
+                    color: logWrap ? '#39e569' : '#8B93A0',
                     fontSize: 11,
                     fontWeight: 600,
                     padding: '3px 8px',
@@ -1707,7 +1431,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
               }}
             >
               {logLoading && !logData && (
-                <div style={{ color: '#728c78', padding: '16px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ color: '#8B93A0', padding: '16px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="spinner" /> Streaming container logs…
                 </div>
               )}

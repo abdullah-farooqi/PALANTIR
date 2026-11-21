@@ -49,6 +49,18 @@ palantir.home.arpa {
 			}
 		}
 
+		# Collector address reports carry their own HMAC signature and no session.
+		@heartbeat {
+			path /api/v1/nodes/heartbeat
+			method POST
+		}
+		handle @heartbeat {
+			reverse_proxy backend:8000 {
+				header_up -Authorization
+				header_up -X-Authentik-Groups
+			}
+		}
+
 		# Strip browser-supplied credentials and Authentik claims before checking
 		# the session. Only the forward-auth response may restore the group claim.
 		request_header -Authorization

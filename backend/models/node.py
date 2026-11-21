@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Boolean, DateTime
+from sqlalchemy import BigInteger, Column, Integer, String, Boolean, DateTime
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from .base import Base
@@ -28,6 +28,8 @@ class MonitoredNode(Base):
         default=lambda: datetime.now(timezone.utc),
     )
     last_collection_at = Column(DateTime(timezone=True), nullable=True)
+    # Timestamp of the newest accepted address report; older (replayed) reports are refused.
+    heartbeat_ts = Column(BigInteger, nullable=True)
 
     # Relationships
     snapshots = relationship("MetricSnapshot", back_populates="node", cascade="all, delete-orphan")

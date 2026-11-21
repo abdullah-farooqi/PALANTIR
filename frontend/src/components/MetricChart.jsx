@@ -69,7 +69,7 @@ export default function MetricChart({ chart, points }) {
                 scale="time"
                 domain={['dataMin', 'dataMax']}
                 tickFormatter={formatTime}
-                tick={{ fontSize: 10, fill: '#64748b' }}
+                tick={{ fontSize: 11, fill: '#64748b' }}
                 stroke="#1c2740"
                 tickLine={false}
                 minTickGap={48}
@@ -78,7 +78,7 @@ export default function MetricChart({ chart, points }) {
                 width={66}
                 domain={[0, yMax]}
                 tickFormatter={(v) => formatValue(v, meta.kind, meta.suffix)}
-                tick={{ fontSize: 10, fill: '#64748b' }}
+                tick={{ fontSize: 11, fill: '#64748b' }}
                 stroke="#1c2740"
                 tickLine={false}
                 axisLine={false}

@@ -1,0 +1,32 @@
+# Native PALANTIR host collector. Starts at boot, before any login.
+# Installed by scripts/Install-Collector-Service.sh
+[Unit]
+Description=PALANTIR host collector
+# Deliberately not network-online: the collector must start without a network and
+# keeps working when interfaces come and go ("tcpdump -i any").
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/palantir-collector
+Environment=HOST_ROOT=/ HOST_PROC=/proc HOST_SYS=/sys HOST_LOG=/var/log
+Environment=PCAP_STORAGE_DIR=/var/lib/palantir-agent/pcap
+Environment=PALANTIR_COLLECTOR_PORT=20000
+EnvironmentFile=/etc/palantir/collector.env
+ExecStart=/opt/palantir-collector/venv/bin/uvicorn collector:app --host 0.0.0.0 --port ${PALANTIR_COLLECTOR_PORT}
+Restart=always
+RestartSec=5
+# SIGTERM goes to the collector, which stops tcpdump and closes the capture file.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+StateDirectory=palantir-agent
+# Captures and their directories are private to the collector.
+StateDirectoryMode=0700
+UMask=0077
+# Root is required to read other processes' data and to open capture sockets.
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

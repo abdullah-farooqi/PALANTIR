@@ -10,6 +10,8 @@ import {
 import { statusTone } from '../lib/events';
 import { api } from '../api';
 import { CAN_WRITE } from '../lib/role';
+import ConfirmDialog from './ConfirmDialog';
+import { clickable } from '../lib/a11y';
 
 // ------------------------------------------------------------------ [1] cpu
 function StackedCpuGraph({ points = [], range, height = 215 }) {
@@ -201,8 +203,8 @@ function StackedCpuGraph({ points = [], range, height = 215 }) {
                 bottom: `${pct}%`,
                 right: 4,
                 transform: 'translateY(50%)',
-                color: isMax || isMin ? '#39e569' : '#527a5a',
-                fontSize: isMax || isMin ? 10 : 9.5,
+                color: isMax || isMin ? '#39e569' : '#8B93A0',
+                fontSize: 11,
                 fontWeight: isMax || isMin ? 800 : 600,
               }}
             >
@@ -220,8 +222,8 @@ function StackedCpuGraph({ points = [], range, height = 215 }) {
           right: 0,
           display: 'flex',
           justifyContent: 'space-between',
-          fontSize: 9.5,
-          color: '#527a5a',
+          fontSize: 11,
+          color: '#8B93A0',
           fontFamily: 'JetBrains Mono, monospace',
           pointerEvents: 'none',
           paddingRight: 6,
@@ -326,33 +328,33 @@ function CpuBox({ data, range, setRange }) {
             <div style={{ display: 'grid', gridTemplateColumns: coreCount > 8 ? 'repeat(2, 1fr)' : '1fr', gap: '4px 10px', maxHeight: 165, overflowY: 'auto', paddingRight: 2 }}>
               {coresList.map((c) => (
                 <div key={c.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
-                  <span style={{ color: '#6b7a6f', fontFamily: 'JetBrains Mono, monospace', minWidth: 26, fontWeight: 600 }}>
+                  <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', minWidth: 26, fontWeight: 600 }}>
                     C{String(c.id).padStart(2, '0')}
                   </span>
                   <Meter pct={c.pct} tone="usage" style={{ height: 6, margin: '0 6px' }} />
-                  <span style={{ color: c.pct > 75 ? '#f0616d' : '#d8dee9', fontFamily: 'JetBrains Mono, monospace', fontSize: 10.5, minWidth: 32, textAlign: 'right', fontWeight: 700 }}>
+                  <span style={{ color: c.pct > 75 ? '#f0616d' : '#d8dee9', fontFamily: 'JetBrains Mono, monospace', fontSize: 11, minWidth: 32, textAlign: 'right', fontWeight: 700 }}>
                     {Math.round(c.pct)}%
                   </span>
                 </div>
               ))}
             </div>
           </div>
-          <div style={{ borderTop: '1px solid #142e1a', paddingTop: 8, marginTop: 8, fontSize: 10.5, fontFamily: 'JetBrains Mono, monospace' }}>
-            <div style={{ color: '#728c78', display: 'flex', alignItems: 'center', gap: 6, width: '100%', marginBottom: 5 }}>
-              <span style={{ color: '#728c78', fontWeight: 600 }}>Load:</span>
+          <div style={{ borderTop: '1px solid #142e1a', paddingTop: 8, marginTop: 8, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}>
+            <div style={{ color: '#8B93A0', display: 'flex', alignItems: 'center', gap: 6, width: '100%', marginBottom: 5 }}>
+              <span style={{ color: '#8B93A0', fontWeight: 600 }}>Load:</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, justifyContent: 'flex-end' }}>
                 <span style={{ color: '#39e569', fontWeight: 700 }}>
-                  {l1} <span style={{ color: '#4a6350', fontWeight: 400, fontSize: 9.5 }}>(1m)</span>
+                  {l1} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 11 }}>(1m)</span>
                 </span>
                 <span style={{ color: '#39e569', fontWeight: 700 }}>
-                  {l5} <span style={{ color: '#4a6350', fontWeight: 400, fontSize: 9.5 }}>(5m)</span>
+                  {l5} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 11 }}>(5m)</span>
                 </span>
                 <span style={{ color: '#39e569', fontWeight: 700 }}>
-                  {l15} <span style={{ color: '#4a6350', fontWeight: 400, fontSize: 9.5 }}>(15m)</span>
+                  {l15} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 11 }}>(15m)</span>
                 </span>
               </div>
             </div>
-            <div style={{ color: '#728c78', display: 'flex', justifyContent: 'space-between', width: '100%', flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
+            <div style={{ color: '#8B93A0', display: 'flex', justifyContent: 'space-between', width: '100%', flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
               <span>Current: <span style={{ color: '#39e569', fontWeight: 700 }}>{sys.cpuPct != null ? formatPercent(sys.cpuPct, 0) : '—'}</span></span>
               <span>Avg: <span style={{ color: '#22d3ee', fontWeight: 600 }}>{formatPercent(avg, 0)}</span></span>
               <span>Max: <span style={{ color: '#fbbf24', fontWeight: 600 }}>{formatPercent(peak, 0)}</span></span>
@@ -486,7 +488,7 @@ function MemBox({ data }) {
               <span style={{ color: '#d8dee9' }}>
                 Total: <span style={{ color: '#fff' }}>{formatBytes(mem.total)}</span> &nbsp; Used: <span style={{ color: '#22c55e' }}>{formatBytes(mem.used)}</span> ({memTotalPct}%)
               </span>
-              <span style={{ color: '#728c78' }}>
+              <span style={{ color: '#8B93A0' }}>
                 Avail: <span style={{ color: '#39e569' }}>{formatBytes(mem.available)}</span>
               </span>
             </div>
@@ -500,16 +502,16 @@ function MemBox({ data }) {
 
           {/* Swap Header & Bar */}
           {swap.total === null ? (
-            <div style={{ fontSize: 11, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: '#728c78' }}>Swap: no data available</div>
+            <div style={{ fontSize: 11, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: '#8B93A0' }}>Swap: no data available</div>
           ) : swap.total === 0 ? (
-            <div style={{ fontSize: 11, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: '#728c78' }}>Swap: not configured</div>
+            <div style={{ fontSize: 11, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: '#8B93A0' }}>Swap: not configured</div>
           ) : (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', marginBottom: 4 }}>
-              <span style={{ color: '#728c78' }}>
+              <span style={{ color: '#8B93A0' }}>
                 Swap: <span style={{ color: '#d8dee9' }}>{formatBytes(swap.used)} / {formatBytes(swap.total)}</span>
               </span>
-              <span style={{ color: swap.pct > 70 ? '#f0616d' : '#728c78' }}>
+              <span style={{ color: swap.pct > 70 ? '#f0616d' : '#8B93A0' }}>
                 {swap.pct !== null ? `${Math.round(swap.pct)}%` : '—'}
               </span>
             </div>
@@ -641,7 +643,7 @@ function DisksBox({ data, nodeId }) {
                 <div key={f.mount + f.device}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', marginBottom: 2 }}>
                     <span style={{ color: '#d8dee9' }}>
-                      {f.mount} {f.fs && <span style={{ color: '#6b7a6f', fontWeight: 500 }}>({f.fs})</span>}
+                      {f.mount} {f.fs && <span style={{ color: '#8B93A0', fontWeight: 500 }}>({f.fs})</span>}
                     </span>
                     <span style={{ color: textColor }}>
                       {formatBytes(usd)} / {formatBytes(tot)}
@@ -671,7 +673,7 @@ function DisksBox({ data, nodeId }) {
                       {pctVal !== null ? `${pctVal}%` : '—'}
                     </span>
                   </div>
-                  <div style={{ fontSize: 10.5, color: '#6b7a6f', fontFamily: 'JetBrains Mono, monospace', marginTop: 3, display: 'flex', justifyContent: 'space-between' }}>
+                  <div style={{ fontSize: 11, color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', marginTop: 3, display: 'flex', justifyContent: 'space-between' }}>
                     <span>Free: <span style={{ color: '#a3c4aa', fontWeight: 600 }}>{formatBytes(fre)}</span></span>
                     <span>Total: <span style={{ color: '#8da693', fontWeight: 600 }}>{formatBytes(tot)}</span></span>
                   </div>
@@ -692,33 +694,33 @@ function DisksBox({ data, nodeId }) {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, textAlign: 'left', fontFamily: 'JetBrains Mono, monospace' }}>
               {/* Column 1: READ */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <span style={{ fontSize: 10, fontWeight: 700, color: '#6b7a6f', letterSpacing: '0.06em' }}>READ</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#8B93A0', letterSpacing: '0.06em' }}>READ</span>
                 <span style={{ fontSize: 13, fontWeight: 800, color: '#22d3ee' }}>
                   {typeof readRate === 'number' ? formatRate(readRate) : '—'}
                 </span>
-                <span style={{ fontSize: 10, color: '#4a6350', fontWeight: 500 }}>
+                <span style={{ fontSize: 11, color: '#8B93A0', fontWeight: 500 }}>
                   {peakRead && peakRead > 0 ? `peak: ${formatRate(peakRead)}` : 'peak: —'}
                 </span>
               </div>
 
               {/* Column 2: WRITE */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <span style={{ fontSize: 10, fontWeight: 700, color: '#6b7a6f', letterSpacing: '0.06em' }}>WRITE</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#8B93A0', letterSpacing: '0.06em' }}>WRITE</span>
                 <span style={{ fontSize: 13, fontWeight: 800, color: '#fbbf24' }}>
                   {typeof writeRate === 'number' ? formatRate(writeRate) : '—'}
                 </span>
-                <span style={{ fontSize: 10, color: '#4a6350', fontWeight: 500 }}>
+                <span style={{ fontSize: 11, color: '#8B93A0', fontWeight: 500 }}>
                   {peakWrite && peakWrite > 0 ? `peak: ${formatRate(peakWrite)}` : 'peak: —'}
                 </span>
               </div>
 
               {/* Column 3: IOPS */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <span style={{ fontSize: 10, fontWeight: 700, color: '#6b7a6f', letterSpacing: '0.06em' }}>IOPS</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#8B93A0', letterSpacing: '0.06em' }}>IOPS</span>
                 <span style={{ fontSize: 13, fontWeight: 800, color: '#39e569' }}>
                   {typeof iops === 'number' ? `${formatCount(Math.round(iops))} ops/s` : '—'}
                 </span>
-                <span style={{ fontSize: 10, color: '#4a6350', fontWeight: 500 }}>
+                <span style={{ fontSize: 11, color: '#8B93A0', fontWeight: 500 }}>
                   {typeof busyPct === 'number' ? `busy: ${busyPct}%` : 'busy: —'}
                 </span>
               </div>
@@ -793,20 +795,20 @@ function NetBox({ data }) {
           {hasPoints ? (
             <div style={{ position: 'relative', height: 130 }}>
               {/* Clean Legend Header */}
-              <div style={{ position: 'absolute', top: 2, left: GUTTER_W, display: 'flex', gap: 14, fontSize: 10.5, fontWeight: 800, fontFamily: 'JetBrains Mono, monospace', zIndex: 3 }}>
+              <div style={{ position: 'absolute', top: 2, left: GUTTER_W, display: 'flex', gap: 14, fontSize: 11, fontWeight: 800, fontFamily: 'JetBrains Mono, monospace', zIndex: 3 }}>
                 <span style={{ color: '#06b6d4' }}>■ Download</span>
                 <span style={{ color: '#22c55e' }}>■ Upload</span>
               </div>
 
               {/* Y-Axis Label Column inside Gutter */}
               <div style={{ position: 'absolute', top: 0, left: 0, width: GUTTER_W - 4, height: '100%', pointerEvents: 'none', fontFamily: 'JetBrains Mono, monospace' }}>
-                <span style={{ position: 'absolute', top: 2, right: 4, color: '#06b6d4', fontSize: 9.5, fontWeight: 700 }}>
+                <span style={{ position: 'absolute', top: 2, right: 4, color: '#06b6d4', fontSize: 11, fontWeight: 700 }}>
                   {formatRate(rxTop)}
                 </span>
-                <span style={{ position: 'absolute', top: '50%', right: 4, transform: 'translateY(-50%)', color: '#527a5a', fontSize: 9.5, fontWeight: 700 }}>
+                <span style={{ position: 'absolute', top: '50%', right: 4, transform: 'translateY(-50%)', color: '#8B93A0', fontSize: 11, fontWeight: 700 }}>
                   0 KB/s
                 </span>
-                <span style={{ position: 'absolute', bottom: 2, right: 4, color: '#22c55e', fontSize: 9.5, fontWeight: 700 }}>
+                <span style={{ position: 'absolute', bottom: 2, right: 4, color: '#22c55e', fontSize: 11, fontWeight: 700 }}>
                   {formatRate(txTop)}
                 </span>
               </div>
@@ -830,15 +832,15 @@ function NetBox({ data }) {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#728c78' }}>Current:</span>
+                  <span style={{ color: '#8B93A0' }}>Current:</span>
                   <span style={{ color: '#22d3ee', fontWeight: 700 }}>{formatRate(rxNow)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#728c78' }}>Peak:</span>
+                  <span style={{ color: '#8B93A0' }}>Peak:</span>
                   <span style={{ color: '#d8dee9', fontWeight: 600 }}>{formatRate(rxTop)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#728c78' }}>Total:</span>
+                  <span style={{ color: '#8B93A0' }}>Total:</span>
                   <span style={{ color: '#a3c4aa', fontWeight: 600 }}>{formatBytes(net.totals.totalRx ?? (now && now.totalRx))}</span>
                 </div>
               </div>
@@ -851,15 +853,15 @@ function NetBox({ data }) {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#728c78' }}>Current:</span>
+                  <span style={{ color: '#8B93A0' }}>Current:</span>
                   <span style={{ color: '#22c55e', fontWeight: 700 }}>{formatRate(txNow)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#728c78' }}>Peak:</span>
+                  <span style={{ color: '#8B93A0' }}>Peak:</span>
                   <span style={{ color: '#d8dee9', fontWeight: 600 }}>{formatRate(txTop)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#728c78' }}>Total:</span>
+                  <span style={{ color: '#8B93A0' }}>Total:</span>
                   <span style={{ color: '#a3c4aa', fontWeight: 600 }}>{formatBytes(net.totals.totalTx ?? (now && now.totalTx))}</span>
                 </div>
               </div>
@@ -867,11 +869,11 @@ function NetBox({ data }) {
           </div>
 
           {/* Interface Footer Line */}
-          <div style={{ borderTop: '1px solid #142e1a', paddingTop: 8, marginTop: 8, fontSize: 10.5, color: '#728c78', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ borderTop: '1px solid #142e1a', paddingTop: 8, marginTop: 8, fontSize: 11, color: '#8B93A0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span>
               Interface: <span style={{ color: '#39e569', fontWeight: 700 }}>{activeIfaceName || '—'}</span>
             </span>
-            <span style={{ color: '#6b7a6f' }}>
+            <span style={{ color: '#8B93A0' }}>
               {ifaceTypeLabel ? `(${ifaceTypeLabel})` : ''}
             </span>
           </div>
@@ -931,7 +933,7 @@ const renderStateBadge = (stateStr) => {
   return <span className="badge tone-dim">{first}</span>;
 };
 
-function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPids, onKilledPids }) {
+function ProcBox({ data, nodeId, onToast, onRefresh }) {
   const proc = useMemo(() => processSummary(data.latest), [data.latest]);
   const [mode, setMode] = useState(proc.host.length > 0 ? 'host' : 'apps');
   const [filter, setFilter] = useState('');
@@ -939,16 +941,6 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
   const [pendingKill, setPendingKill] = useState(null);
   const [killSignal, setKillSignal] = useState('SIGTERM');
   const [killing, setKilling] = useState(false);
-  const [localKilledPids, setLocalKilledPids] = useState(new Set());
-
-  const killedPids = useMemo(() => {
-    const combined = new Set(localKilledPids);
-    if (parentKilledPids) {
-      parentKilledPids.forEach((p) => combined.add(Number(p)));
-    }
-    return combined;
-  }, [localKilledPids, parentKilledPids]);
-
   const toggleGroup = (groupName) => {
     setExpandedGroups((prev) => {
       const next = new Set(prev);
@@ -958,17 +950,8 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
     });
   };
 
-  // Filter out any successfully terminated processes immediately
-  const hostProcList = useMemo(() => {
-    if (killedPids.size === 0) return proc.host;
-    return proc.host.filter((p) => !killedPids.has(Number(p.pid)));
-  }, [proc.host, killedPids]);
-
-  const appProcList = useMemo(() => {
-    const list = proc.host.length > 0 ? proc.host : proc.apps;
-    if (killedPids.size === 0) return list;
-    return list.filter((p) => !killedPids.has(Number(p.pid)));
-  }, [proc.host, proc.apps, killedPids]);
+  const hostProcList = proc.host;
+  const appProcList = proc.host.length > 0 ? proc.host : proc.apps;
 
   // Group processes by program name for [apps] tab
   const { groupedApps, sortedGroupList } = useMemo(() => {
@@ -1006,7 +989,7 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
         mem: g.totalMem,
         cpu: g.totalCpu,
         threads: g.totalThreads,
-        user: [...g.users].map(mapUsername).join(', ') || 'user',
+        user: [...g.users].map(mapUsername).join(', ') || 'not reported',
         children: g.procs,
       });
     });
@@ -1066,15 +1049,15 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
         }
         return (
           <div
-            onClick={(e) => {
+            {...clickable((e) => {
               e.stopPropagation();
               toggleGroup(r.name);
-            }}
+            })}
             style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#e2e8f0', userSelect: 'none' }}
           >
             <span style={{ color: '#39e569', fontSize: 11, width: 12, display: 'inline-block' }}>{r.isExpanded ? '▼' : '▶'}</span>
             <span>{r.name}</span>
-            <span style={{ fontSize: 10.5, fontWeight: 600, color: '#728c78', background: 'rgba(20, 46, 26, 0.6)', padding: '1px 6px', borderRadius: 4 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: '#8B93A0', background: 'rgba(20, 46, 26, 0.6)', padding: '1px 6px', borderRadius: 4 }}>
               ({r.count} procs)
             </span>
           </div>
@@ -1087,7 +1070,7 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
       num: true,
       sortable: false,
       value: (r) => r.threads,
-      render: (r) => <span style={{ color: r.isChild ? '#64748b' : '#cbd5e1', fontWeight: 600 }}>{r.threads ?? '—'}</span>,
+      render: (r) => <span style={{ color: r.isChild ? '#8B93A0' : '#cbd5e1', fontWeight: 600 }}>{r.threads ?? '—'}</span>,
     },
     {
       key: 'mem',
@@ -1105,7 +1088,7 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
       label: 'PID',
       num: false,
       value: (r) => r.pid,
-      render: (r) => <span style={{ color: '#6b7a6f', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }}>{r.pid}</span>,
+      render: (r) => <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }}>{r.pid}</span>,
     },
     {
       key: 'name',
@@ -1205,10 +1188,7 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
     const target = pendingKill;
     try {
       await api.killProcess(nodeId, target.pid, killSignal);
-      // Remove process from list immediately on success
-      setLocalKilledPids((prev) => new Set([...prev, Number(target.pid)]));
-      if (onKilledPids) onKilledPids(target.pid);
-      if (onToast) onToast(`Successfully sent ${killSignal} to ${target.name} (PID ${target.pid})`);
+      if (onToast) onToast(`${killSignal} sent to ${target.name} (PID ${target.pid}). It leaves the list once the host reports it gone.`);
       setPendingKill(null);
       if (onRefresh) onRefresh();
     } catch (err) {
@@ -1247,7 +1227,8 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
               outline: 'none',
               fontFamily: 'JetBrains Mono, monospace',
             }}
-            placeholder="filter..."
+            aria-label="Filter processes"
+                placeholder="filter..."
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
@@ -1278,7 +1259,7 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
                 padding: '1px 7px',
                 fontSize: 11,
                 fontWeight: 700,
-                color: oomKillsCount > 0 ? '#f87171' : '#728c78',
+                color: oomKillsCount > 0 ? '#f87171' : '#8B93A0',
               }}
             >
               OOM Kills: {oomKillsCount}
@@ -1318,121 +1299,21 @@ function ProcBox({ data, nodeId, onToast, onRefresh, killedPids: parentKilledPid
       </div>
 
       {pendingKill && (
-        <div
-          className="modal-back"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.75)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-          }}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !killing) setPendingKill(null);
-          }}
+        <ConfirmDialog
+          title={`Terminate process ${pendingKill.name}?`}
+          facts={[['Process', pendingKill.name], ['PID', String(pendingKill.pid)]]}
+          confirmLabel={`Send ${killSignal}`}
+          busyLabel="Sending…"
+          busy={killing}
+          onConfirm={handleConfirmKill}
+          onClose={() => setPendingKill(null)}
         >
-          <div
-            className="box modal hot"
-            role="dialog"
-            aria-modal="true"
-            style={{
-              maxWidth: 460,
-              width: '90%',
-              padding: '22px 20px',
-              background: '#070c08',
-              border: '1px solid #7f1d1d',
-              borderRadius: 8,
-              boxShadow: '0 10px 25px rgba(0,0,0,0.8)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                <line x1="12" y1="9" x2="12" y2="13"/>
-                <line x1="12" y1="17" x2="12.01" y2="17"/>
-              </svg>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#f87171', letterSpacing: '0.04em' }}>
-                TERMINATE PROCESS
-              </h3>
-            </div>
-
-            <p style={{ margin: '0 0 16px', fontSize: 13, color: '#d8dee9', lineHeight: 1.5 }}>
-              Are you sure you want to terminate <b>{pendingKill.name}</b> (PID <code style={{ color: '#22d3ee' }}>{pendingKill.pid}</code>)?
-            </p>
-
-            <div style={{ marginBottom: 18 }}>
-              <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#728c78', marginBottom: 6 }}>
-                TERMINATION SIGNAL
-              </label>
-              <div style={{ display: 'flex', gap: 12 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
-                  <input
-                    type="radio"
-                    name="signal"
-                    value="SIGTERM"
-                    checked={killSignal === 'SIGTERM'}
-                    onChange={(e) => setKillSignal(e.target.value)}
-                  />
-                  <span>SIGTERM (Graceful - 15)</span>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#f87171', cursor: 'pointer' }}>
-                  <input
-                    type="radio"
-                    name="signal"
-                    value="SIGKILL"
-                    checked={killSignal === 'SIGKILL'}
-                    onChange={(e) => setKillSignal(e.target.value)}
-                  />
-                  <span>SIGKILL (Force Kill - 9)</span>
-                </label>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button
-                type="button"
-                className="btn"
-                disabled={killing}
-                onClick={() => setPendingKill(null)}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid #1a3821',
-                  color: '#94a3b8',
-                  padding: '6px 14px',
-                  borderRadius: 6,
-                  cursor: 'pointer',
-                  fontWeight: 600,
-                  fontSize: 12,
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={killing}
-                onClick={handleConfirmKill}
-                style={{
-                  background: killSignal === 'SIGKILL' ? '#b91c1c' : '#dc2626',
-                  border: 'none',
-                  color: '#fff',
-                  padding: '6px 16px',
-                  borderRadius: 6,
-                  cursor: 'pointer',
-                  fontWeight: 700,
-                  fontSize: 12,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                {killing ? 'Terminating…' : killSignal === 'SIGKILL' ? 'Force Kill Process' : 'Terminate Process'}
-              </button>
-            </div>
-          </div>
-        </div>
+          <fieldset className="confirm-signals" disabled={killing}>
+            <legend>Signal</legend>
+            <label className="confirm-check"><input type="radio" name="signal" value="SIGTERM" checked={killSignal === 'SIGTERM'} onChange={(e) => setKillSignal(e.target.value)} />SIGTERM: asks the process to exit. It may ignore this.</label>
+            <label className="confirm-check"><input type="radio" name="signal" value="SIGKILL" checked={killSignal === 'SIGKILL'} onChange={(e) => setKillSignal(e.target.value)} />SIGKILL: ends it at once. Unsaved work is lost.</label>
+          </fieldset>
+        </ConfirmDialog>
       )}
     </Box>
   );
@@ -1483,7 +1364,7 @@ function SourcesBox({ node, data }) {
   );
 }
 
-export default function OverviewTab({ node, state, range, setRange, onBack, onChangeView, onToast, onRefresh, killedPids, onKilledPids }) {
+export default function OverviewTab({ node, state, range, setRange, onBack, onChangeView, onToast, onRefresh }) {
   const data = state.data;
   if (state.loading && !data) return <Empty><span className="spinner" /> loading telemetry…</Empty>;
   if (!data) return <ErrorLine>{state.error || 'No data'}</ErrorLine>;
@@ -1505,7 +1386,7 @@ export default function OverviewTab({ node, state, range, setRange, onBack, onCh
           </div>
         </div>
         <div className="a-net"><NetBox data={data} /></div>
-        <ProcBox data={data} nodeId={node?.id} onToast={onToast} onRefresh={onRefresh} killedPids={killedPids} onKilledPids={onKilledPids} />
+        <ProcBox data={data} nodeId={node?.id} onToast={onToast} onRefresh={onRefresh} />
       </div>
     </>
   );

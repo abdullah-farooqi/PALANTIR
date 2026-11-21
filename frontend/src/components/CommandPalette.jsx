@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useDialog } from '../hooks/useDialog';
 import {
   Activity, AlertTriangle, ArrowRight, CornerDownLeft, FileDown,
   LayoutDashboard, Logs, Plus, Search, Server, Settings2, ShieldCheck,
@@ -27,22 +28,7 @@ export default function CommandPalette({
     }
   }, [isOpen]);
 
-  useEffect(() => {
-    function handleKeyDown(e) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (isOpen) onClose();
-        else onClose(false); // will trigger toggle in parent
-      }
-      if (!isOpen) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  const dialogRef = useDialog(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -56,7 +42,7 @@ export default function CommandPalette({
     { id: 'nav-logs', label: 'Go to Live Fleet Logs', group: 'Navigation', icon: Logs, action: () => { onChangeView('logs'); onClose(); } },
     { id: 'nav-investigations', label: 'Go to Security Investigations', group: 'Navigation', icon: ShieldCheck, action: () => { onChangeView('investigations'); onClose(); } },
     { id: 'nav-pcap', label: 'Go to Network Evidence & PCAP', group: 'Navigation', icon: Activity, action: () => { onChangeView('pcap'); onClose(); } },
-    { id: 'nav-copilot', label: 'Go to Copilot Preview (AI Assistant)', group: 'Navigation', icon: Sparkles, action: () => { onChangeView('agent'); onClose(); } },
+    { id: 'nav-copilot', label: 'Go to Query Console (rule-based)', group: 'Navigation', icon: Sparkles, action: () => { onChangeView('agent'); onClose(); } },
     { id: 'nav-settings', label: 'Go to System Settings', group: 'Navigation', icon: Settings2, action: () => { onChangeView('settings'); onClose(); } },
   ];
 
@@ -71,7 +57,7 @@ export default function CommandPalette({
   const nodeCommands = nodes.map((node) => ({
     id: `node-${node.id}`,
     label: `Jump to Host: ${node.hostname}`,
-    sub: `${node.collector_url || 'no-collector'} · OS: ${node.os_type || 'linux'}`,
+    sub: `${node.collector_url || 'no-collector'} · OS: ${node.os_type || 'not reported'}`,
     group: 'Hosts',
     icon: Server,
     action: () => {
@@ -110,6 +96,8 @@ export default function CommandPalette({
     >
       <div
         className="w-full max-w-xl bg-[#14171B] border border-[#262B32] rounded-lg shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-100"
+        ref={dialogRef}
+        aria-label="Command palette"
         role="dialog"
         aria-modal="true"
       >
@@ -119,6 +107,7 @@ export default function CommandPalette({
           <input
             ref={inputRef}
             type="text"
+            aria-label="Search commands and hosts"
             className="flex-1 bg-transparent border-none text-[#E8EAED] font-mono text-sm placeholder:text-[#8B93A0] focus:outline-none"
             placeholder="Quick command or jump to host... (e.g. web-01, copilot, alerts)"
             value={query}
@@ -128,7 +117,7 @@ export default function CommandPalette({
             }}
             onKeyDown={handleInputKeyDown}
           />
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-[#0A0B0D] border border-[#262B32] text-[#8B93A0] rounded">
+          <kbd className="px-1.5 py-0.5 text-[11px] font-mono bg-[#0A0B0D] border border-[#262B32] text-[#8B93A0] rounded">
             Esc
           </kbd>
         </div>
@@ -162,7 +151,7 @@ export default function CommandPalette({
                     )}
                   </div>
                   <div className="flex items-center gap-2 text-[#8B93A0]">
-                    <span className="text-[10px] font-mono uppercase bg-[#0A0B0D] px-1.5 py-0.5 rounded border border-[#262B32]">
+                    <span className="text-[11px] font-mono uppercase bg-[#0A0B0D] px-1.5 py-0.5 rounded border border-[#262B32]">
                       {item.group}
                     </span>
                     {isSelected && <CornerDownLeft size={12} className="text-[#C6FF00]" />}

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { ENGINE_NAME } from '../../lib/analysis';
 import { Play, RotateCcw, X, Info } from 'lucide-react';
+import { useDialog } from '../../hooks/useDialog';
 
 export default function ReRunAnalysisModal({
   isOpen,
@@ -10,13 +11,11 @@ export default function ReRunAnalysisModal({
   scope,
   latestRunId,
 }) {
-  const [suricataEnabled, setSuricataEnabled] = useState(true);
-  const [zeekEnabled, setZeekEnabled] = useState(true);
-  const [snortEnabled, setSnortEnabled] = useState(false);
+  const dialogRef = useDialog(isOpen, () => { if (!isSubmitting) onClose(); });
 
   if (!isOpen) return null;
 
-  const targetFilename = scope?.filename || 'capture.pcap.gz';
+  const targetFilename = scope?.filename || 'the selected capture';
   const targetSizeFormatted = scope?.size_formatted || '—';
 
   return (
@@ -38,6 +37,7 @@ export default function ReRunAnalysisModal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="rerun-modal-title"
@@ -62,9 +62,6 @@ export default function ReRunAnalysisModal({
               <RotateCcw size={18} />
             </div>
             <div>
-              <div style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: '#8D9479', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
-                Execution Confirmation · Frame 01
-              </div>
               <h2 id="rerun-modal-title" style={{ margin: 0, fontSize: 16, fontWeight: 600, color: '#FFFFFF' }}>
                 Re-run analysis?
               </h2>
@@ -92,74 +89,27 @@ export default function ReRunAnalysisModal({
 
           {/* Target Metadata Summary Box */}
           <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>Target PCAP</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
+              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Target PCAP</span>
               <span style={{ color: '#FFFFFF' }}>{targetFilename} <span style={{ color: '#8B93A0' }}>({targetSizeFormatted})</span></span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>Investigation</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
+              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Investigation</span>
               <span style={{ color: '#C6FF00' }}>#INV-{investigationId}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>Pipeline Baseline</span>
-              <span style={{ color: '#FFFFFF' }}>Supersedes {latestRunId ? latestRunId.slice(0, 12) : 'active baseline'}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
+              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Pipeline Baseline</span>
+              <span style={{ color: '#FFFFFF' }}>Supersedes {latestRunId ? latestRunId.slice(0, 12) : 'no earlier run'}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 10 }}>Worker Pool</span>
-              <span style={{ color: '#C6FF00' }}>pcap-worker-pool-01 (ready)</span>
-            </div>
-          </div>
-
-          {/* Engine Selection Toggles */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <span style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#8D9479', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-              Forensic Analysis Engines
-            </span>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: '#1F2022', border: `1px solid ${suricataEnabled ? '#C6FF00' : '#262B32'}`, borderRadius: 4, cursor: 'pointer', fontSize: 11 }}>
-                <input
-                  type="checkbox"
-                  checked={suricataEnabled}
-                  onChange={(e) => setSuricataEnabled(e.target.checked)}
-                  style={{ accentColor: '#C6FF00' }}
-                />
-                <div>
-                  <div style={{ fontWeight: 600, color: '#FFFFFF' }}>Suricata 7.0</div>
-                  <div style={{ fontSize: 9, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>Signatures</div>
-                </div>
-              </label>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: '#1F2022', border: `1px solid ${zeekEnabled ? '#C6FF00' : '#262B32'}`, borderRadius: 4, cursor: 'pointer', fontSize: 11 }}>
-                <input
-                  type="checkbox"
-                  checked={zeekEnabled}
-                  onChange={(e) => setZeekEnabled(e.target.checked)}
-                  style={{ accentColor: '#C6FF00' }}
-                />
-                <div>
-                  <div style={{ fontWeight: 600, color: '#FFFFFF' }}>Zeek 6.0</div>
-                  <div style={{ fontSize: 9, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>Behavioral</div>
-                </div>
-              </label>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: '#1F2022', border: `1px solid ${snortEnabled ? '#C6FF00' : '#262B32'}`, borderRadius: 4, cursor: 'pointer', fontSize: 11 }}>
-                <input
-                  type="checkbox"
-                  checked={snortEnabled}
-                  onChange={(e) => setSnortEnabled(e.target.checked)}
-                  style={{ accentColor: '#C6FF00' }}
-                />
-                <div>
-                  <div style={{ fontWeight: 600, color: '#FFFFFF' }}>Snort 3</div>
-                  <div style={{ fontSize: 9, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>Lightweight</div>
-                </div>
-              </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, overflowWrap: 'anywhere' }}>
+              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Engine</span>
+              <span style={{ color: '#C6FF00', textAlign: 'right' }}>{ENGINE_NAME}</span>
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
             <Info size={14} style={{ color: '#8D9479' }} />
-            <span>Typical execution time: ~38 seconds for {targetSizeFormatted}.</span>
+            <span>Step durations are measured while the run executes.</span>
           </div>
         </div>
 
@@ -185,8 +135,8 @@ export default function ReRunAnalysisModal({
           </button>
           <button
             type="button"
-            onClick={() => onConfirm({ suricata: suricataEnabled, zeek: zeekEnabled, snort: snortEnabled })}
-            disabled={isSubmitting || (!suricataEnabled && !zeekEnabled && !snortEnabled)}
+            onClick={() => onConfirm()}
+            disabled={isSubmitting}
             style={{
               padding: '8px 18px',
               borderRadius: 4,

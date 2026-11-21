@@ -6,7 +6,10 @@
 #  - Generates/validates 32-character secrets in .env
 #  - Boots PostgreSQL 16, Redis 7, Celery Workers, FastAPI Backend, & Sensors
 #  - Applies PostgreSQL initializations & range-partitioned tables
-#  - Installs npm dependencies and launches the Vite React UI on port 3000 (with Admin privileges)
+#  - Installs npm dependencies and launches the UI (PALANTIR_UI_MODE=dev, default, or static)
+#  - Fully automatic: removes old PALANTIR containers and frees its ports (never "kill -9"). Other
+#    containers and services are only stopped. A port that cannot be freed is replaced by a free one.
+#    PALANTIR_FREE_PORTS=0 stops nothing that is not PALANTIR's.
 # ─────────────────────────────────────────────────────────────────────────────
 set -e
 
@@ -64,7 +67,8 @@ ensure_env_secret() {
   local default_prefix=$2
   
   if ! grep -q "^${var_name}=" .env || [ -z "$(grep "^${var_name}=" .env | cut -d'=' -f2)" ]; then
-    local new_sec="${default_prefix}-$(generate_secret)"
+    local new_sec
+    new_sec="${default_prefix}-$(generate_secret)"
     # Ensure min 32 chars
     while [ ${#new_sec} -lt 32 ]; do
       new_sec="${new_sec}-00"
@@ -78,6 +82,7 @@ ensure_env_secret() {
 }
 
 ensure_env_secret "POSTGRES_PASSWORD" "palantir-db"
+ensure_env_secret "REDIS_PASSWORD" "palantir-redis"
 ensure_env_secret "PALANTIR_WEBHOOK_SECRET" "palantir-webhook"
 ensure_env_secret "PALANTIR_API_READ_TOKEN" "palantir-read"
 ensure_env_secret "PALANTIR_API_ADMIN_TOKEN" "palantir-admin"
@@ -88,191 +93,188 @@ ensure_env_secret "AGENT_AUTH_TOKEN" "palantir-agent"
 
 echo -e "${GREEN}✓ Environment configuration validated.${NC}"
 
-# 4. Check & Handle Occupied Master Server Ports (3000, 8000, 5432, 6379)
-echo -e "${CYAN}[2/4] Checking Master Server ports (3000, 8000, 5432, 6379)...${NC}"
+# 4. Master Server ports: conflicts are resolved automatically.
+echo -e "${CYAN}[2/4] Checking Master Server ports...${NC}"
 
-port_listener_pids() {
-  local port=$1
-  local pids=""
+# Value of a setting: the environment wins over .env, then the default.
+setting() {
+  local name=$1 default=$2 value=""
+  value="${!name:-}"
+  [ -n "${value}" ] || value=$(grep -E "^${name}=" .env 2>/dev/null | tail -n1 | cut -d'=' -f2-)
+  printf '%s' "${value:-${default}}"
+}
 
-  if command -v lsof &> /dev/null; then
-    pids=$(lsof -nP -t -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null || true)
+save_setting() {
+  local name=$1 value=$2
+  if grep -q "^${name}=" .env; then
+    sed -i "s|^${name}=.*|${name}=${value}|" .env
+  else
+    echo "${name}=${value}" >> .env
   fi
-  if [ -z "${pids}" ] && command -v ss &> /dev/null; then
-    pids=$(ss -H -ltnp "sport = :${port}" 2>/dev/null \
-      | grep -oE 'pid=[0-9]+' \
-      | cut -d= -f2 \
-      | sort -u || true)
+  export "${name}=${value}"
+}
+
+# >>> port-takeover (identical in both setup scripts; scripts/tests/test_port_conflicts.sh checks that)
+# Frees a port without ever using "kill -9" or "fuser -k". PALANTIR's own containers are removed;
+# anything else is only stopped, so it can be started again. PALANTIR_FREE_PORTS=0 stops nothing else.
+
+# The current Docker engine, plus the rootful one when the current one is a different (rootless) engine.
+engines() {
+  echo current
+  if [ -S /var/run/docker.sock ] && [ -n "${DOCKER_HOST:-}" ] && [ "${DOCKER_HOST}" != "unix:///var/run/docker.sock" ]; then
+    echo unix:///var/run/docker.sock
   fi
-  printf '%s\n' "${pids}" | sed '/^$/d' | sort -u
+}
+
+on_engine() {
+  local engine=$1
+  shift
+  if [ "$engine" = current ]; then docker "$@"; else docker -H "$engine" "$@"; fi
+}
+
+# Delete containers by exact name, so "name is already in use" cannot happen. Named volumes are kept.
+remove_containers() {
+  local engine name
+  for engine in $(engines); do
+    for name in "$@"; do
+      on_engine "$engine" rm -f "$name" >/dev/null 2>&1 || true
+    done
+  done
 }
 
 port_is_listening() {
   local port=$1
-  local has_checker=false
-
   if command -v ss &> /dev/null; then
-    has_checker=true
-    if ss -H -ltn "sport = :${port}" 2>/dev/null | grep -q .; then
-      return 0
-    fi
+    ss -H -ltn "sport = :${port}" 2>/dev/null | grep -q .
+    return
   fi
   if command -v lsof &> /dev/null; then
-    has_checker=true
-    if lsof -nP -iTCP:"${port}" -sTCP:LISTEN &> /dev/null; then
-      return 0
-    fi
+    lsof -nP -iTCP:"${port}" -sTCP:LISTEN &> /dev/null
+    return
   fi
-  if [ "${has_checker}" = false ]; then
-    echo -e "${RED}ERROR: Neither 'ss' nor 'lsof' is installed; cannot safely check port ${port}.${NC}"
-    exit 1
-  fi
+  echo "ERROR: neither 'ss' nor 'lsof' is installed; cannot check port ${port}." >&2
+  exit 1
+}
+
+next_free_port() {
+  local port=$1
+  while [ "${port}" -lt 65535 ]; do
+    port=$((port + 1))
+    port_is_listening "${port}" || { echo "${port}"; return 0; }
+  done
   return 1
 }
 
-port_docker_container_ids() {
-  local port=$1
-  local ids=""
-  ids=$(docker ps -q --filter "publish=${port}" 2>/dev/null || true)
-  if [ "${port}" -eq 8000 ]; then
-    local backend_id
-    backend_id=$(docker ps -q --filter "name=^palantir-backend$" 2>/dev/null || true)
-    if [ -n "${backend_id}" ]; then
-      ids=$(printf "%s\n%s" "${ids}" "${backend_id}")
-    fi
-  fi
-  printf '%s\n' "${ids}" | sed '/^$/d' | sort -u
+# Root if we have it or sudo needs no password; never prompts.
+as_root() {
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null; fi
 }
 
-signal_listener() {
-  local signal=$1
-  local pid=$2
-
-  if kill -"${signal}" "${pid}" 2>/dev/null; then
-    return 0
-  fi
-  if [ "${EUID}" -ne 0 ] && command -v sudo &> /dev/null; then
-    sudo kill -"${signal}" "${pid}"
-    return $?
-  fi
-  return 1
+listener_pids() {
+  local port=$1 listing
+  listing=$(ss -H -ltnp "sport = :${port}" 2>/dev/null)
+  # Other users' processes are only visible to root.
+  case "$listing" in *pid=*) ;; *) listing=$(as_root ss -H -ltnp "sport = :${port}") || listing="" ;; esac
+  printf '%s\n' "$listing" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u
 }
 
-check_and_free_port() {
-  local port=$1
-  local service_name=$2
-  local choice container_ids_output pid_output pid
-  local -a container_ids=()
-
-  container_ids_output=$(port_docker_container_ids "${port}")
-  pid_output=$(port_listener_pids "${port}")
-  if [ -z "${container_ids_output}" ] && [ -z "${pid_output}" ] && ! port_is_listening "${port}"; then
-    return 0
-  fi
-
-  echo -e "${YELLOW}WARNING: Port ${port} (${service_name}) is currently in use!${NC}"
-  echo "Choose an option:"
-  echo "  [1] Stop the process/container using port ${port} and proceed (Recommended)"
-  echo "  [2] Quit setup"
-  read -r -p "Select option [1/2] (default 1): " choice || choice="1"
-  choice=${choice:-1}
-
-  case "${choice}" in
-    1)
-      echo -e "${YELLOW}Freeing port ${port}...${NC}"
-
-      if [ -n "${container_ids_output}" ]; then
-        mapfile -t container_ids <<< "${container_ids_output}"
-        if ! docker stop "${container_ids[@]}"; then
-          echo -e "${YELLOW}WARNING: Docker could not stop every container publishing port ${port}.${NC}"
-        fi
-      fi
-
-      # Also stop any conflicting containers on the system Docker daemon if accessible
-      if [ -S /var/run/docker.sock ] && [ "${DOCKER_HOST:-}" != "unix:///var/run/docker.sock" ]; then
-        local sys_ids=""
-        sys_ids=$(docker -H unix:///var/run/docker.sock ps -q --filter "publish=${port}" 2>/dev/null || true)
-        if [ "${port}" -eq 8000 ]; then
-          local sys_backend
-          sys_backend=$(docker -H unix:///var/run/docker.sock ps -q --filter "name=^palantir-backend$" 2>/dev/null || true)
-          [ -n "${sys_backend}" ] && sys_ids=$(printf "%s\n%s" "${sys_ids}" "${sys_backend}")
-        elif [ "${port}" -eq 5432 ]; then
-          local sys_db
-          sys_db=$(docker -H unix:///var/run/docker.sock ps -q --filter "name=^palantir-postgres$" 2>/dev/null || true)
-          [ -n "${sys_db}" ] && sys_ids=$(printf "%s\n%s" "${sys_ids}" "${sys_db}")
-        elif [ "${port}" -eq 6379 ]; then
-          local sys_redis
-          sys_redis=$(docker -H unix:///var/run/docker.sock ps -q --filter "name=^palantir-redis$" 2>/dev/null || true)
-          [ -n "${sys_redis}" ] && sys_ids=$(printf "%s\n%s" "${sys_ids}" "${sys_redis}")
-        fi
-        if [ -n "${sys_ids}" ]; then
-          docker -H unix:///var/run/docker.sock stop $(echo "${sys_ids}" | tr '\n' ' ') >/dev/null 2>&1 || true
-        fi
-      fi
-
-      pid_output=$(port_listener_pids "${port}")
-      if [ -n "${pid_output}" ]; then
-        while IFS= read -r pid; do
-          [ -n "${pid}" ] || continue
-          if ! signal_listener TERM "${pid}"; then
-            echo -e "${YELLOW}Could not send TERM to PID ${pid}; will retry with KILL.${NC}"
-          fi
-        done <<< "${pid_output}"
-        sleep 1
-
-        # Give cooperative services a chance to exit before forcing them down.
-        pid_output=$(port_listener_pids "${port}")
-        if [ -n "${pid_output}" ]; then
-          while IFS= read -r pid; do
-            [ -n "${pid}" ] || continue
-            if ! signal_listener KILL "${pid}"; then
-              echo -e "${RED}ERROR: Could not terminate PID ${pid} on port ${port}.${NC}"
-            fi
-          done <<< "${pid_output}"
-        fi
-      fi
-
-      # If process details are hidden from the current user, use fuser with
-      # elevated privileges as a last resort, then verify the port below.
-      if port_is_listening "${port}" && [ -z "$(port_listener_pids "${port}")" ] && command -v fuser &> /dev/null; then
-        if [ "${EUID}" -eq 0 ]; then
-          fuser -k -TERM "${port}/tcp" 2>/dev/null || true
-        elif command -v sudo &> /dev/null; then
-          sudo fuser -k -TERM "${port}/tcp" 2>/dev/null || true
-        fi
-      fi
-
-      sleep 1
-      container_ids_output=$(port_docker_container_ids "${port}")
-      if [ -n "${container_ids_output}" ] || port_is_listening "${port}"; then
-        echo -e "${RED}ERROR: Port ${port} is still occupied; refusing to start the stack.${NC}"
-        if command -v ss &> /dev/null; then
-          ss -ltnp "sport = :${port}" 2>/dev/null || true
-        elif command -v lsof &> /dev/null; then
-          lsof -nP -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null || true
-        fi
-        echo "Stop the service shown above, then run this setup script again."
-        exit 1
-      fi
-      echo -e "${GREEN}✓ Port ${port} is free.${NC}"
-      ;;
+release_container() {
+  local engine=$1 id=$2 name
+  name=$(on_engine "$engine" inspect -f '{{.Name}}' "$id" 2>/dev/null) || return 1
+  name=${name#/}
+  [ -n "$name" ] || return 1
+  case "$name" in
+    palantir-*)
+      echo "  Removing old PALANTIR container: ${name}"
+      on_engine "$engine" rm -f "$id" >/dev/null 2>&1 ;;
     *)
-      echo -e "${RED}Setup aborted by user.${NC}"
-      exit 1
-      ;;
+      [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+      echo "  Stopping container '${name}' (not deleted; start it again with: docker start ${name})"
+      on_engine "$engine" stop "$id" >/dev/null 2>&1 ;;
   esac
 }
 
-# Stop existing Palantir stack services before checking ports to avoid self-conflict warnings
-docker compose stop backend postgres redis celery_worker celery_beat >/dev/null 2>&1 || true
-if [ -S /var/run/docker.sock ] && [ "${DOCKER_HOST:-}" != "unix:///var/run/docker.sock" ]; then
-  docker -H unix:///var/run/docker.sock stop palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-beat >/dev/null 2>&1 || true
-fi
+release_process() {
+  local pid=$1 name cgroup id engine unit
+  name=$(cat "/proc/${pid}/comm" 2>/dev/null) || return 0
+  cgroup=$(cat "/proc/${pid}/cgroup" 2>/dev/null)
+  # A process inside a container (also with host networking): act on the container, not the process.
+  id=$(printf '%s' "$cgroup" | grep -oE '(docker[-/]|libpod-)[0-9a-f]{64}' | grep -oE '[0-9a-f]{64}' | head -n1)
+  if [ -n "$id" ]; then
+    for engine in $(engines); do release_container "$engine" "$id" && return 0; done
+    return 1
+  fi
+  case "$cgroup" in *kubepods*) echo "  Leaving '${name}' alone: it belongs to Kubernetes."; return 1 ;; esac
+  # Stopping one of these would cut off remote access or take every container down with it.
+  case "$name" in
+    systemd|init|sshd*|dockerd|containerd*|docker-proxy|rootlesskit|rootlessport|slirp4netns|pasta*|passt*|kubelet|k3s*)
+      echo "  Leaving protected process '${name}' (pid ${pid}) running."
+      return 1 ;;
+  esac
+  [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+  # A system service's main process must be stopped through systemd, or systemd restarts it.
+  unit=$(printf '%s\n' "$cgroup" | grep -m1 -E ':/system\.slice/.*\.service$')
+  unit=${unit##*/}
+  if [ -n "$unit" ] && [ "$(systemctl show -p MainPID --value "$unit" 2>/dev/null)" = "$pid" ]; then
+    echo "  Stopping system service ${unit} (start it again with: sudo systemctl start ${unit})"
+    as_root systemctl stop "$unit"
+    return
+  fi
+  echo "  Asking '${name}' (pid ${pid}) to exit"
+  kill -TERM "$pid" 2>/dev/null || as_root kill -TERM "$pid"
+}
 
-check_and_free_port 3000 "React UI"
-check_and_free_port 8000 "FastAPI Backend"
-check_and_free_port 5432 "PostgreSQL"
-check_and_free_port 6379 "Redis"
+# Returns 0 once the port is free.
+free_port() {
+  local port=$1 engine id pid
+  for engine in $(engines); do
+    for id in $(on_engine "$engine" ps -q --filter "publish=${port}" 2>/dev/null); do
+      release_container "$engine" "$id" || true
+    done
+  done
+  if port_is_listening "$port"; then
+    for pid in $(listener_pids "$port"); do release_process "$pid" || true; done
+  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    port_is_listening "$port" || return 0
+    sleep 1
+  done
+  return 1
+}
+# <<< port-takeover
+
+require_port() {
+  local variable=$1 default=$2 service_name=$3 port moved
+  port=$(setting "${variable}" "${default}")
+  if ! [[ "${port}" =~ ^[0-9]+$ ]] || [ "${port}" -lt 1 ] || [ "${port}" -gt 65535 ]; then
+    echo -e "${RED}ERROR: ${variable} must be a port number, got '${port}'.${NC}"
+    exit 1
+  fi
+  export "${variable}=${port}"
+  port_is_listening "${port}" || return 0
+  echo -e "${YELLOW}Port ${port} (${service_name}) is busy. Freeing it...${NC}"
+  if free_port "${port}"; then
+    echo -e "${GREEN}✓ Port ${port} is free.${NC}"
+    return 0
+  fi
+  moved=$(next_free_port "${port}") || { echo -e "${RED}ERROR: no free port above ${port}.${NC}"; exit 1; }
+  save_setting "${variable}" "${moved}"
+  echo -e "${YELLOW}Port ${port} could not be freed, so ${service_name} now uses ${moved} (saved to .env).${NC}"
+}
+
+MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-beat palantir-ui)
+
+# Remove the previous PALANTIR stack first, so it never conflicts with itself.
+docker compose rm -f -s backend celery_worker celery_beat postgres redis >/dev/null 2>&1 || true
+remove_containers "${MASTER_CONTAINERS[@]}"
+
+require_all_ports() {
+  require_port PALANTIR_PORT_UI "$(setting PALANTIR_UI_PORT 3000)" "React UI"
+  require_port PALANTIR_PORT_API 8000 "FastAPI Backend"
+  require_port PALANTIR_PORT_DB 5432 "PostgreSQL"
+  require_port PALANTIR_PORT_REDIS 6379 "Redis"
+}
+require_all_ports
 
 # 5. Pull published images, then start the backend stack
 BACKEND_IMAGE="${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}"
@@ -286,11 +288,46 @@ else
   echo -e "${YELLOW}WARNING: could not pull ${BACKEND_IMAGE}; docker compose will use whatever is already local.${NC}"
 fi
 
-docker compose up -d --force-recreate --pull missing backend celery_worker celery_beat postgres redis
+# "Name already in use" and "port already allocated" are repaired and retried automatically.
+start_stack() {
+  local attempt log conflicts
+  log=$(mktemp)
+  for attempt in 1 2 3; do
+    remove_containers "${MASTER_CONTAINERS[@]}"
+    if docker compose up -d --force-recreate --remove-orphans --pull missing backend celery_worker celery_beat postgres redis 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" -eq 0 ]; then
+      rm -f "$log"
+      return 0
+    fi
+    conflicts=$(grep -oE 'container name "/?palantir-[a-z0-9_.-]+"' "$log" | grep -oE 'palantir-[a-z0-9_.-]+' | sort -u)
+    if [ -n "$conflicts" ]; then
+      echo -e "${YELLOW}Removing conflicting containers (attempt ${attempt})...${NC}"
+      # shellcheck disable=SC2086  # one name per word
+      remove_containers $conflicts
+    elif grep -qiE 'port is already allocated|address already in use|ports are not available' "$log"; then
+      echo -e "${YELLOW}A port was taken while starting (attempt ${attempt}); checking ports again...${NC}"
+      docker compose rm -f -s backend celery_worker celery_beat postgres redis >/dev/null 2>&1 || true
+      remove_containers "${MASTER_CONTAINERS[@]}"
+      require_all_ports
+    else
+      break
+    fi
+  done
+  rm -f "$log"
+  echo -e "${RED}ERROR: the stack could not be started; the reason is shown above.${NC}"
+  exit 1
+}
+start_stack
 
 echo -e "${CYAN}Waiting for PostgreSQL database healthcheck...${NC}"
+waited=0
 until docker exec palantir-postgres pg_isready -U palantir -d palantir &>/dev/null; do
   sleep 2
+  waited=$((waited + 2))
+  if [ "$waited" -ge 180 ]; then
+    echo -e "${RED}ERROR: PostgreSQL was not ready after 3 minutes. Its last log lines:${NC}"
+    docker logs --tail 40 palantir-postgres || true
+    exit 1
+  fi
 done
 
 # Synchronize database role password with .env even if volume was initialized previously
@@ -329,8 +366,8 @@ if [ -d frontend ]; then
   echo -e "${GREEN}=====================================================${NC}"
   echo -e "${GREEN}   ✓ PALANTIR MASTER SERVER INITIALIZED SUCCESSFULLY  ${NC}"
   echo -e "${GREEN}=====================================================${NC}"
-  echo -e "Master Backend API : ${CYAN}http://localhost:8000${NC} (Swagger: ${YELLOW}http://localhost:8000/docs${NC})"
-  echo -e "Master UI Dashboard: ${CYAN}http://localhost:3000${NC}"
+  echo -e "Master Backend API : ${CYAN}http://localhost:${PALANTIR_PORT_API}${NC} (Swagger: ${YELLOW}http://localhost:${PALANTIR_PORT_API}/docs${NC})"
+  echo -e "Master UI Dashboard: ${CYAN}http://localhost:${PALANTIR_PORT_UI}${NC}"
   echo -e "Backend image      : ${YELLOW}${BACKEND_IMAGE}${NC}"
   if [ -n "${AGENT_TOKEN_VALUE}" ]; then
     echo -e "Host collector token (AGENT_AUTH_TOKEN): ${YELLOW}${AGENT_TOKEN_VALUE}${NC}"
@@ -340,7 +377,17 @@ if [ -d frontend ]; then
   echo -e "=====================================================\n"
   echo -e "${CYAN}Starting PALANTIR Terminal UI (Admin Mode)...${NC}\n"
 
-  PALANTIR_UI_ROLE=admin npm run dev -- --strictPort
+  if [ "$(setting PALANTIR_UI_MODE dev)" = "static" ]; then
+    # Built files served by the "ui" container: survives reboots without re-running this script.
+    PALANTIR_UI_ROLE="admin" npm run build
+    cd ..
+    PALANTIR_UI_ROLE="admin" docker compose --profile ui up -d ui
+    save_setting PALANTIR_UI_ROLE admin
+    echo -e "${GREEN}✓ UI running at http://127.0.0.1:${PALANTIR_PORT_UI} and will restart with Docker.${NC}"
+  else
+    echo -e "${YELLOW}This development UI stops with this terminal. For one that survives reboots: PALANTIR_UI_MODE=static${NC}"
+    PALANTIR_UI_ROLE="admin" npm run dev -- --strictPort
+  fi
 else
   echo -e "${RED}ERROR: 'frontend' directory not found.${NC}"
   exit 1

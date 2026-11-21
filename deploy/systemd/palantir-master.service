@@ -1,0 +1,22 @@
+# PALANTIR master stack: start on boot, stop cleanly. Data volumes are never removed.
+# Install: see docs/resilience.md. Replace /opt/palantir with your checkout.
+[Unit]
+Description=PALANTIR master stack (Docker Compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/palantir
+# Override the service list in /etc/palantir/master.env (for example to add caddy and authentik).
+Environment="PALANTIR_SERVICES=postgres redis backend celery_worker celery_beat ui"
+EnvironmentFile=-/etc/palantir/master.env
+ExecStart=/usr/bin/docker compose --profile ui up -d $PALANTIR_SERVICES
+ExecStop=/usr/bin/docker compose --profile ui stop
+TimeoutStartSec=600
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

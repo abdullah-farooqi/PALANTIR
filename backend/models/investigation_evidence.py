@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 
 from .base import Base
 
@@ -50,7 +51,11 @@ class InvestigationEvidence(Base):
     hash_status = Column(String(16), nullable=True)
     compression = Column(String(16), nullable=True)
     status = Column(String(16), nullable=False, default="queued")
+    # Times startup recovery has re-queued this transfer after it was interrupted.
+    recovery_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     error_message = Column(Text, nullable=True)
+    # Set when the collector cut older traffic: what was dropped, and the real totals per connection.
+    capture_trim = Column(JSONB(none_as_null=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("investigation_id", "collector_file_id", name="uq_inv_evidence_collector_file"),

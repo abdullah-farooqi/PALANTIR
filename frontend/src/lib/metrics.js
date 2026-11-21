@@ -59,6 +59,7 @@ export function systemSummary(latest) {
 
   return {
     cpuPct: num(a.cpu_pct),
+    osRelease: a.os_release || null,
     cores,
     cpuCoresPct: Array.isArray(a.cpu_cores_pct) ? a.cpu_cores_pct.filter((x) => num(x) !== null) : [],
     cpuHistory: Array.isArray(a.cpu_history) ? a.cpu_history : [],
@@ -274,7 +275,10 @@ export function networkFromSeries(items, selected = 'all') {
       return ifs && t ? { t, ifs } : null;
     })
     .filter(Boolean)
-    .sort((a, b) => a.t - b.t);
+    .sort((a, b) => a.t - b.t)
+    // The collector caches a reading, so the server often stores the same one twice.
+    // A rate needs two different readings: a copy has no elapsed time.
+    .filter((row, i, all) => i === 0 || row.t !== all[i - 1].t);
 
   const names = new Set();
   rows.forEach((r) => Object.keys(r.ifs).forEach((n) => names.add(n)));

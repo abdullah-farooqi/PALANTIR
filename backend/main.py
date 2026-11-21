@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.config import settings
 from core.api_auth import require_read
 from core.database import AsyncSessionLocal
+from core.request_guards import guard_request
 from services.nodes import NodeService
 from api.v1.nodes import router as nodes_router
 from api.v1.metrics import router as metrics_router
@@ -20,6 +21,7 @@ from api.v1.health import router as operational_health_router
 from api.v1.settings import router as settings_router
 from api.v1.internal import router as internal_router
 from api.v1.copilot import router as copilot_router
+from api.v1.prometheus import router as prometheus_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -67,6 +69,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Registered before CORS so that CORS stays outermost and also decorates rejections.
+app.middleware("http")(guard_request)
+
 # CORS configuration
 app.add_middleware(
     CORSMiddleware,
@@ -99,3 +104,4 @@ app.include_router(
     dependencies=[Depends(require_read)],
 )
 app.include_router(internal_router, prefix="/internal")
+app.include_router(prometheus_router)

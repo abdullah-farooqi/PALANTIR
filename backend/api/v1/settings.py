@@ -22,6 +22,11 @@ class ThresholdItem(BaseModel):
     critical_val: float
     description: Optional[str] = None
     updated_at: Optional[str] = None
+    # False for a stored threshold that no worker checks yet; editing it would change nothing.
+    evaluated: bool = False
+
+
+EVALUATED_THRESHOLDS = {"cpu", "ram"}
 
 
 class ThresholdUpdateRequest(BaseModel):
@@ -47,6 +52,7 @@ async def list_alert_thresholds(
             critical_val=r.critical_val,
             description=r.description,
             updated_at=r.updated_at.isoformat() if r.updated_at else None,
+            evaluated=r.id in EVALUATED_THRESHOLDS,
         )
         for r in rows
     ]
@@ -57,8 +63,10 @@ async def update_alert_threshold(
     threshold_id: str,
     payload: ThresholdUpdateRequest,
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_read),  # allow read role so user UI can update easily
+    _role: None = Depends(require_admin),  # changes when alerts, investigations and captures happen
 ):
+    if payload.warning_val > payload.critical_val:
+        raise HTTPException(status_code=422, detail="The warning level cannot be above the critical level")
     stmt = select(SystemAlertThreshold).where(SystemAlertThreshold.id == threshold_id)
     threshold = (await session.execute(stmt)).scalar_one_or_none()
     if not threshold:
@@ -80,4 +88,5 @@ async def update_alert_threshold(
         critical_val=threshold.critical_val,
         description=threshold.description,
         updated_at=threshold.updated_at.isoformat() if threshold.updated_at else None,
+        evaluated=threshold.id in EVALUATED_THRESHOLDS,
     )
