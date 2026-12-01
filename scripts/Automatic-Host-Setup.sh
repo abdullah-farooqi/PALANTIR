@@ -24,10 +24,13 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -e
 
-# When this script is piped through curl|bash, stdin is the script itself.
-# Prefer an interactive TTY for prompts so token/access questions still work.
-if [ ! -t 0 ] && [ -r /dev/tty ]; then
-  exec </dev/tty
+# Under curl|bash, stdin is the script itself, so questions are read from the terminal on fd 3.
+# Never redirect stdin: bash would then read the rest of this script from the keyboard.
+# With no terminal, fd 3 is empty and the questions fall back to their defaults.
+if [ -t 0 ]; then
+  exec 3<&0
+elif ! { exec 3</dev/tty; } 2>/dev/null; then
+  exec 3</dev/null
 fi
 
 GREEN='\033[0;32m'
@@ -54,18 +57,32 @@ fi
 
 PCAP_ENABLED="${PCAP_ENABLED:-1}"
 PCAP_INTERFACE="${PCAP_INTERFACE:-any}"
-PCAP_SNAPLEN="${PCAP_SNAPLEN:-128}"
-PCAP_ROTATION_SECONDS="${PCAP_ROTATION_SECONDS:-300}"
-PCAP_MAX_FILES="${PCAP_MAX_FILES:-3}"
+# Full packets: HTTP headers, files and payload signatures need the whole payload.
+PCAP_SNAPLEN="${PCAP_SNAPLEN:-262144}"
+# History: short segments, the newest in full and older ones trimmed per connection.
+PCAP_ROTATION_SECONDS="${PCAP_ROTATION_SECONDS:-60}"
+PCAP_HISTORY_SECONDS="${PCAP_HISTORY_SECONDS:-3600}"
+PCAP_FULL_SECONDS="${PCAP_FULL_SECONDS:-300}"
+PCAP_TRIM_ENABLED="${PCAP_TRIM_ENABLED:-1}"
 PCAP_MAX_SIZE_MB="${PCAP_MAX_SIZE_MB:-50}"
-PCAP_FILTER_EXCLUDE="${PCAP_FILTER_EXCLUDE:-port 20000 or port 8000}"
+PALANTIR_COLLECTOR_PORT="${PALANTIR_COLLECTOR_PORT:-20000}"
+if ! [[ "$PALANTIR_COLLECTOR_PORT" =~ ^[0-9]+$ ]] || [ "$PALANTIR_COLLECTOR_PORT" -lt 1 ] || [ "$PALANTIR_COLLECTOR_PORT" -gt 65535 ]; then
+  echo -e "${RED}ERROR: PALANTIR_COLLECTOR_PORT must be a port number.${NC}"
+  exit 1
+fi
+# Optional address reporting to the master after DHCP, Wi-Fi or VPN changes (docs/resilience.md)
+PALANTIR_MASTER_URL="${PALANTIR_MASTER_URL:-}"
+PALANTIR_MASTER_CA="${PALANTIR_MASTER_CA:-}"
+PALANTIR_ADVERTISE_URL="${PALANTIR_ADVERTISE_URL:-}"
+PCAP_FILTER_EXCLUDE="${PCAP_FILTER_EXCLUDE:-port ${PALANTIR_COLLECTOR_PORT} or port 8000}"
 PCAP_STORAGE_DIR="${PCAP_AGENT_STORAGE_DIR:-${PCAP_STORAGE_DIR:-/var/lib/palantir-agent/pcap}}"
 PCAP_COMPRESSION="${PCAP_COMPRESSION:-zstd}"
-PCAP_SNAPSHOT_TTL_SECONDS="${PCAP_SNAPSHOT_TTL_SECONDS:-1800}"
-PCAP_MAX_ACTIVE_SNAPSHOTS="${PCAP_MAX_ACTIVE_SNAPSHOTS:-3}"
-PCAP_ALERT_SNAPLEN="${PCAP_ALERT_SNAPLEN:-4096}"
+PCAP_SNAPSHOT_TTL_SECONDS="${PCAP_SNAPSHOT_TTL_SECONDS:-21600}"
+PCAP_MAX_ACTIVE_SNAPSHOTS="${PCAP_MAX_ACTIVE_SNAPSHOTS:-6}"
+PCAP_ALERT_SNAPLEN="${PCAP_ALERT_SNAPLEN:-262144}"
 PCAP_ALERT_WINDOW_SECONDS="${PCAP_ALERT_WINDOW_SECONDS:-10}"
-PCAP_MAX_TOTAL_SIZE_MB="${PCAP_MAX_TOTAL_SIZE_MB:-$((PCAP_MAX_SIZE_MB * PCAP_MAX_FILES))}"
+PCAP_MAX_TOTAL_SIZE_MB="${PCAP_MAX_TOTAL_SIZE_MB:-300}"
+PCAP_MAX_PINNED_SIZE_MB="${PCAP_MAX_PINNED_SIZE_MB:-$PCAP_MAX_TOTAL_SIZE_MB}"
 CATEGORY_REFRESH_SECONDS="${CATEGORY_REFRESH_SECONDS:-60}"
 CATEGORY_TIMEOUT_SECONDS="${CATEGORY_TIMEOUT_SECONDS:-4}"
 PROCESS_LIMIT="${PROCESS_LIMIT:-100}"
@@ -120,74 +137,19 @@ else
   fi
 fi
 
-# Automatically enable IPv4 forwarding (safe on both hosts & VMs, enables cross-network NAT routing)
-if [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" != "1" ]; then
-  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
-  if [ -d /etc/sysctl.d ]; then
-    echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-palantir-forward.conf 2>/dev/null || true
-  fi
-fi
-
-# If this physical host runs KVM/libvirt VMs (virbr0), allow forwarded traffic to guest VMs
-if [ "$IS_VM" = "0" ] && ip link show virbr0 &>/dev/null; then
-  iptables -I FORWARD -o virbr0 -p tcp --dport 20000 -j ACCEPT 2>/dev/null || true
-  iptables -I FORWARD -i virbr0 -j ACCEPT 2>/dev/null || true
-fi
-
-# 4. Stop & Clean any existing collector containers first
 if [ "$DRY_RUN" != "1" ]; then
-  echo -e "${CYAN}Cleaning any existing PALANTIR host containers...${NC}"
-  docker rm -f palantir-collector 2>/dev/null || true
-  docker ps -q --filter "publish=20000" | xargs -r docker rm -f 2>/dev/null || true
-  sleep 1
-fi
-
-# 5. Check and Handle Occupied Port (20000)
-check_port() {
-  local port=$1
-  local name=$2
-
-  if lsof -i :$port &> /dev/null || netstat -tuln 2>/dev/null | grep -q ":$port " || ss -tuln 2>/dev/null | grep -q ":$port "; then
-    echo -e "${YELLOW}WARNING: Port $port ($name) is currently in use!${NC}"
-    echo -e "Choose an option:"
-    echo "  [1] Automatically terminate process on port $port and proceed (Recommended)"
-    echo "  [2] Quit setup"
-    echo "Select option [1/2] (default 1): "
-    read -r choice || choice="1"
-    case "$choice" in
-      1)
-        echo -e "${YELLOW}Terminating process occupying port $port...${NC}"
-        docker ps -q --filter "publish=${port}" | xargs -r docker rm -f 2>/dev/null || true
-        fuser -k -9 ${port}/tcp 2>/dev/null || true
-        pids=$(ss -tulpn "sport = :${port}" 2>/dev/null | grep -oP 'pid=\K\d+' | sort -u || true)
-        if [ -n "$pids" ]; then
-          echo "$pids" | xargs -r kill -9 2>/dev/null || true
-        fi
-        sleep 2
-        ;;
-      *)
-        echo -e "${RED}Setup aborted by user.${NC}"
-        exit 1
-        ;;
-    esac
-  fi
-}
-
-[ "$DRY_RUN" = "1" ] || check_port 20000 "Palantir Hardware Collector"
-
-# 5. Handle Firewall (UFW / firewalld)
-if [ "$DRY_RUN" != "1" ]; then
-  if command -v ufw &> /dev/null; then
-    if ufw status | grep -q "Status: active"; then
-      echo -e "${YELLOW}UFW Firewall detected. Opening port 20000...${NC}"
-      ufw allow 20000/tcp >/dev/null
-      echo -e "${GREEN}✓ Firewall port 20000 opened.${NC}"
+  # Automatically enable IPv4 forwarding (safe on both hosts & VMs, enables cross-network NAT routing)
+  if [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" != "1" ]; then
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+    if [ -d /etc/sysctl.d ]; then
+      echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-palantir-forward.conf 2>/dev/null || true
     fi
   fi
-  if command -v firewall-cmd &> /dev/null && firewall-cmd --state &> /dev/null; then
-    echo -e "${YELLOW}firewalld detected. Opening port 20000...${NC}"
-    firewall-cmd --permanent --add-port=20000/tcp >/dev/null && firewall-cmd --reload >/dev/null
-    echo -e "${GREEN}✓ Firewall port 20000 opened.${NC}"
+
+  # If this physical host runs KVM/libvirt VMs (virbr0), allow forwarded traffic to guest VMs
+  if [ "$IS_VM" = "0" ] && ip link show virbr0 &>/dev/null; then
+    iptables -I FORWARD -o virbr0 -p tcp --dport "$PALANTIR_COLLECTOR_PORT" -j ACCEPT 2>/dev/null || true
+    iptables -I FORWARD -i virbr0 -j ACCEPT 2>/dev/null || true
   fi
 fi
 
@@ -218,8 +180,7 @@ fi
 # 6b. Who is allowed to talk to / control this host's collector?
 #     master  = only the PALANTIR master (it must present the shared AGENT_AUTH_TOKEN)
 #     anyone  = no token: anybody who can reach port 20000 can read data AND kill processes
-#     readonly= no token and no tty to ask on: reads open, process control disabled
-TTY_DEV="${PALANTIR_TTY:-/dev/tty}"
+#     With no token and no terminal to ask on, setup stops.
 ACCESS_MODE=""
 
 valid_token() { [[ "$1" =~ ^[A-Za-z0-9._-]{32,}$ ]]; }
@@ -234,22 +195,21 @@ configure_access() {
   echo "  [1] Only my PALANTIR master server  (asks for the master's AGENT_AUTH_TOKEN)  - Recommended"
   echo "  [2] Anyone who can reach this host  (no token: anybody on the network can read data and execute controls)"
   echo "Select option [1/2] (default 1): "
-  read -r choice || choice="1"
+  read -r choice <&3 || choice="1"
 
   if [ "$choice" = "2" ]; then
-    echo -e "${YELLOW}WARNING: with no token, anyone who can reach port 20000 can read this host's data, kill processes, and stop containers/VMs.${NC}"
+    echo -e "${YELLOW}WARNING: with no token, anyone who can reach port ${PALANTIR_COLLECTOR_PORT} can read this host's data, kill processes, and stop containers/VMs.${NC}"
     echo "Type YES to confirm: "
-    read -r confirm || confirm=""
+    read -r confirm <&3 || confirm=""
     if [ "$confirm" = "YES" ]; then
       ACCESS_MODE="anyone"; return
     fi
     echo -e "${YELLOW}Not confirmed - using the master-only option instead.${NC}"
   fi
 
-  local attempt
-  for attempt in 1 2 3; do
+  for _ in 1 2 3; do
     echo "Enter the master's AGENT_AUTH_TOKEN (hidden, same value as on the master server): "
-    read -r -s AGENT_TOKEN || AGENT_TOKEN=""
+    read -r -s AGENT_TOKEN <&3 || AGENT_TOKEN=""
     echo
     if valid_token "$AGENT_TOKEN"; then ACCESS_MODE="master"; return; fi
     echo -e "${RED}Invalid token: it must be at least 32 characters (letters, digits, . _ -).${NC}"
@@ -259,6 +219,181 @@ configure_access() {
 }
 
 configure_access
+
+# >>> port-takeover (identical in both setup scripts; scripts/tests/test_port_conflicts.sh checks that)
+# Frees a port without ever using "kill -9" or "fuser -k". PALANTIR's own containers are removed;
+# anything else is only stopped, so it can be started again. PALANTIR_FREE_PORTS=0 stops nothing else.
+
+# The current Docker engine, plus the rootful one when the current one is a different (rootless) engine.
+engines() {
+  echo current
+  if [ -S /var/run/docker.sock ] && [ -n "${DOCKER_HOST:-}" ] && [ "${DOCKER_HOST}" != "unix:///var/run/docker.sock" ]; then
+    echo unix:///var/run/docker.sock
+  fi
+}
+
+on_engine() {
+  local engine=$1
+  shift
+  if [ "$engine" = current ]; then docker "$@"; else docker -H "$engine" "$@"; fi
+}
+
+# Delete containers by exact name, so "name is already in use" cannot happen. Named volumes are kept.
+remove_containers() {
+  local engine name
+  for engine in $(engines); do
+    for name in "$@"; do
+      on_engine "$engine" rm -f "$name" >/dev/null 2>&1 || true
+    done
+  done
+}
+
+port_is_listening() {
+  local port=$1
+  if command -v ss &> /dev/null; then
+    ss -H -ltn "sport = :${port}" 2>/dev/null | grep -q .
+    return
+  fi
+  if command -v lsof &> /dev/null; then
+    lsof -nP -iTCP:"${port}" -sTCP:LISTEN &> /dev/null
+    return
+  fi
+  echo "ERROR: neither 'ss' nor 'lsof' is installed; cannot check port ${port}." >&2
+  exit 1
+}
+
+next_free_port() {
+  local port=$1
+  while [ "${port}" -lt 65535 ]; do
+    port=$((port + 1))
+    port_is_listening "${port}" || { echo "${port}"; return 0; }
+  done
+  return 1
+}
+
+# Root if we have it or sudo needs no password; never prompts.
+as_root() {
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null; fi
+}
+
+listener_pids() {
+  local port=$1 listing
+  listing=$(ss -H -ltnp "sport = :${port}" 2>/dev/null)
+  # Other users' processes are only visible to root.
+  case "$listing" in *pid=*) ;; *) listing=$(as_root ss -H -ltnp "sport = :${port}") || listing="" ;; esac
+  printf '%s\n' "$listing" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u
+}
+
+release_container() {
+  local engine=$1 id=$2 name
+  name=$(on_engine "$engine" inspect -f '{{.Name}}' "$id" 2>/dev/null) || return 1
+  name=${name#/}
+  [ -n "$name" ] || return 1
+  case "$name" in
+    palantir-*)
+      echo "  Removing old PALANTIR container: ${name}"
+      on_engine "$engine" rm -f "$id" >/dev/null 2>&1 ;;
+    *)
+      [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+      echo "  Stopping container '${name}' (not deleted; start it again with: docker start ${name})"
+      on_engine "$engine" stop "$id" >/dev/null 2>&1 ;;
+  esac
+}
+
+release_process() {
+  local pid=$1 name cgroup id engine unit
+  name=$(cat "/proc/${pid}/comm" 2>/dev/null) || return 0
+  cgroup=$(cat "/proc/${pid}/cgroup" 2>/dev/null)
+  # A process inside a container (also with host networking): act on the container, not the process.
+  id=$(printf '%s' "$cgroup" | grep -oE '(docker[-/]|libpod-)[0-9a-f]{64}' | grep -oE '[0-9a-f]{64}' | head -n1)
+  if [ -n "$id" ]; then
+    for engine in $(engines); do release_container "$engine" "$id" && return 0; done
+    return 1
+  fi
+  case "$cgroup" in *kubepods*) echo "  Leaving '${name}' alone: it belongs to Kubernetes."; return 1 ;; esac
+  # Stopping one of these would cut off remote access or take every container down with it.
+  case "$name" in
+    systemd|init|sshd*|dockerd|containerd*|docker-proxy|rootlesskit|rootlessport|slirp4netns|pasta*|passt*|kubelet|k3s*)
+      echo "  Leaving protected process '${name}' (pid ${pid}) running."
+      return 1 ;;
+  esac
+  [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+  # A system service's main process must be stopped through systemd, or systemd restarts it.
+  unit=$(printf '%s\n' "$cgroup" | grep -m1 -E ':/system\.slice/.*\.service$')
+  unit=${unit##*/}
+  if [ -n "$unit" ] && [ "$(systemctl show -p MainPID --value "$unit" 2>/dev/null)" = "$pid" ]; then
+    echo "  Stopping system service ${unit} (start it again with: sudo systemctl start ${unit})"
+    as_root systemctl stop "$unit"
+    return
+  fi
+  echo "  Asking '${name}' (pid ${pid}) to exit"
+  kill -TERM "$pid" 2>/dev/null || as_root kill -TERM "$pid"
+}
+
+# Returns 0 once the port is free.
+free_port() {
+  local port=$1 engine id pid
+  for engine in $(engines); do
+    for id in $(on_engine "$engine" ps -q --filter "publish=${port}" 2>/dev/null); do
+      release_container "$engine" "$id" || true
+    done
+  done
+  if port_is_listening "$port"; then
+    for pid in $(listener_pids "$port"); do release_process "$pid" || true; done
+  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    port_is_listening "$port" || return 0
+    sleep 1
+  done
+  return 1
+}
+# <<< port-takeover
+
+# 6c. Replace the previous collector and free its port. This comes after the image is downloaded and
+#     the access choice is made, so a setup that stops earlier leaves the running collector alone.
+prepare_collector_port() {
+  local wanted=$PALANTIR_COLLECTOR_PORT moved
+  echo -e "${CYAN}Removing any previous PALANTIR collector...${NC}"
+  # The native service would take the port back at the next boot, so it is disabled too.
+  if systemctl is-active --quiet palantir-collector.service 2>/dev/null; then
+    echo "  Disabling the native palantir-collector service (replaced by the container)"
+    systemctl disable --now palantir-collector.service >/dev/null 2>&1 || true
+  fi
+  remove_containers palantir-collector
+  port_is_listening "$wanted" || return 0
+  echo -e "${YELLOW}Port ${wanted} is busy. Freeing it...${NC}"
+  if free_port "$wanted"; then
+    echo -e "${GREEN}✓ Port ${wanted} is free.${NC}"
+    return 0
+  fi
+  moved=$(next_free_port "$wanted") || { echo -e "${RED}ERROR: no free port above ${wanted}.${NC}"; exit 1; }
+  PALANTIR_COLLECTOR_PORT=$moved
+  PORT_MOVED_FROM=$wanted
+  # The default capture filter leaves out the collector's own port.
+  [ "$PCAP_FILTER_EXCLUDE" != "port ${wanted} or port 8000" ] || PCAP_FILTER_EXCLUDE="port ${moved} or port 8000"
+  echo -e "${YELLOW}Port ${wanted} could not be freed, so the collector uses ${moved}.${NC}"
+}
+
+PORT_MOVED_FROM=""
+if [ "$DRY_RUN" != "1" ]; then
+  prepare_collector_port
+fi
+
+# Handle Firewall (UFW / firewalld), for the port the collector will really use
+if [ "$DRY_RUN" != "1" ]; then
+  if command -v ufw &> /dev/null; then
+    if ufw status | grep -q "Status: active"; then
+      echo -e "${YELLOW}UFW Firewall detected. Opening port ${PALANTIR_COLLECTOR_PORT}...${NC}"
+      ufw allow "${PALANTIR_COLLECTOR_PORT}/tcp" >/dev/null
+      echo -e "${GREEN}✓ Firewall port ${PALANTIR_COLLECTOR_PORT} opened.${NC}"
+    fi
+  fi
+  if command -v firewall-cmd &> /dev/null && firewall-cmd --state &> /dev/null; then
+    echo -e "${YELLOW}firewalld detected. Opening port ${PALANTIR_COLLECTOR_PORT}...${NC}"
+    firewall-cmd --permanent --add-port="${PALANTIR_COLLECTOR_PORT}/tcp" >/dev/null && firewall-cmd --reload >/dev/null
+    echo -e "${GREEN}✓ Firewall port ${PALANTIR_COLLECTOR_PORT} opened.${NC}"
+  fi
+fi
 
 # 7. Detect which optional data sources this host has
 #    (a missing bind-mount source would be created as an empty directory, so only real ones are used)
@@ -317,7 +452,7 @@ fi
 
 [ -z "$AGENT_TOKEN" ] || EXTRA_ENV+=(-e "PALANTIR_AGENT_TOKEN=${AGENT_TOKEN}")
 [ "$ACCESS_MODE" != "anyone" ] || EXTRA_ENV+=(-e PALANTIR_ALLOW_ANON_KILL=1)
-for var in PCAP_ENABLED PCAP_INTERFACE PCAP_SNAPLEN PCAP_ROTATION_SECONDS PCAP_MAX_FILES PCAP_MAX_SIZE_MB PCAP_FILTER_EXCLUDE PCAP_STORAGE_DIR PCAP_COMPRESSION PCAP_SNAPSHOT_TTL_SECONDS PCAP_MAX_ACTIVE_SNAPSHOTS PCAP_ALERT_SNAPLEN PCAP_ALERT_WINDOW_SECONDS PCAP_MAX_TOTAL_SIZE_MB CATEGORY_REFRESH_SECONDS CATEGORY_TIMEOUT_SECONDS PROCESS_LIMIT SOCKET_LIMIT ACTIONS_ENABLED UNREDACTED_LOGS; do
+for var in PCAP_ENABLED PCAP_INTERFACE PCAP_SNAPLEN PCAP_ROTATION_SECONDS PCAP_HISTORY_SECONDS PCAP_FULL_SECONDS PCAP_TRIM_ENABLED PCAP_MAX_SIZE_MB PCAP_FILTER_EXCLUDE PCAP_STORAGE_DIR PCAP_COMPRESSION PCAP_SNAPSHOT_TTL_SECONDS PCAP_MAX_ACTIVE_SNAPSHOTS PCAP_ALERT_SNAPLEN PCAP_ALERT_WINDOW_SECONDS PCAP_MAX_TOTAL_SIZE_MB PCAP_MAX_PINNED_SIZE_MB CATEGORY_REFRESH_SECONDS CATEGORY_TIMEOUT_SECONDS PROCESS_LIMIT SOCKET_LIMIT ACTIONS_ENABLED UNREDACTED_LOGS PALANTIR_COLLECTOR_PORT PALANTIR_MASTER_URL PALANTIR_MASTER_CA PALANTIR_ADVERTISE_URL; do
   EXTRA_ENV+=(-e "$var=${!var}")
 done
 for var in PROXMOX_API_URL PROXMOX_API_TOKEN PROXMOX_CA_CERT PROXMOX_INSECURE_TLS KUBERNETES_API_URL KUBERNETES_TOKEN KUBERNETES_CA_CERT; do
@@ -333,7 +468,7 @@ if command -v getenforce &> /dev/null && [ "$(getenforce 2>/dev/null)" = "Enforc
   SECURITY_OPTS+=(--security-opt label=disable)
 fi
 
-# 8. Deploy Palantir Host Hardware Collector (Port 20000)
+# 8. Deploy Palantir Host Hardware Collector
 #    /:/host:ro,rslave  = the whole host tree read-only (disks, /proc, /sys, /run sockets, /etc, logs)
 #    --net=host --pid=host = real host interfaces, sockets and per-process data
 #    SYS_PTRACE = read every process' fds / mounts / network;  NET_ADMIN = read the firewall ruleset
@@ -349,7 +484,8 @@ build_run_args() {
     -e HOST_PROC=/host/proc -e HOST_SYS=/host/sys -e HOST_ROOT=/host -e HOST_LOG=/host/var/log
     -e HOME=/tmp
     "${EXTRA_ENV[@]}"
-    "${COLLECTOR_IMAGE}")
+    "${COLLECTOR_IMAGE}"
+    uvicorn collector:app --host 0.0.0.0 --port "${PALANTIR_COLLECTOR_PORT}")
 }
 
 if [ "$DRY_RUN" = "1" ]; then
@@ -358,7 +494,7 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-echo -e "${CYAN}Deploying Palantir Hardware Collector (Port 20000)...${NC}"
+echo -e "${CYAN}Deploying Palantir Hardware Collector (Port ${PALANTIR_COLLECTOR_PORT})...${NC}"
 build_run_args ",rslave"
 if ! RUN_OUTPUT=$(docker "${RUN_ARGS[@]}" 2>&1); then
   if echo "$RUN_OUTPUT" | grep -qi "shared or slave"; then
@@ -375,7 +511,7 @@ fi
 # 9. Wait until the collector answers
 HEALTHY=0
 for _ in $(seq 1 25); do
-  if curl -fsS --max-time 2 http://127.0.0.1:20000/healthz &> /dev/null; then HEALTHY=1; break; fi
+  if curl -fsS --max-time 2 http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/healthz &> /dev/null; then HEALTHY=1; break; fi
   sleep 1
 done
 
@@ -422,14 +558,15 @@ fi
 echo -e "Always collected          : CPU, memory, disks, network, processes, sockets"
 case "$ACCESS_MODE" in
   master)   echo -e "Access                    : ${GREEN}only the master server (token required) - process control enabled${NC}" ;;
-  anyone)   echo -e "Access                    : ${YELLOW}OPEN to anyone who can reach port 20000 (read + kill)${NC}" ;;
-  readonly) echo -e "Access                    : ${YELLOW}open read-only, process control disabled (no token, no terminal to ask).${NC}"
-            echo -e "${YELLOW}                            Re-run with PALANTIR_AGENT_TOKEN=<master AGENT_AUTH_TOKEN> to secure it.${NC}" ;;
+  anyone)   echo -e "Access                    : ${YELLOW}OPEN to anyone who can reach port ${PALANTIR_COLLECTOR_PORT} (read + kill)${NC}" ;;
 esac
 echo ""
 
 echo -e "Use these details in your PALANTIR Master UI (${YELLOW}http://localhost:3000${NC}):"
 echo -e "  • ${CYAN}Hostname / Label${NC}: ${YELLOW}server-01${NC} (or your machine name)"
 echo -e "  • ${CYAN}Host IP Address ${NC}: ${YELLOW}${HOST_IP}${NC}"
-echo -e "Troubleshooting: curl -s http://127.0.0.1:20000/api/v1/diagnostics"
+if [ -n "$PORT_MOVED_FROM" ]; then
+  echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was not available: enter ${HOST_IP}:${PALANTIR_COLLECTOR_PORT} as this host's address on the master.${NC}"
+fi
+echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 echo -e "=====================================================\n"

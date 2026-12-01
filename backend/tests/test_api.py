@@ -29,11 +29,9 @@ from services import investigations as investigation_service
 from services import alerts as alert_service
 from sqlalchemy import select
 from workers.pcap_pipeline import (
-    pcap_analysis_extract_artifacts,
-    pcap_analysis_extract_flows,
     pcap_analysis_extract_iocs,
     pcap_analysis_match_cve,
-    pcap_analysis_reconstruct_sessions,
+    pcap_analysis_parse_capture,
     pcap_analysis_score_severity,
     pcap_analysis_validate,
 )
@@ -664,7 +662,7 @@ async def test_warning_alert_snapshot_is_recorded_and_transfer_is_queued(
         event_id, investigation_id = event.id, investigation.id
         await session.commit()
 
-        async def fake_snapshot(_self, trigger_type="manual"):
+        async def fake_snapshot(_self, trigger_type="manual", window_seconds=None):
             assert trigger_type == "alert"
             return {
                 "schema_version": "1.0",
@@ -733,7 +731,7 @@ async def test_manual_snapshot_and_failed_transfer_retry_are_investigation_scope
     investigation_id = created.json()["id"]
     queued_ids = []
 
-    async def fake_snapshot(self, trigger_type="manual"):
+    async def fake_snapshot(self, trigger_type="manual", window_seconds=None):
         assert trigger_type == "manual"
         return {
             "schema_version": "1.0",
@@ -795,7 +793,7 @@ async def test_investigation_pcap_analysis_api(
     tmp_path,
 ):
     monkeypatch.setattr(settings, "PCAP_STORAGE_DIR", tmp_path)
-    (tmp_path / "analysis.pcap").write_bytes(b"stored PCAP fixture")
+    (tmp_path / "analysis.pcap").write_bytes(b"\xd4\xc3\xb2\xa1" + b"\x00" * 20)
     created = await client.post(
         "/api/v1/investigations",
         json={"node_id": existing_node.id, "trigger_type": "manual"},
@@ -1076,7 +1074,9 @@ async def test_investigation_pcap_analysis_api(
     dl_resp = await client.get(f"/api/v1/investigations/{investigation_id}/analysis/{run_id}/artifacts/{art_id}/download")
     assert dl_resp.status_code == 200
     assert dl_resp.content == b"<h1>Artifact Body</h1>"
-    assert dl_resp.headers["content-type"].startswith("text/html")
+    # Captured content is attacker-controlled, so it is never served as a renderable type.
+    assert dl_resp.headers["content-type"] == "application/octet-stream"
+    assert dl_resp.headers["content-disposition"].startswith("attachment")
     wrong_investigation_download = await client.get(
         f"/api/v1/investigations/{investigation_id + 999999}/analysis/{run_id}/artifacts/{art_id}/download"
     )
@@ -1125,9 +1125,7 @@ async def test_fixture_pcap_runs_through_analysis_and_ui_response(
 
     result = pcap_analysis_validate(evidence_id, run_id)
     for stage in (
-        pcap_analysis_extract_flows,
-        pcap_analysis_reconstruct_sessions,
-        pcap_analysis_extract_artifacts,
+        pcap_analysis_parse_capture,
         pcap_analysis_extract_iocs,
         pcap_analysis_match_cve,
         pcap_analysis_score_severity,

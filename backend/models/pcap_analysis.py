@@ -64,6 +64,10 @@ class PcapAnalysisRuns(Base):
     rollback_completed_at = Column(DateTime(timezone=True), nullable=True)
     step_durations = Column(JSONB, nullable=False, default=dict)
     step_progress = Column(JSONB, nullable=True)
+    # What was actually in the capture file (packets, copies, truncation, payload kept).
+    capture_summary = Column(JSONB(none_as_null=True), nullable=True)
+    # Set only when an analysis ceiling dropped data, so partial results are never shown as complete.
+    result_limits = Column(JSONB(none_as_null=True), nullable=True)
     rollback_id = Column(String(64), nullable=True)
     exit_code = Column(String(32), nullable=True)
     purged_scratch_files = Column(Integer, nullable=False, default=0, server_default="0")
@@ -519,7 +523,8 @@ class PcapIocs(Base):
     occurrence_count = Column(Integer, nullable=False, default=1, server_default="1")
     context = Column(JSONB, nullable=False, default=dict)
     is_allowlisted = Column(Boolean, nullable=False, default=False, index=True)
-    threat_intel_match = Column(JSONB, nullable=True)
+    # none_as_null: a missing match must be SQL NULL, not the JSON literal null
+    threat_intel_match = Column(JSONB(none_as_null=True), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
         nullable=False,

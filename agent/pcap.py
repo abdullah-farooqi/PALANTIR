@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import json
 import mmap
 import os
-import queue
 import re
 import shutil
 import signal
@@ -17,11 +17,16 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Iterator
 from uuid import uuid4
+
+from trim import ENCRYPTED_LIMIT, PLAIN_LIMIT, TrimError, Trimmer, iter_records, merge_connections, read_header
 
 
 _FILE_ID = re.compile(r"^capture_\d{8}T\d{6}Z_[0-9a-f]{12}\.pcap\d*$")
+# The kernel hands packets to tcpdump in blocks, up to a second late, and a stopped tcpdump
+# discards the block it has not read. The old recorder must outlive that delay.
+_OVERLAP_SECONDS = 1.5
 _COMPRESSION_ALIASES = {"none": "none", "gz": "gzip", "gzip": "gzip", "zst": "zstd", "zstd": "zstd"}
 
 
@@ -98,13 +103,15 @@ def _pcap_packet_bounds(path: Path) -> tuple[datetime, datetime] | None:
 
 
 class PCapManager:
-    """Own a tcpdump process, rotate bounded files, and compress closed captures.
+    """Own a tcpdump process and keep a layered rolling history of its captures.
 
-    The collector rotates the tcpdump process on a time interval. tcpdump's ``-C``
-    option splits high-volume intervals into bounded files. The manager retains at
-    most ``max_files`` unpinned files; a busy host can therefore have less than the
-    configured time window available. A snapshot closes the active file, pins the
-    retained files, and resumes capture before returning its manifest.
+    Capture is recorded in short segments. A new tcpdump starts before the old one
+    stops, so rotating loses no packets. Recent segments stay complete; older ones
+    are cut down per connection (see trim.py) so a long history fits in little disk.
+    Segments are removed by age, and the oldest first when the disk limit is hit.
+
+    A snapshot merges the segments into a few evidence files, pins them until the
+    master has fetched them, and leaves the rolling history running.
     """
 
     def __init__(
@@ -114,29 +121,35 @@ class PCapManager:
         interface: str,
         snaplen: int,
         rotation_seconds: int,
-        max_files: int,
         max_size_mb: int,
         filter_exclude: str,
         storage_dir: Path,
         compression: str,
-        snapshot_ttl_seconds: int = 1800,
-        max_active_snapshots: int = 3,
+        history_seconds: int = 3600,
+        full_seconds: int = 300,
+        trim_enabled: bool = True,
+        snapshot_ttl_seconds: int = 21600,
+        max_active_snapshots: int = 6,
         alert_snaplen: int | None = None,
         alert_window_seconds: int = 10,
-        max_total_bytes: int | None = None,
+        max_total_bytes: int = 300 * 1024 * 1024,
+        max_pinned_bytes: int | None = None,
+        bundle_bytes: int = 128 * 1024 * 1024,
     ) -> None:
         if not interface or len(interface) > 64:
             raise ValueError("PCAP_INTERFACE must be a non-empty interface name")
         if not 64 <= snaplen <= 262144:
             raise ValueError("PCAP_SNAPLEN must be between 64 and 262144")
-        if not 30 <= rotation_seconds <= 86400:
-            raise ValueError("PCAP_ROTATION_SECONDS must be between 30 and 86400")
-        if not 1 <= max_files <= 100:
-            raise ValueError("PCAP_MAX_FILES must be between 1 and 100")
+        if not 10 <= rotation_seconds <= 3600:
+            raise ValueError("PCAP_ROTATION_SECONDS must be between 10 and 3600")
         if not 1 <= max_size_mb <= 4096:
             raise ValueError("PCAP_MAX_SIZE_MB must be between 1 and 4096")
         if compression not in {"zstd", "gzip", "none"}:
             raise ValueError("PCAP_COMPRESSION must be zstd, gzip, or none")
+        if not 60 <= history_seconds <= 7 * 86400:
+            raise ValueError("PCAP_HISTORY_SECONDS must be between 60 and 604800")
+        if not 0 <= full_seconds <= history_seconds:
+            raise ValueError("PCAP_FULL_SECONDS must be between 0 and PCAP_HISTORY_SECONDS")
         if not 1 <= max_active_snapshots <= 100:
             raise ValueError("PCAP_MAX_ACTIVE_SNAPSHOTS must be between 1 and 100")
         alert_snaplen = alert_snaplen if alert_snaplen is not None else snaplen
@@ -144,51 +157,59 @@ class PCapManager:
             raise ValueError("PCAP_ALERT_SNAPLEN must be between PCAP_SNAPLEN and 262144")
         if not 1 <= alert_window_seconds <= 30:
             raise ValueError("PCAP_ALERT_WINDOW_SECONDS must be between 1 and 30")
+        if max_total_bytes < 1024 * 1024:
+            raise ValueError("PCAP_MAX_TOTAL_SIZE_MB must be at least 1")
 
         self.enabled = enabled
         self.interface = interface
         self.snaplen = snaplen
         self.rotation_seconds = rotation_seconds
-        self.max_files = max_files
         self.max_size_mb = max_size_mb
         self.filter_exclude = filter_exclude
         self.storage_dir = storage_dir
         self.compression = compression
+        self.history_seconds = history_seconds
+        self.full_seconds = full_seconds
+        self.trim_enabled = trim_enabled
         self.snapshot_ttl_seconds = max(60, snapshot_ttl_seconds)
         self.max_active_snapshots = max_active_snapshots
         self.default_snaplen = snaplen
         self.alert_snaplen = alert_snaplen
         self.alert_window_seconds = alert_window_seconds
-        self.max_total_bytes = max_total_bytes if max_total_bytes is not None else max_size_mb * max_files * 1024 * 1024
-        if self.max_total_bytes < max_size_mb * 1024 * 1024:
-            raise ValueError("PCAP_MAX_TOTAL_SIZE_MB must be at least PCAP_MAX_SIZE_MB")
+        self.max_total_bytes = max_total_bytes
+        self.max_pinned_bytes = max_pinned_bytes if max_pinned_bytes is not None else max_total_bytes
+        self.bundle_bytes = bundle_bytes
 
         self._lock = threading.RLock()
+        # Held while ring files are rewritten, deleted or merged.
+        self._ring_lock = threading.RLock()
         self._snapshot_call_lock = threading.Lock()
         self._stop_event = threading.Event()
-        self._snapshot_requested = threading.Event()
-        self._snapshot_completed = threading.Event()
+        self._maintain_event = threading.Event()
+        self._rotate_requested = threading.Event()
+        self._rotated = threading.Event()
         self._alert_requested = threading.Event()
         self._alert_started = threading.Event()
         self._alert_until: float | None = None
-        self._compression_queue: queue.Queue[Path | None] = queue.Queue(maxsize=max(8, max_files * 4))
-        self._hash_queue: queue.Queue[tuple[Path, str] | None] = queue.Queue(maxsize=max(8, max_files * 4))
-        self._compressing: set[str] = set()
+        self._segments: dict[str, dict[str, Any]] = {}
         self._pins: dict[str, dict[str, Any]] = {}
+        self._trimmer = Trimmer(ENCRYPTED_LIMIT, PLAIN_LIMIT)
         self._thread: threading.Thread | None = None
-        self._compression_thread: threading.Thread | None = None
-        self._hash_thread: threading.Thread | None = None
+        self._maintenance_thread: threading.Thread | None = None
         self._process: subprocess.Popen | None = None
         self._current_prefix: Path | None = None
         self._current_started_at: datetime | None = None
-        self._snapshot_result: dict[str, Any] | None = None
         self._last_error: str | None = None
         self._dropped_files = 0
         self._last_started_at: str | None = None
         self._runtime_enabled = enabled
 
+        self.ring_dir = self.storage_dir / "ring"
         self._pins_dir = self.storage_dir / ".snapshots"
         self._load_pins()
+        self._load_segments()
+
+    # ── lifecycle ────────────────────────────────────────────────────────────
 
     def start(self) -> bool:
         """Start capture if the process is not already running."""
@@ -203,31 +224,23 @@ class PCapManager:
                 self._last_error = "tcpdump is not installed in the collector image"
                 return False
             try:
-                self.storage_dir.mkdir(parents=True, exist_ok=True, mode=0o1777)
-                self._pins_dir.mkdir(parents=True, exist_ok=True, mode=0o1777)
-                # tcpdump drops privileges to uid 'tcpdump' after opening the interface,
-                # so the storage directory must be world-writable. chmod fixes dirs
-                # that already exist with wrong permissions from a previous run.
-                self.storage_dir.chmod(0o1777)
-                self._pins_dir.chmod(0o1777)
+                self._prepare_storage()
             except OSError as exc:
                 self._last_error = f"PCAP storage is not writable: {exc}"
                 return False
             self._runtime_enabled = True
             self.snaplen = self.default_snaplen
             self._alert_until = None
-            self._alert_requested.clear()
-            self._alert_started.clear()
-            self._stop_event.clear()
-            self._snapshot_requested.clear()
-            self._snapshot_completed.clear()
-            self._snapshot_result = None
-            self._ensure_compressor()
-            self._ensure_hash_worker()
-            self._recover_closed_files()
+            for event in (self._alert_requested, self._alert_started, self._stop_event,
+                          self._rotate_requested, self._rotated):
+                event.clear()
+        with self._ring_lock:
+            self._recover_storage()
+        with self._lock:
             self._thread = threading.Thread(target=self._run, name="palantir-pcap", daemon=True)
             self._thread.start()
-            return True
+        self.start_maintenance()
+        return True
 
     def stop(self, timeout: float = 10.0) -> None:
         """Stop tcpdump gracefully and close the active capture file."""
@@ -235,7 +248,6 @@ class PCapManager:
             thread = self._thread
             self._runtime_enabled = False
             self._stop_event.set()
-            self._snapshot_requested.set()
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=max(0.1, timeout))
         with self._lock:
@@ -243,18 +255,32 @@ class PCapManager:
                 self._last_error = "Timed out while stopping tcpdump; capture may still be shutting down"
                 return
             self._thread = None
-            self._process = None
-            self._current_prefix = None
-            self._current_started_at = None
-        self._prune()
+        self._maintain_event.set()
 
-    def snapshot(self, timeout: float = 25.0, trigger_type: str = "manual") -> dict[str, Any]:
-        """Close the active segment and return a pinned manifest of retained files."""
+    def _prepare_storage(self) -> None:
+        """Captures hold whatever crossed the network, so only the collector may read them."""
+        for directory in (self.storage_dir, self.ring_dir, self._pins_dir):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            directory.chmod(0o700)
+
+    # ── snapshots ────────────────────────────────────────────────────────────
+
+    def snapshot(self, timeout: float = 25.0, trigger_type: str = "manual",
+                 window_seconds: int | None = None) -> dict[str, Any]:
+        """Close the active segment and return a pinned manifest of evidence files.
+
+        ``window_seconds`` limits the history to the most recent part; by default
+        everything retained is included.
+        """
         if trigger_type not in {"manual", "alert", "anomaly"}:
             raise PCapError("Unknown PCAP snapshot trigger type")
         if not self.status()["running"]:
             raise PCapError("Packet capture is not running")
         with self._snapshot_call_lock:
+            self._expire_pins()
+            with self._lock:
+                if len(self._pins) >= self.max_active_snapshots:
+                    raise PCapError("PCAP snapshot limit reached; waiting for an earlier evidence transfer to finish")
             if trigger_type == "alert" and self.alert_snaplen > self.default_snaplen:
                 self._alert_started.clear()
                 self._alert_requested.set()
@@ -264,39 +290,176 @@ class PCapManager:
                     alert_until = self._alert_until
                 if alert_until is not None:
                     time.sleep(max(0.0, alert_until - time.monotonic()))
-                timeout = max(timeout, self.alert_window_seconds + 20.0)
-            # Allow time to rotate, compress, and finish SHA-256 before handoff.
-            timeout = max(timeout, 25.0)
-            self._snapshot_completed.clear()
-            self._snapshot_result = None
-            self._snapshot_requested.set()
-            if not self._snapshot_completed.wait(timeout=max(0.1, timeout)):
+            self._rotated.clear()
+            self._rotate_requested.set()
+            if not self._rotated.wait(timeout=max(10.0, timeout)):
                 raise PCapError("Timed out while finalizing the active PCAP segment")
-            if self._snapshot_result is None:
-                raise PCapError("The collector could not create a PCAP snapshot")
-            return {**self._snapshot_result, "trigger_type": trigger_type}
+            snapshot_id = uuid4().hex
+            with self._ring_lock:
+                file_ids = self._build_bundles(window_seconds)
+                expires_at = datetime.now(timezone.utc) + timedelta(seconds=self.snapshot_ttl_seconds)
+                earlier = self._pinned_bytes(excluding=set(file_ids))
+                if earlier and earlier + self._bundle_size(file_ids) > self.max_pinned_bytes:
+                    self._delete_bundles(file_ids)
+                    raise PCapError(
+                        "This host's space for evidence waiting to be fetched is full. "
+                        "Wait for earlier transfers to finish, or raise PCAP_MAX_PINNED_SIZE_MB."
+                    )
+                if not self._pin(snapshot_id, file_ids, expires_at):
+                    self._delete_bundles(file_ids)
+                    raise PCapError(self._last_error or "The collector could not create a PCAP snapshot")
+            files = self.files(snapshot_id)
+            return {
+                "snapshot_id": snapshot_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "coverage_seconds": self._coverage_seconds(files),
+                "files": files,
+                "trigger_type": trigger_type,
+            }
+
+    def _build_bundles(self, window_seconds: int | None) -> list[str]:
+        """Merge retained segments, oldest first, into as few evidence files as the size limit allows."""
+        cutoff = time.time() - window_seconds if window_seconds else None
+        chosen = [item for item in self._ordered_segments()
+                  if cutoff is None or item["recorded_to"] >= cutoff]
+        groups: list[list[dict[str, Any]]] = []
+        size = 0
+        for segment in chosen:
+            previous = groups[-1][-1] if groups else None
+            # Trimmed and complete minutes stay in separate files so each is labelled truthfully,
+            # and one file can only hold one snap length.
+            if (previous is None or size + segment["raw_bytes"] > self.bundle_bytes
+                    or previous["trimmed"] != segment["trimmed"] or previous["snaplen"] != segment["snaplen"]):
+                groups.append([])
+                size = 0
+            groups[-1].append(segment)
+            size += segment["raw_bytes"]
+        file_ids = []
+        for group in groups:
+            try:
+                file_id = self._write_bundle(group)
+            except (OSError, PCapError, TrimError) as exc:
+                self._delete_bundles(file_ids)
+                raise PCapError(f"Could not prepare the evidence files: {exc}") from exc
+            if file_id:
+                file_ids.append(file_id)
+        return file_ids
+
+    def _write_bundle(self, group: list[dict[str, Any]]) -> str | None:
+        started = datetime.fromtimestamp(group[0]["recorded_from"], timezone.utc)
+        file_id = f"capture_{started.strftime('%Y%m%dT%H%M%SZ')}_{uuid4().hex[:12]}.pcap"
+        path = self.storage_dir / (file_id + self._suffix())
+        temporary = Path(f"{path}.partial")
+        packets = raw_bytes = 0
+        first: float | None = None
+        last: float | None = None
+        recent: set[tuple] = set()
+        link: int | None = None
+        with self._compressed_writer(temporary) as target:
+            for position, segment in enumerate(group):
+                following = group[position + 1]["recorded_from"] if position + 1 < len(group) else None
+                with self._open_segment(segment) as source:
+                    header, endian, scale, segment_link = read_header(source)
+                    if link is None:
+                        link = segment_link
+                        target.write(header)
+                        raw_bytes += len(header)
+                    elif link != segment_link:
+                        raise PCapError("capture segments use different link types")
+                    overlap_until, repeated, recent = last, recent, set()
+                    for seconds, fraction, _original, head, data in iter_records(source, endian):
+                        stamp = seconds + fraction / scale
+                        key = (seconds, fraction, hash(data))
+                        # Both tcpdumps record the packets seen while one replaces the other.
+                        if overlap_until is not None and stamp <= overlap_until and key in repeated:
+                            continue
+                        if following is not None and stamp >= following - 1:
+                            recent.add(key)
+                        target.write(head)
+                        target.write(data)
+                        packets += 1
+                        raw_bytes += len(head) + len(data)
+                        first = stamp if first is None else min(first, stamp)
+                        last = stamp if last is None else max(last, stamp)
+        if not packets or first is None or last is None:
+            temporary.unlink(missing_ok=True)
+            return None
+        os.replace(temporary, path)
+        bounds = (datetime.fromtimestamp(first, timezone.utc), datetime.fromtimestamp(last, timezone.utc))
+        self._write_json_atomic(self._metadata_path(file_id), {
+            "file_id": file_id,
+            "capture_started_at": bounds[0].isoformat(),
+            "capture_finished_at": bounds[1].isoformat(),
+            "duration_seconds": int(last - first),
+            "original_size_bytes": raw_bytes,
+            "interface": self.interface,
+            "snaplen": group[0]["snaplen"],
+            "packet_count": packets,
+            "sha256": self._sha256(path),
+            "hash_status": "complete",
+            "stored_filename": path.name,
+            "trim": self._trim_report(group),
+        })
+        return file_id
+
+    def _trim_report(self, group: list[dict[str, Any]]) -> dict[str, Any] | None:
+        reports = [item["trim"] for item in group if item.get("trim")]
+        if not reports:
+            return None
+        connections, total = merge_connections([report["connections"] for report in reports], 1000)
+        return {
+            **{name: sum(report[name] for report in reports)
+               for name in ("packets_seen", "packets_kept", "bytes_seen", "bytes_kept", "copies_removed")},
+            "encrypted_limit_bytes": self._trimmer.encrypted_limit,
+            "plain_limit_bytes": self._trimmer.plain_limit,
+            "connections_cut": total,
+            "connections": connections,
+        }
 
     def release_snapshot(self, snapshot_id: str) -> bool:
-        """Release files pinned for a completed or expired evidence transfer."""
+        """Delete the evidence files of a completed or expired transfer."""
         if not re.fullmatch(r"[0-9a-f]{32}", snapshot_id):
             return False
         with self._lock:
-            existed = self._pins.pop(snapshot_id, None) is not None
+            record = self._pins.pop(snapshot_id, None)
         try:
             (self._pins_dir / f"{snapshot_id}.json").unlink(missing_ok=True)
         except OSError:
             pass
-        self._prune()
-        return existed
+        if record is not None:
+            self._delete_bundles(record.get("file_ids", []))
+        return record is not None
+
+    def _delete_bundles(self, file_ids: list[str]) -> None:
+        with self._lock:
+            still_pinned = {item for record in self._pins.values() for item in record.get("file_ids", [])}
+        for file_id in file_ids:
+            if file_id not in still_pinned:
+                self._unlink_all(self.storage_dir, file_id)
+
+    def _bundle_size(self, file_ids: list[str] | set[str]) -> int:
+        total = 0
+        for file_id in file_ids:
+            for suffix in ("", ".zst", ".gz"):
+                with contextlib.suppress(OSError):
+                    total += (self.storage_dir / f"{file_id}{suffix}").stat().st_size
+        return total
+
+    def _pinned_bytes(self, excluding: set[str] = frozenset()) -> int:
+        with self._lock:
+            pinned = {item for record in self._pins.values() for item in record.get("file_ids", [])}
+        return self._bundle_size(pinned - set(excluding))
+
+    # ── evidence files ───────────────────────────────────────────────────────
 
     def files(self, snapshot_id: str | None = None) -> list[dict[str, Any]]:
-        """List finalized PCAP artifacts, optionally limited to a pinned snapshot."""
+        """List evidence files, optionally limited to one pinned snapshot."""
         self._expire_pins()
         with self._lock:
             if snapshot_id and snapshot_id not in self._pins:
                 return []
-            pinned = self._pins.get(snapshot_id, {}).get("file_ids") if snapshot_id else None
-        wanted = set(pinned) if pinned is not None else None
+            wanted = set(self._pins[snapshot_id]["file_ids"]) if snapshot_id else None
         results: list[dict[str, Any]] = []
         for metadata_path in sorted(self.storage_dir.glob("capture_*.pcap*.json")):
             try:
@@ -306,76 +469,44 @@ class PCapManager:
                     continue
                 if wanted is not None and file_id not in wanted:
                     continue
-                raw_path, final_path = self._artifact_paths(file_id)
-                if not raw_path.exists() and not final_path.exists():
+                path = self.storage_dir / str(metadata.get("stored_filename"))
+                if not path.name.startswith(file_id) or not path.is_file():
                     continue
-                with self._lock:
-                    is_compressing = file_id in self._compressing
-                selected_path = final_path if final_path.exists() else raw_path
-                if is_compressing:
-                    expected_compression = self._normalize_compression_label(self.compression)
-                    expected_name = final_path.name
-                elif selected_path != raw_path:
-                    expected_compression = self._normalize_compression_label(
-                        selected_path.suffix.removeprefix(".")
-                    )
-                    expected_name = selected_path.name
-                else:
-                    expected_compression = "none"
-                    expected_name = selected_path.name
-                original_size = metadata.get("original_size_bytes")
-                if isinstance(original_size, bool) or not isinstance(original_size, int) or original_size < 0:
-                    original_size = None
-                snaplen = metadata.get("snaplen")
-                if isinstance(snaplen, bool) or not isinstance(snaplen, int) or snaplen < 1:
-                    snaplen = None
-                packet_count = metadata.get("packet_count")
-                if isinstance(packet_count, bool) or not isinstance(packet_count, int) or packet_count < 0:
-                    packet_count = None
-                sha256 = metadata.get("sha256")
-                if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
-                    sha256 = None
-                hash_status = metadata.get("hash_status", "pending")
-                if hash_status not in {"pending", "complete", "unavailable", "queue_full"}:
-                    hash_status = "pending"
-                if hash_status == "complete" and sha256 is None:
-                    hash_status = "pending"
                 results.append({
                     "file_id": file_id,
-                    "filename": expected_name,
-                    "size_bytes": selected_path.stat().st_size,
-                    "original_size_bytes": original_size,
+                    "filename": path.name,
+                    "size_bytes": path.stat().st_size,
+                    "original_size_bytes": metadata.get("original_size_bytes"),
                     "capture_started_at": metadata.get("capture_started_at"),
                     "capture_finished_at": metadata.get("capture_finished_at"),
                     "duration_seconds": metadata.get("duration_seconds"),
-                    "compression": expected_compression,
-                    "status": "compressing" if is_compressing else "ready",
-                    "interface": metadata.get("interface") if isinstance(metadata.get("interface"), str) else None,
-                    "snaplen": snaplen,
-                    "packet_count": packet_count,
-                    "sha256": sha256,
-                    "hash_status": hash_status,
+                    "compression": normalize_compression(path.suffix.removeprefix(".") if path.suffix in {".zst", ".gz"} else None),
+                    "status": "ready",
+                    "interface": metadata.get("interface"),
+                    "snaplen": metadata.get("snaplen"),
+                    "packet_count": metadata.get("packet_count"),
+                    "sha256": metadata.get("sha256"),
+                    "hash_status": metadata.get("hash_status", "pending"),
+                    "trim": metadata.get("trim"),
                 })
             except (OSError, ValueError, TypeError):
                 continue
-        return results
+        return sorted(results, key=lambda item: item["capture_started_at"] or "")
 
     def file_path(self, file_id: str) -> tuple[Path, str]:
         """Resolve an opaque capture ID to an immutable, finalized artifact path."""
         if not _FILE_ID.fullmatch(file_id):
             raise FileNotFoundError("Invalid PCAP file ID")
-        with self._lock:
-            if file_id in self._compressing:
-                raise PCapFileNotReady("PCAP file compression is still in progress")
-        if not self._metadata_path(file_id).is_file():
-            raise FileNotFoundError("PCAP file is not finalized")
-        raw_path, final_path = self._artifact_paths(file_id)
-        path = final_path if final_path.is_file() else raw_path
+        try:
+            name = json.loads(self._metadata_path(file_id).read_text())["stored_filename"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise FileNotFoundError("PCAP file is not finalized") from exc
+        path = self.storage_dir / str(name)
         try:
             path.resolve(strict=True).relative_to(self.storage_dir.resolve(strict=True))
         except (OSError, ValueError) as exc:
             raise FileNotFoundError("PCAP file not found") from exc
-        if not path.is_file():
+        if not path.name.startswith(file_id) or not path.is_file():
             raise FileNotFoundError("PCAP file not found")
         media_type = "application/zstd" if path.suffix == ".zst" else (
             "application/gzip" if path.suffix == ".gz" else "application/vnd.tcpdump.pcap"
@@ -383,7 +514,8 @@ class PCapManager:
         return path, media_type
 
     def status(self) -> dict[str, Any]:
-        files = self.files()
+        self._expire_pins()
+        history = self._history()
         try:
             usage = shutil.disk_usage(self.storage_dir)
             disk = {"total_bytes": usage.total, "used_bytes": usage.used, "free_bytes": usage.free}
@@ -397,7 +529,6 @@ class PCapManager:
             enabled = self._runtime_enabled
             active_snapshots = len(self._pins)
             dropped_files = self._dropped_files
-        retained_bytes = sum(int(item.get("size_bytes") or 0) for item in files)
         return {
             "enabled": enabled,
             "configured_enabled": self.enabled,
@@ -408,27 +539,64 @@ class PCapManager:
             "alert_snaplen": self.alert_snaplen,
             "alert_window_seconds": self.alert_window_seconds,
             "rotation_seconds": self.rotation_seconds,
-            "max_files": self.max_files,
             "max_size_mb": self.max_size_mb,
             "max_total_bytes": self.max_total_bytes,
+            "max_pinned_bytes": self.max_pinned_bytes,
+            "pinned_bytes": self._pinned_bytes(),
             "dropped_files": dropped_files,
             "active_snapshots": active_snapshots,
             "max_active_snapshots": self.max_active_snapshots,
             "filter": build_bpf_filter(self.filter_exclude),
             "compression": self.compression,
-            "file_count": len(files),
-            "retained_bytes": retained_bytes,
+            "file_count": history["segments"],
+            "retained_bytes": history["stored_bytes"],
             "disk": disk,
             "last_started_at": started,
             "last_error": error,
-            "coverage_seconds": self._coverage_seconds(files),
+            "coverage_seconds": history["covered_seconds"],
+            "history": history,
         }
+
+    def _history(self) -> dict[str, Any]:
+        """What is really retained, which can be less than the configured history."""
+        segments = self._ordered_segments()
+        full = [item for item in segments if not item["trimmed"]]
+        return {
+            "target_seconds": self.history_seconds,
+            "full_target_seconds": self.full_seconds if self.trim_enabled else self.history_seconds,
+            "trim_enabled": self.trim_enabled,
+            "covered_seconds": self._covered(segments),
+            "full_covered_seconds": self._covered(full),
+            "oldest_at": datetime.fromtimestamp(segments[0]["recorded_from"], timezone.utc).isoformat() if segments else None,
+            "stored_bytes": sum(item["stored_bytes"] for item in segments),
+            "limit_bytes": self.max_total_bytes,
+            "segments": len(segments),
+            "trimmed_segments": len(segments) - len(full),
+            "removed_for_space": self._dropped_files,
+        }
+
+    @staticmethod
+    def _covered(segments: list[dict[str, Any]]) -> int:
+        """Seconds during which capture was running, without counting gaps or overlaps."""
+        total = 0.0
+        end: float | None = None
+        for start, finish in sorted((item["recorded_from"], item["recorded_to"]) for item in segments):
+            if end is None or start > end:
+                total += finish - start
+                end = finish
+            elif finish > end:
+                total += finish - end
+                end = finish
+        return int(total)
+
+    # ── capture loop ─────────────────────────────────────────────────────────
 
     def _build_tcpdump_command(self, prefix: Path) -> list[str]:
         command = [
             "tcpdump", "-n", "-U", "-i", self.interface,
             "-s", str(self.snaplen), "-B", "4096",
-            "-C", str(self.max_size_mb), "-W", str(self.max_files),
+            "-C", str(self.max_size_mb),
+            "-Z", "root",  # otherwise tcpdump drops to a user that cannot write the private directory
             "-w", str(prefix),
         ]
         filter_expression = build_bpf_filter(self.filter_exclude)
@@ -436,133 +604,119 @@ class PCapManager:
             command.append(filter_expression)
         return command
 
+    def _spawn(self) -> tuple[subprocess.Popen, Path, datetime, int] | None:
+        started_at = datetime.now(timezone.utc)
+        prefix = self.ring_dir / f"capture_{started_at.strftime('%Y%m%dT%H%M%SZ')}_{uuid4().hex[:12]}.pcap"
+        try:
+            process = subprocess.Popen(
+                self._build_tcpdump_command(prefix),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                close_fds=True, umask=0o077,
+            )
+        except (OSError, ValueError) as exc:
+            with self._lock:
+                self._last_error = f"Could not start tcpdump: {exc}"
+            return None
+        return process, prefix, started_at, self.snaplen
+
+    @staticmethod
+    def _wait_until_recording(process: subprocess.Popen, prefix: Path, timeout: float = 2.0) -> bool:
+        """tcpdump creates its output file only after the capture socket is open."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                return False
+            if prefix.exists():
+                time.sleep(0.05)
+                return True
+            time.sleep(0.02)
+        return process.poll() is None
+
+    def _active_bytes(self, prefix: Path) -> int:
+        total = 0
+        for path in self.ring_dir.glob(f"{prefix.name}*"):
+            with contextlib.suppress(OSError):
+                total += path.stat().st_size
+        return total
+
+    def _next_reason(self, current: tuple) -> str:
+        """Block until the active segment should be closed, and say why."""
+        process, prefix = current[0], current[1]
+        deadline = time.monotonic() + self.rotation_seconds
+        size_limit = max(1024 * 1024, self.max_total_bytes // 4)
+        while True:
+            if self._stop_event.wait(timeout=min(0.2, max(0.02, deadline - time.monotonic()))):
+                return "stop"
+            if self._alert_requested.is_set():
+                self._alert_requested.clear()
+                return "alert_start"
+            if self._rotate_requested.is_set():
+                return "snapshot"
+            if process.poll() is not None:
+                return "process_exit"
+            with self._lock:
+                alert_until = self._alert_until
+            if alert_until is not None and time.monotonic() >= alert_until:
+                return "alert_end"
+            if time.monotonic() >= deadline or self._active_bytes(prefix) >= size_limit:
+                return "time"
+
     def _run(self) -> None:
         backoff = 1.0
+        current = None
         while not self._stop_event.is_set():
-            started_at = datetime.now(timezone.utc)
-            prefix = self.storage_dir / (
-                f"capture_{started_at.strftime('%Y%m%dT%H%M%SZ')}_{uuid4().hex[:12]}.pcap"
-            )
-            command = self._build_tcpdump_command(prefix)
-            try:
-                process = subprocess.Popen(
-                    command,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    close_fds=True,
-                )
-            except (OSError, ValueError) as exc:
-                with self._lock:
-                    self._last_error = f"Could not start tcpdump: {exc}"
-                self._stop_event.wait(backoff)
-                backoff = min(30.0, backoff * 2)
-                continue
-
-            with self._lock:
-                self._process = process
-                self._current_prefix = prefix
-                self._current_started_at = started_at
-                self._last_started_at = started_at.isoformat()
-                self._last_error = None
-                if self.snaplen == self.alert_snaplen and self.alert_snaplen > self.default_snaplen and self._alert_until is None:
-                    self._alert_until = time.monotonic() + self.alert_window_seconds
-                    self._alert_started.set()
-            backoff = 1.0
-            deadline = time.monotonic() + self.rotation_seconds
-            reason = "time"
-            while not self._stop_event.is_set():
-                wait_seconds = min(1.0, max(0.05, deadline - time.monotonic()))
-                if self._alert_requested.wait(timeout=wait_seconds):
-                    self._alert_requested.clear()
-                    reason = "alert_start"
-                    break
-                if self._snapshot_requested.is_set():
-                    reason = "snapshot"
-                    break
-                if process.poll() is not None:
-                    reason = "process_exit"
-                    break
-                with self._lock:
-                    alert_until = self._alert_until
-                if alert_until is not None and time.monotonic() >= alert_until:
-                    reason = "alert_end"
-                    break
-                if time.monotonic() >= deadline:
-                    reason = "time"
-                    break
-            if self._stop_event.is_set():
-                reason = "stop"
-
-            self._stop_process(process)
-            self._register_closed_files(prefix, started_at)
-            self._prune()
-            with self._lock:
-                self._process = None
-                self._current_prefix = None
-                self._current_started_at = None
-
+            if current is None:
+                current = self._spawn()
+                if current is None:
+                    self._stop_event.wait(backoff)
+                    backoff = min(30.0, backoff * 2)
+                    continue
+            self._set_current(current)
+            reason = self._next_reason(current)
+            process, prefix, started_at, snaplen = current
+            replacement = None
             if reason == "alert_start":
                 with self._lock:
-                    self.snaplen = self.alert_snaplen
-                    self._alert_until = None
-                continue
-            if reason == "alert_end":
+                    self.snaplen, self._alert_until = self.alert_snaplen, None
+            elif reason == "alert_end":
                 with self._lock:
-                    self.snaplen = self.default_snaplen
-                    self._alert_until = None
-                continue
-
+                    self.snaplen, self._alert_until = self.default_snaplen, None
+            if reason not in {"stop", "process_exit"}:
+                # Start the next recorder first so no packet falls between segments.
+                replacement = self._spawn()
+                if replacement and not self._wait_until_recording(replacement[0], replacement[1]):
+                    self._stop_process(replacement[0])
+                    replacement = None
+                if replacement:
+                    self._stop_event.wait(_OVERLAP_SECONDS)
+            self._stop_process(process)
+            self._register_closed_files(prefix, started_at, snaplen)
+            if reason == "alert_start" and replacement:
+                with self._lock:
+                    self._alert_until = time.monotonic() + self.alert_window_seconds
+                self._alert_started.set()
             if reason == "snapshot":
-                snapshot_id = uuid4().hex
-                available = self.files()
-                recent = sorted(available, key=self._file_recency, reverse=True)[:self.max_files]
-                file_ids = [item["file_id"] for item in recent]
-                expires_at = datetime.now(timezone.utc) + timedelta(seconds=self.snapshot_ttl_seconds)
-                if self._pin(snapshot_id, file_ids, expires_at):
-                    # Backend transfer requires ready + complete SHA-256; wait before handoff.
-                    ready_files = self._await_files_transfer_ready(
-                        file_ids,
-                        timeout=min(15.0, max(5.0, float(self.rotation_seconds))),
-                    )
-                    self._snapshot_result = {
-                        "snapshot_id": snapshot_id,
-                        "created_at": datetime.now(timezone.utc).isoformat(),
-                        "expires_at": expires_at.isoformat(),
-                        "coverage_seconds": self._coverage_seconds(ready_files),
-                        "files": ready_files,
-                    }
-                else:
-                    self._snapshot_result = None
-                self._snapshot_requested.clear()
-                self._snapshot_completed.set()
-            elif reason == "process_exit" and not self._stop_event.is_set():
+                self._rotate_requested.clear()
+                self._rotated.set()
+            current = replacement
+            if reason == "process_exit":
                 with self._lock:
                     self._last_error = f"tcpdump exited unexpectedly with status {process.returncode}"
                 self._stop_event.wait(backoff)
                 backoff = min(30.0, backoff * 2)
-            else:
-                with self._lock:
-                    self._last_error = None
-            self._prune()
+            elif reason != "stop":
+                backoff = 1.0
+        if current is not None:
+            self._stop_process(current[0])
+            self._register_closed_files(current[1], current[2], current[3])
+        with self._lock:
+            self._process = self._current_prefix = self._current_started_at = None
 
-        # A shutdown closes the active file and makes it available after restart.
+    def _set_current(self, current: tuple) -> None:
         with self._lock:
-            process = self._process
-            prefix = self._current_prefix
-            started_at = self._current_started_at
-        if process:
-            self._stop_process(process)
-        if prefix and started_at:
-            self._register_closed_files(prefix, started_at)
-        with self._lock:
-            self._process = None
-            self._current_prefix = None
-            self._current_started_at = None
-            if self._snapshot_requested.is_set():
-                self._snapshot_result = None
-                self._snapshot_requested.clear()
-                self._snapshot_completed.set()
+            self._process, self._current_prefix, self._current_started_at = current[:3]
+            self._last_started_at = current[2].isoformat()
+            self._last_error = None
 
     @staticmethod
     def _stop_process(process: subprocess.Popen) -> None:
@@ -581,211 +735,261 @@ class PCapManager:
         except OSError:
             pass
 
-    def _register_closed_files(self, prefix: Path, started_at: datetime) -> None:
-        finished_at = datetime.now(timezone.utc)
-        candidates = [
-            path for path in self.storage_dir.glob(f"{prefix.name}*")
-            if path.is_file() and _FILE_ID.fullmatch(path.name)
-        ]
-        for path in candidates:
-            metadata_path = self._metadata_path(path.name)
+    # ── ring segments ────────────────────────────────────────────────────────
+
+    def _register_closed_files(self, prefix: Path, started_at: datetime, snaplen: int | None = None,
+                               finished_at: datetime | None = None) -> None:
+        finished_at = finished_at or datetime.now(timezone.utc)
+        for path in sorted(self.ring_dir.glob(f"{prefix.name}*")):
+            if not path.is_file() or not _FILE_ID.fullmatch(path.name):
+                continue
+            bounds, packet_count = _pcap_packet_info(path)
             try:
-                size_bytes = path.stat().st_size
+                size = path.stat().st_size
             except OSError:
                 continue
-            if size_bytes <= 24:
-                self._delete_artifact(path.name)
+            if size <= 24 or packet_count == 0:
+                self._unlink_all(self.ring_dir, path.name)
                 continue
-            exact_process_file = path.name == prefix.name
-            packet_bounds, packet_count = _pcap_packet_info(path)
-            if packet_bounds is not None:
-                capture_started_at, capture_finished_at = packet_bounds
-                duration_seconds = max(0, int((capture_finished_at - capture_started_at).total_seconds()))
-            elif exact_process_file:
-                capture_started_at, capture_finished_at = started_at, finished_at
-                duration_seconds = max(0, int((finished_at - started_at).total_seconds()))
-            else:
-                capture_started_at = capture_finished_at = None
-                duration_seconds = None
-            metadata = {
+            self._save_segment({
                 "file_id": path.name,
-                "capture_started_at": capture_started_at.isoformat() if capture_started_at else None,
-                "capture_finished_at": capture_finished_at.isoformat() if capture_finished_at else None,
-                "duration_seconds": duration_seconds,
-                "original_size_bytes": size_bytes,
-                "interface": self.interface,
-                "snaplen": self.snaplen,
-                "packet_count": packet_count,
-                "sha256": None,
-                "hash_status": "pending",
-            }
-            try:
-                self._write_json_atomic(metadata_path, metadata)
-            except OSError as exc:
-                with self._lock:
-                    self._last_error = f"Could not save PCAP metadata: {exc}"
-                continue
-            if self.compression != "none":
-                self._queue_compression(path)
-                with self._lock:
-                    queued_for_compression = path.name in self._compressing
-                if not queued_for_compression:
-                    self._queue_hash(path, path.name)
-            else:
-                self._queue_hash(path, path.name)
+                "stored_filename": path.name,
+                # When tcpdump was recording, for coverage; packet times say when each part of a split file ran.
+                "recorded_from": bounds[0].timestamp() if bounds and path.name != prefix.name else started_at.timestamp(),
+                "recorded_to": finished_at.timestamp(),
+                "raw_bytes": size,
+                "stored_bytes": size,
+                "snaplen": snaplen or self.snaplen,
+                "compressed": False,
+                "trimmed": False,
+                "trim": None,
+            })
+        self._maintain_event.set()
 
-    def _ensure_compressor(self) -> None:
+    def _save_segment(self, segment: dict[str, Any]) -> None:
+        try:
+            self._write_json_atomic(self.ring_dir / f"{segment['file_id']}.json", segment)
+        except OSError as exc:
+            with self._lock:
+                self._last_error = f"Could not save PCAP metadata: {exc}"
         with self._lock:
-            if self._compression_thread and self._compression_thread.is_alive():
-                return
-            self._compression_thread = threading.Thread(
-                target=self._compress_loop, name="palantir-pcap-compressor", daemon=True
-            )
-            self._compression_thread.start()
+            self._segments[segment["file_id"]] = segment
 
-    def _ensure_hash_worker(self) -> None:
-        with self._lock:
-            if self._hash_thread and self._hash_thread.is_alive():
-                return
-            self._hash_thread = threading.Thread(
-                target=self._hash_loop, name="palantir-pcap-hasher", daemon=True
-            )
-            self._hash_thread.start()
-
-    def _queue_hash(self, path: Path, file_id: str) -> None:
-        self._ensure_hash_worker()
-        try:
-            self._hash_queue.put_nowait((path, file_id))
-        except queue.Full:
+    def _load_segments(self) -> None:
+        for path in self.ring_dir.glob("capture_*.pcap*.json"):
             try:
-                metadata_path = self._metadata_path(file_id)
-                metadata = json.loads(metadata_path.read_text())
-                metadata["hash_status"] = "queue_full"
-                self._write_json_atomic(metadata_path, metadata)
-            except (OSError, ValueError, TypeError):
-                pass
-            with self._lock:
-                self._last_error = "PCAP hash queue is full; a file digest is pending"
-
-    def _hash_loop(self) -> None:
-        while True:
-            item = self._hash_queue.get()
-            try:
-                if item is None:
-                    return
-                self._hash_one(*item)
-            finally:
-                self._hash_queue.task_done()
-
-    def _hash_one(self, path: Path, file_id: str) -> None:
-        try:
-            digest = hashlib.sha256()
-            size = 0
-            with path.open("rb") as stream:
-                while chunk := stream.read(1024 * 1024):
-                    digest.update(chunk)
-                    size += len(chunk)
-            metadata_path = self._metadata_path(file_id)
-            metadata = json.loads(metadata_path.read_text())
-            metadata.update(sha256=digest.hexdigest(), hash_status="complete", stored_size_bytes=size)
-            metadata["stored_filename"] = path.name
-            self._write_json_atomic(metadata_path, metadata)
-        except FileNotFoundError:
-            try:
-                metadata_path = self._metadata_path(file_id)
-                metadata = json.loads(metadata_path.read_text())
-                metadata.update(sha256=None, hash_status="unavailable")
-                self._write_json_atomic(metadata_path, metadata)
-            except (OSError, ValueError, TypeError):
-                pass
-        except (OSError, ValueError, TypeError) as exc:
-            with self._lock:
-                self._last_error = f"Could not hash PCAP file {file_id}: {exc}"
-
-    def _queue_compression(self, path: Path) -> None:
-        if not path.exists() or self.compression == "none":
-            return
-        if self.compression == "zstd" and shutil.which("zstd") is None:
-            with self._lock:
-                self._last_error = "zstd compression requested but zstd is not installed"
-            return
-        file_id = path.name
-        with self._lock:
-            if file_id in self._compressing:
-                return
-            self._compressing.add(file_id)
-        try:
-            self._compression_queue.put_nowait(path)
-        except queue.Full:
-            with self._lock:
-                self._compressing.discard(file_id)
-                self._last_error = "PCAP compression queue is full; retaining the uncompressed file"
-
-    def _compress_loop(self) -> None:
-        while True:
-            path = self._compression_queue.get()
-            try:
-                if path is None:
-                    return
-                self._compress_one(path)
-            finally:
-                self._compression_queue.task_done()
-
-    def _compress_one(self, path: Path) -> None:
-        file_id = path.name
-        suffix = ".zst" if self.compression == "zstd" else ".gz"
-        output = Path(f"{path}{suffix}")
-        temporary = Path(f"{output}.partial")
-        try:
-            if not path.is_file():
-                return
-            with temporary.open("wb") as target:
-                if self.compression == "gzip":
-                    with path.open("rb") as source, gzip.GzipFile(fileobj=target, mode="wb", compresslevel=1, mtime=0) as zipped:
-                        shutil.copyfileobj(source, zipped, length=1024 * 1024)
+                segment = json.loads(path.read_text())
+                if (_FILE_ID.fullmatch(segment["file_id"])
+                        and str(segment["stored_filename"]).startswith(segment["file_id"])
+                        and (self.ring_dir / segment["stored_filename"]).is_file()):
+                    self._segments[segment["file_id"]] = segment
                 else:
-                    result = subprocess.run(
-                        ["zstd", "-1", "-q", "-c", str(path)],
-                        stdout=target,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                    )
-                    if result.returncode != 0:
-                        raise PCapError(f"zstd exited with status {result.returncode}")
-                target.flush()
-                os.fsync(target.fileno())
-            os.replace(temporary, output)
-            path.unlink(missing_ok=True)
-            self._queue_hash(output, file_id)
-        except (OSError, PCapError) as exc:
+                    path.unlink(missing_ok=True)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+    def _recover_storage(self) -> None:
+        """After a crash or upgrade, return every loose capture to the rolling history."""
+        for leftover in (*self.storage_dir.glob("*.partial"), *self.ring_dir.glob("*.partial")):
+            leftover.unlink(missing_ok=True)
+        with self._lock:
+            pinned = {item for record in self._pins.values() for item in record.get("file_ids", [])}
+        # Captures made by an older collector sit beside the evidence files.
+        for path in list(self.storage_dir.glob("capture_*.pcap*")):
+            match = re.match(r"^(capture_.*?\.pcap\d*)(\.zst|\.gz)?$", path.name)
+            if not match or match.group(1) in pinned or not path.is_file():
+                continue
+            os.replace(path, self.ring_dir / path.name)
+            self._metadata_path(match.group(1)).unlink(missing_ok=True)
+        for path in sorted(self.ring_dir.glob("capture_*.pcap*")):
+            match = re.match(r"^(capture_(\d{8}T\d{6}Z)_[0-9a-f]{12}\.pcap\d*)(\.zst|\.gz)?$", path.name)
+            if not match or match.group(1) in self._segments or not path.is_file():
+                continue
+            started = datetime.strptime(match.group(2), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            try:
+                finished = max(path.stat().st_mtime, started.timestamp())
+                raw_bytes = path.stat().st_size
+                if match.group(3):
+                    segment = {"stored_filename": path.name}
+                    with self._open_segment(segment) as source:
+                        raw_bytes = sum(len(chunk) for chunk in iter(lambda: source.read(1024 * 1024), b""))
+            except (OSError, PCapError):
+                self._unlink_all(self.ring_dir, match.group(1))
+                continue
+            self._save_segment({
+                "file_id": match.group(1), "stored_filename": path.name,
+                "recorded_from": started.timestamp(), "recorded_to": finished,
+                "raw_bytes": raw_bytes, "stored_bytes": path.stat().st_size,
+                "snaplen": self.default_snaplen, "compressed": bool(match.group(3)),
+                "trimmed": False, "trim": None,
+            })
+
+    def _ordered_segments(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return sorted(self._segments.values(), key=lambda item: (item["recorded_from"], item["file_id"]))
+
+    def start_maintenance(self) -> None:
+        with self._lock:
+            if self._maintenance_thread and self._maintenance_thread.is_alive():
+                return
+            self._maintenance_thread = threading.Thread(
+                target=self._maintenance_loop, name="palantir-pcap-history", daemon=True
+            )
+            self._maintenance_thread.start()
+
+    def _maintenance_loop(self) -> None:
+        while True:
+            self._maintain_event.wait(timeout=10.0)
+            self._maintain_event.clear()
+            try:
+                self.maintain()
+                self._expire_pins()
+            except Exception as exc:  # one bad segment must not stop retention
+                with self._lock:
+                    self._last_error = f"PCAP history maintenance failed: {exc}"
+
+    def maintain(self, now: float | None = None) -> None:
+        """Apply age limits, compress and trim, then enforce the disk limit."""
+        now = now or time.time()
+        with self._ring_lock:
+            for segment in self._ordered_segments():
+                if segment["recorded_to"] < now - self.history_seconds:
+                    self._delete_segment(segment)
+            for segment in self._ordered_segments():
+                aged = self.trim_enabled and not segment["trimmed"] and segment["recorded_to"] < now - self.full_seconds
+                if aged or (not segment["compressed"] and self.compression != "none"):
+                    self._rewrite(segment, trim=aged)
+            self._enforce_space()
+
+    def _enforce_space(self) -> None:
+        def used() -> int:
+            return sum(item["stored_bytes"] for item in self._ordered_segments())
+
+        # Give up detail before history: trim early, keeping only the newest segment complete.
+        if self.trim_enabled:
+            for segment in self._ordered_segments()[:-1]:
+                if used() <= self.max_total_bytes:
+                    return
+                if not segment["trimmed"]:
+                    self._rewrite(segment, trim=True)
+        for segment in self._ordered_segments():
+            if used() <= self.max_total_bytes:
+                return
+            self._delete_segment(segment)
+            with self._lock:
+                self._dropped_files += 1
+
+    def _rewrite(self, segment: dict[str, Any], *, trim: bool) -> None:
+        """Recompress a segment, optionally trimming it, and swap it in atomically."""
+        file_id = segment["file_id"]
+        old = self.ring_dir / segment["stored_filename"]
+        new = self.ring_dir / (file_id + self._suffix())
+        temporary = Path(f"{new}.rewrite.partial")
+        report = None
+        try:
+            with self._open_segment(segment) as source, self._compressed_writer(temporary) as target:
+                if trim:
+                    counted = _CountingWriter(target)
+                    report = self._trimmer.trim(source, counted)
+                    report["connections"] = merge_connections([report["connections"]], 1000)[0]
+                    raw_bytes = counted.count
+                else:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                    raw_bytes = segment["raw_bytes"]
+            os.replace(temporary, new)
+        except (OSError, PCapError, TrimError) as exc:
             temporary.unlink(missing_ok=True)
             with self._lock:
-                self._last_error = f"PCAP compression failed for {file_id}: {exc}"
-            # Keep the raw capture transferrable if compression failed.
-            if path.is_file():
-                self._queue_hash(path, file_id)
-        finally:
-            with self._lock:
-                self._compressing.discard(file_id)
-        self._prune()
+                self._last_error = f"Could not {'trim' if trim else 'compress'} PCAP segment {file_id}: {exc}"
+            if isinstance(exc, TrimError):
+                segment["trimmed"] = True  # unreadable: keep it as it is and age it out
+            return
+        if old != new:
+            old.unlink(missing_ok=True)
+        self._save_segment({
+            **segment, "stored_filename": new.name, "compressed": self.compression != "none",
+            "raw_bytes": raw_bytes, "stored_bytes": new.stat().st_size,
+            "trimmed": segment["trimmed"] or trim, "trim": report or segment.get("trim"),
+        })
 
-    def _artifact_paths(self, file_id: str) -> tuple[Path, Path]:
-        raw = self.storage_dir / file_id
-        if self.compression == "zstd":
-            preferred = Path(f"{raw}.zst")
-        elif self.compression == "gzip":
-            preferred = Path(f"{raw}.gz")
-        else:
-            preferred = raw
-        existing_compressed = []
-        for candidate in (Path(f"{raw}.zst"), Path(f"{raw}.gz")):
-            try:
-                if candidate.is_file():
-                    existing_compressed.append((candidate.stat().st_mtime, candidate))
-            except OSError:
-                continue
-        compressed = max(existing_compressed, default=(0.0, preferred), key=lambda item: item[0])[1]
-        return raw, compressed
+    def _delete_segment(self, segment: dict[str, Any]) -> None:
+        with self._lock:
+            self._segments.pop(segment["file_id"], None)
+        self._unlink_all(self.ring_dir, segment["file_id"])
+
+    @staticmethod
+    def _unlink_all(directory: Path, file_id: str) -> None:
+        for suffix in ("", ".zst", ".gz", ".json"):
+            with contextlib.suppress(OSError):
+                (directory / f"{file_id}{suffix}").unlink(missing_ok=True)
+
+    # ── compression ──────────────────────────────────────────────────────────
+
+    def _suffix(self) -> str:
+        return {"zstd": ".zst", "gzip": ".gz", "none": ""}[self.compression]
+
+    @contextlib.contextmanager
+    def _open_segment(self, segment: dict[str, Any]) -> Iterator[BinaryIO]:
+        path = self.ring_dir / segment["stored_filename"]
+        if path.suffix == ".gz":
+            with gzip.open(path, "rb") as stream:
+                yield stream
+            return
+        if path.suffix != ".zst":
+            with path.open("rb") as stream:
+                yield stream
+            return
+        process = subprocess.Popen(["zstd", "-d", "-q", "-c", str(path)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            yield process.stdout
+            # Drain what the reader did not need so zstd can report whether the file is intact.
+            while process.stdout.read(1024 * 1024):
+                pass
+            if process.wait(timeout=60) != 0:
+                raise PCapError(f"zstd could not read {path.name}")
+        finally:
+            process.stdout.close()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+    @contextlib.contextmanager
+    def _compressed_writer(self, path: Path) -> Iterator[BinaryIO]:
+        """Write a private file through the configured compressor and flush it to disk."""
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(descriptor, "wb") as target:
+            if self.compression == "gzip":
+                with gzip.GzipFile(fileobj=target, mode="wb", compresslevel=1, mtime=0) as zipped:
+                    yield zipped
+            elif self.compression == "none":
+                yield target
+            else:
+                if shutil.which("zstd") is None:
+                    raise PCapError("zstd compression requested but zstd is not installed")
+                process = subprocess.Popen(["zstd", "-3", "-q", "-c"], stdin=subprocess.PIPE,
+                                           stdout=target, stderr=subprocess.DEVNULL)
+                try:
+                    yield process.stdin
+                    process.stdin.close()
+                    if process.wait(timeout=120) != 0:
+                        raise PCapError(f"zstd exited with status {process.returncode}")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+            target.flush()
+            os.fsync(target.fileno())
+
+    @staticmethod
+    def _sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    # ── pins ─────────────────────────────────────────────────────────────────
 
     def _pin(self, snapshot_id: str, file_ids: list[str], expires_at: datetime) -> bool:
         self._expire_pins()
@@ -805,151 +1009,27 @@ class PCapManager:
         return True
 
     def _load_pins(self) -> None:
-        try:
-            for path in self._pins_dir.glob("[0-9a-f]" * 32 + ".json"):
+        for path in self._pins_dir.glob("[0-9a-f]" * 32 + ".json"):
+            try:
                 record = json.loads(path.read_text())
-                snapshot_id = record.get("snapshot_id")
-                expires_at = datetime.fromisoformat(record.get("expires_at", ""))
-                file_ids = record.get("file_ids")
-                if (
-                    isinstance(snapshot_id, str) and re.fullmatch(r"[0-9a-f]{32}", snapshot_id)
-                    and expires_at > datetime.now(timezone.utc)
-                    and isinstance(file_ids, list)
-                    and all(isinstance(item, str) and _FILE_ID.fullmatch(item) for item in file_ids)
-                ):
+                snapshot_id = record["snapshot_id"]
+                datetime.fromisoformat(record["expires_at"])
+                file_ids = record["file_ids"]
+                if re.fullmatch(r"[0-9a-f]{32}", snapshot_id) and all(_FILE_ID.fullmatch(item) for item in file_ids):
                     self._pins[snapshot_id] = record
                 else:
                     path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        except (ValueError, TypeError, json.JSONDecodeError):
-            pass
-
-    def _recover_closed_files(self) -> None:
-        """Keep completed captures from a previous collector process usable."""
-        for path in self.storage_dir.glob("capture_*.pcap*"):
-            if not path.is_file() or not _FILE_ID.fullmatch(path.name):
+            except (OSError, ValueError, KeyError, TypeError):
                 continue
-            metadata_path = self._metadata_path(path.name)
-            if not metadata_path.exists():
-                match = re.match(r"^capture_(\d{8}T\d{6}Z)_", path.name)
-                try:
-                    started_at = datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc) if match else datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-                    finished_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-                    packet_bounds, packet_count = _pcap_packet_info(path)
-                    if packet_bounds is not None:
-                        started_at, finished_at = packet_bounds
-                    self._write_json_atomic(metadata_path, {
-                        "file_id": path.name,
-                        "capture_started_at": started_at.isoformat(),
-                        "capture_finished_at": finished_at.isoformat(),
-                        "duration_seconds": max(0, int((finished_at - started_at).total_seconds())),
-                        "original_size_bytes": path.stat().st_size,
-                        "interface": self.interface,
-                        "snaplen": self.snaplen,
-                        "packet_count": packet_count,
-                        "sha256": None,
-                        "hash_status": "pending",
-                    })
-                except OSError:
-                    continue
-            if path.suffix not in {".zst", ".gz"} and self.compression != "none":
-                self._queue_compression(path)
-            else:
-                try:
-                    metadata = json.loads(metadata_path.read_text())
-                    if not metadata.get("sha256"):
-                        self._queue_hash(path, metadata["file_id"])
-                except (OSError, ValueError, TypeError, KeyError):
-                    continue
+        self._expire_pins()
 
     def _expire_pins(self) -> None:
         now = datetime.now(timezone.utc)
-        expired: list[str] = []
         with self._lock:
-            for snapshot_id, pin in self._pins.items():
-                try:
-                    if datetime.fromisoformat(pin["expires_at"]) <= now:
-                        expired.append(snapshot_id)
-                except (KeyError, TypeError, ValueError):
-                    expired.append(snapshot_id)
+            expired = [snapshot_id for snapshot_id, record in self._pins.items()
+                       if datetime.fromisoformat(record["expires_at"]) <= now]
         for snapshot_id in expired:
             self.release_snapshot(snapshot_id)
-
-    def _prune(self) -> None:
-        self._expire_pins_without_pruning()
-        with self._lock:
-            pinned = {
-                file_id
-                for record in self._pins.values()
-                for file_id in record.get("file_ids", [])
-            }
-            compressing = set(self._compressing)
-        records: list[tuple[float, str, int]] = []
-        for path in self.storage_dir.glob("capture_*.pcap*.json"):
-            try:
-                record = json.loads(path.read_text())
-                file_id = record.get("file_id")
-                if isinstance(file_id, str) and _FILE_ID.fullmatch(file_id):
-                    raw_path, final_path = self._artifact_paths(file_id)
-                    artifact = final_path if final_path.exists() else raw_path
-                    records.append((path.stat().st_mtime, file_id, artifact.stat().st_size if artifact.exists() else 0))
-            except (OSError, ValueError, TypeError):
-                continue
-        records.sort(reverse=True)
-        keep = {file_id for _, file_id, _ in records[:self.max_files]} | pinned
-        for _, file_id, _ in records:
-            if file_id in keep or file_id in compressing:
-                continue
-            self._delete_artifact(file_id)
-        retained = [record for record in records if record[1] in keep]
-        total_bytes = sum(size for _, _, size in retained)
-        for _, file_id, size in reversed(retained):
-            if total_bytes <= self.max_total_bytes:
-                break
-            if file_id in pinned or file_id in compressing:
-                continue
-            self._delete_artifact(file_id)
-            keep.discard(file_id)
-            total_bytes -= size
-
-    def _expire_pins_without_pruning(self) -> None:
-        now = datetime.now(timezone.utc)
-        with self._lock:
-            expired = []
-            for snapshot_id, record in self._pins.items():
-                try:
-                    if datetime.fromisoformat(record["expires_at"]) <= now:
-                        expired.append(snapshot_id)
-                except (KeyError, TypeError, ValueError):
-                    expired.append(snapshot_id)
-            for snapshot_id in expired:
-                self._pins.pop(snapshot_id, None)
-                try:
-                    (self._pins_dir / f"{snapshot_id}.json").unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-    def _delete_artifact(self, file_id: str) -> None:
-        raw_path = self.storage_dir / file_id
-        existed = any(path.exists() for path in (
-            raw_path, Path(f"{raw_path}.zst"), Path(f"{raw_path}.gz"),
-        ))
-        for path in (
-            raw_path,
-            Path(f"{raw_path}.zst"),
-            Path(f"{raw_path}.gz"),
-            Path(f"{raw_path}.zst.partial"),
-            Path(f"{raw_path}.gz.partial"),
-            self._metadata_path(file_id),
-        ):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if existed:
-            with self._lock:
-                self._dropped_files += 1
 
     def _coverage_seconds(self, files: list[dict[str, Any]]) -> int:
         starts = []
@@ -966,79 +1046,24 @@ class PCapManager:
             return 0
         return max(0, int((max(finishes) - min(starts)).total_seconds()))
 
-    @staticmethod
-    def _file_recency(item: dict[str, Any]) -> float:
-        for key in ("capture_finished_at", "capture_started_at"):
-            value = item.get(key)
-            if isinstance(value, str):
-                try:
-                    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    pass
-        file_id = item.get("file_id", "")
-        match = re.match(r"^capture_(\d{8}T\d{6}Z)_", file_id)
-        if match:
-            try:
-                return datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
-            except ValueError:
-                pass
-        return 0.0
-
     def _metadata_path(self, file_id: str) -> Path:
         return self.storage_dir / f"{file_id}.json"
-
-    @staticmethod
-    def _normalize_compression_label(value: str | None) -> str:
-        if not value:
-            return "none"
-        return _COMPRESSION_ALIASES.get(value, "none")
-
-    def _await_files_transfer_ready(self, file_ids: list[str], timeout: float = 15.0) -> list[dict[str, Any]]:
-        """Block until pinned files are ready with a complete digest, or timeout."""
-        wanted = set(file_ids)
-        if not wanted:
-            return []
-        deadline = time.monotonic() + max(0.1, timeout)
-        last: list[dict[str, Any]] = []
-        requeued: set[str] = set()
-        while time.monotonic() < deadline:
-            last = [item for item in self.files() if item.get("file_id") in wanted]
-            by_id = {item["file_id"]: item for item in last}
-            if all(
-                (item := by_id.get(file_id)) is not None
-                and item.get("status") == "ready"
-                and item.get("hash_status") == "complete"
-                and item.get("sha256")
-                for file_id in wanted
-            ):
-                return [by_id[file_id] for file_id in file_ids if file_id in by_id]
-            # Re-queue digests that stalled once compression finished.
-            for file_id in wanted:
-                if file_id in requeued:
-                    continue
-                item = by_id.get(file_id)
-                if item is None or item.get("status") != "ready":
-                    continue
-                if item.get("hash_status") in {"pending", "queue_full"} and not item.get("sha256"):
-                    raw_path, final_path = self._artifact_paths(file_id)
-                    path = final_path if final_path.is_file() else raw_path
-                    if path.is_file():
-                        self._queue_hash(path, file_id)
-                        requeued.add(file_id)
-            time.sleep(0.05)
-        # Prefer ready+hashed files; keep remaining entries so the caller still sees state.
-        ready = [
-            item for item in last
-            if item.get("status") == "ready" and item.get("hash_status") == "complete" and item.get("sha256")
-        ]
-        if ready:
-            return ready
-        return last
 
     @staticmethod
     def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = path.with_suffix(path.suffix + ".partial")
-        temporary.write_text(json.dumps(data, separators=(",", ":")))
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(descriptor, "w") as stream:
+            stream.write(json.dumps(data, separators=(",", ":")))
         os.replace(temporary, path)
 
+
+class _CountingWriter:
+    def __init__(self, target: BinaryIO) -> None:
+        self.target = target
+        self.count = 0
+
+    def write(self, data: bytes) -> None:
+        self.target.write(data)
+        self.count += len(data)

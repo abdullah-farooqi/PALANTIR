@@ -45,6 +45,8 @@ celery_app.conf.update(
         "workers.investigation_tasks",
         "workers.pcap_tasks",
         "workers.pcap_pipeline",
+        "workers.reconcile",
+        "workers.hash_reputation",
     ),
     task_routes={
         "workers.pcap_pipeline.*": {"queue": "pcap_analysis"},
@@ -52,9 +54,15 @@ celery_app.conf.update(
         "workers.metrics_tasks.*": {"queue": "default"},
         "workers.anomaly_tasks.*": {"queue": "default"},
         "workers.maintenance_tasks.*": {"queue": "default"},
+        "workers.reconcile.*": {"queue": "default"},
+        "workers.hash_reputation.*": {"queue": "default"},
         "workers.health_tasks.*": {"queue": "default"},
         "workers.investigation_tasks.*": {"queue": "default"},
     },
+    # An unacknowledged task (worker killed or OOM) is redelivered after this long.
+    # It must exceed the longest task time limit, or running work is delivered twice.
+    broker_transport_options={"visibility_timeout": 3600},
+    broker_connection_retry_on_startup=True,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     task_soft_time_limit=settings.PCAP_TASK_SOFT_TIME_LIMIT,
@@ -77,8 +85,36 @@ celery_app.conf.beat_schedule = {
         "task": "workers.health_tasks.record_beat_heartbeat",
         "schedule": 30.0,
     },
+    "ensure-metric-partitions-hourly": {
+        "task": "workers.maintenance_tasks.create_metric_partitions",
+        "schedule": crontab(minute=7),
+    },
+    # Checks hourly; each list is actually downloaded at most once a day.
+    "refresh-threat-feeds-hourly": {
+        "task": "workers.maintenance_tasks.refresh_threat_feeds",
+        "schedule": crontab(minute=23),
+    },
+    "reconcile-interrupted-work-5min": {
+        "task": "workers.reconcile.reconcile_interrupted_work",
+        "schedule": 300.0,
+    },
+    "reap-stale-pcap-runs-5min": {
+        "task": "workers.maintenance_tasks.reap_stale_analysis_runs",
+        "schedule": 300.0,
+    },
     "prune-snapshots-daily": {
         "task": "workers.maintenance_tasks.prune_old_snapshots",
         "schedule": crontab(hour=3, minute=0),
     },
 }
+
+if CELERY_AVAILABLE:
+    from celery.signals import worker_ready
+
+    @worker_ready.connect
+    def _create_partitions_on_startup(**_kwargs):
+        # A fresh or upgraded database should not wait for the next hourly tick.
+        celery_app.send_task("workers.maintenance_tasks.create_metric_partitions")
+        celery_app.send_task("workers.maintenance_tasks.refresh_threat_feeds")
+        # Delayed so workers can report their active tasks before anything is judged lost.
+        celery_app.send_task("workers.reconcile.reconcile_interrupted_work", countdown=30)

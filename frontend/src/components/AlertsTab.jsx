@@ -7,6 +7,7 @@ import NodeHeaderNav from './NodeHeaderNav';
 import RuleMatrixModal from './RuleMatrixModal';
 import { CAN_WRITE } from '../lib/role';
 import { severityTone } from '../lib/events';
+import { acknowledgeable } from '../lib/a11y';
 import { formatAlertValue, formatDateTime, formatRelative, scoreToPercent } from '../lib/format';
 
 function InvestigateBtn({ onInvestigate, type, id, existing }) {
@@ -86,7 +87,7 @@ function ActiveAlerts({ state, onInvestigate, onPivot }) {
             border: '1px solid #142e1a',
             borderRadius: 8,
             padding: '14px 16px',
-            color: '#728c78',
+            color: '#8B93A0',
             fontSize: 12,
             display: 'flex',
             alignItems: 'center',
@@ -116,14 +117,14 @@ function ActiveAlerts({ state, onInvestigate, onPivot }) {
               >
                 <Badge tone={severityTone(a.status)}>{a.status}</Badge>
                 <b style={{ color: '#fff', fontSize: 12.5 }}>{a.alert_name}</b>
-                <span style={{ color: '#728c78', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }}>
+                <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }}>
                   {a.chart}
                 </span>
                 <span style={{ color: '#22d3ee', fontWeight: 700, fontFamily: 'JetBrains Mono, monospace' }}>
                   {formatAlertValue(a.value, a.units)}
                 </span>
                 <span className="grow" />
-                <span style={{ color: '#728c78', fontSize: 11 }} title={formatDateTime(a.received_at)}>
+                <span style={{ color: '#8B93A0', fontSize: 11 }} title={formatDateTime(a.received_at)}>
                   {formatRelative(a.received_at)}
                 </span>
                 <InvestigateBtn onInvestigate={onInvestigate} type="alert" id={a.id} existing={a.investigation_id} />
@@ -186,8 +187,9 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
     setAcknowledging(true);
     try {
       const ids = Array.from(selectedAlertIds);
-      await api.acknowledgeEvents(ids);
-      onToast?.(`Acknowledged ${ids.length} event(s)`);
+      const result = await api.acknowledgeEvents(ids);
+      onToast?.(`Acknowledged ${result.acknowledged_count} alert(s)`);
+      setMore([]);  // older pages are reloaded so their state is current
       setSelectedAlertIds(new Set());
       first.refresh();
     } catch (err) {
@@ -234,6 +236,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
             />
             {type !== 'anomaly' && (
               <select
+                aria-label="Filter by severity"
                 className="in"
                 style={{
                   background: '#040805',
@@ -277,10 +280,10 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                 padding: '2px 8px',
                 cursor: 'pointer',
               }}
-              title="Inspect active alert detection rules"
+              title="What the server checks"
             >
-              <Shield size={12} />
-              <span>Rule Matrix (312)</span>
+              <Shield size={12} aria-hidden="true" />
+              <span>Detection rules</span>
             </button>
 
             <button
@@ -300,10 +303,13 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                 padding: '2px 8px',
                 cursor: 'pointer',
               }}
-              title="Export alerts feed as STIX 2.1 JSON bundle"
+              title="The newest 100 alerts as a STIX 2.1 bundle"
             >
-              <FileDown size={12} />
+              <FileDown size={12} aria-hidden="true" />
               <span>{exporting ? 'Exporting…' : 'STIX 2.1'}</span>
+            </button>
+            <button type="button" className="btn sm" onClick={() => handleExportEvents('json')} disabled={exporting} title="The newest 100 alerts as JSON">
+              <Download size={12} aria-hidden="true" /> <span>JSON</span>
             </button>
 
             {selectedAlertIds.size > 0 && CAN_WRITE && (
@@ -357,7 +363,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
               border: '1px solid #142e1a',
               borderRadius: 8,
               padding: '16px 18px',
-              color: '#728c78',
+              color: '#8B93A0',
               fontSize: 12,
               lineHeight: 1.6,
             }}
@@ -388,11 +394,12 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                   <th style={{ width: 36, textAlign: 'center' }}>
                     <input
                       type="checkbox"
-                      aria-label="Select all alerts"
-                      checked={all.length > 0 && selectedAlertIds.size === all.length}
+                      aria-label="Select all alerts not yet acknowledged"
+                      disabled={!CAN_WRITE || acknowledgeable(all).length === 0}
+                      checked={selectedAlertIds.size > 0 && selectedAlertIds.size === acknowledgeable(all).length}
                       onChange={(e) => {
                         if (e.target.checked) {
-                          setSelectedAlertIds(new Set(all.map((x) => x.id)));
+                          setSelectedAlertIds(new Set(acknowledgeable(all).map((x) => x.id)));
                         } else {
                           setSelectedAlertIds(new Set());
                         }
@@ -411,9 +418,11 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                 {all.map((e) => (
                   <tr key={`${e.event_type}-${e.id}`}>
                     <td style={{ textAlign: 'center' }}>
+                      {e.event_type === 'alert' && !e.acknowledged_at && (
                       <input
                         type="checkbox"
-                        aria-label={`Select event ${e.id}`}
+                        aria-label={`Select alert ${e.alert_name} on ${e.hostname}, ${formatDateTime(e.occurred_at)}`}
+                        disabled={!CAN_WRITE}
                         checked={selectedAlertIds.has(e.id)}
                         onChange={(ev) => {
                           ev.stopPropagation();
@@ -425,6 +434,8 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                           });
                         }}
                       />
+                      )}
+                      {e.acknowledged_at && <span title={`Acknowledged ${formatDateTime(e.acknowledged_at)}`} aria-label={`Acknowledged ${formatDateTime(e.acknowledged_at)}`} role="img">✓</span>}
                     </td>
                     <td style={{ color: '#94a3b8', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }} title={formatRelative(e.occurred_at)}>
                       {formatDateTime(e.occurred_at)}
@@ -438,10 +449,9 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                           textDecoration: onPivot ? 'underline' : 'none',
                           textUnderlineOffset: '3px',
                         }}
-                        onClick={() => onPivot && onPivot(e.hostname, 'Domain')}
                         title={onPivot ? 'Correlate in Pivot Forensic Drawer' : undefined}
                       >
-                        {e.hostname}
+                        {onPivot ? <button type="button" className="cell-button" aria-label={`Look up ${e.hostname} across captures`} onClick={(ev) => { ev.stopPropagation(); onPivot(e.hostname, 'Domain'); }}>{e.hostname}</button> : e.hostname}
                       </td>
                     )}
                     <td>
@@ -467,7 +477,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                       {e.event_type === 'alert' ? (
                         <>
                           <b style={{ color: '#fff' }}>{e.alert_name}</b>{' '}
-                          <span style={{ color: '#728c78', fontFamily: 'JetBrains Mono, monospace' }}>{e.chart}</span>{' '}
+                          <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{e.chart}</span>{' '}
                           <span style={{ color: '#22d3ee', fontWeight: 700 }}>{formatAlertValue(e.value, e.units)}</span>
                         </>
                       ) : (

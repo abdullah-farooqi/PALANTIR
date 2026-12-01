@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../api';
+import { useDialog } from '../hooks/useDialog';
 import { Spinner } from './ui';
 
 const formatUrl = (ip, defaultPort = 20000) => {
@@ -16,17 +17,8 @@ export default function AddNodeModal({ onClose, onCreated }) {
   const [hostIp, setHostIp] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const firstInput = useRef(null);
 
-  useEffect(() => {
-    if (firstInput.current) firstInput.current.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialogRef = useDialog(true, onClose);
 
   async function submit(e) {
     e.preventDefault();
@@ -54,7 +46,9 @@ export default function AddNodeModal({ onClose, onCreated }) {
       <form
         className="box modal hot"
         onSubmit={submit}
+        ref={dialogRef}
         role="dialog"
+        aria-label="Register a host"
         aria-modal="true"
         style={{
           maxWidth: '560px',
@@ -70,7 +64,7 @@ export default function AddNodeModal({ onClose, onCreated }) {
           <span className="t-chip"><span className="t-name" style={{ fontSize: '15px', color: '#39e569' }}>Register Host Node</span></span>
           <span className="t-edge">┌</span>
           <span className="t-line" />
-          <span className="t-right" style={{ fontSize: '12px', color: '#728c78' }}>esc to close</span>
+          <span className="t-right" style={{ fontSize: '12px', color: '#8B93A0' }}>esc to close</span>
         </div>
 
         {error && <div className="banner" style={{ marginBottom: 14, fontSize: '13.5px' }}>{error}</div>}
@@ -82,7 +76,7 @@ export default function AddNodeModal({ onClose, onCreated }) {
             </label>
             <input
               id="n-host"
-              ref={firstInput}
+              data-autofocus
               className="in"
               style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#1c4026', color: '#fff' }}
               required
@@ -106,7 +100,7 @@ export default function AddNodeModal({ onClose, onCreated }) {
               value={hostIp}
               onChange={(e) => setHostIp(e.target.value)}
             />
-            <div style={{ fontSize: '12px', color: '#728c78', marginTop: '6px', lineHeight: '1.4' }}>
+            <div style={{ fontSize: '12px', color: '#8B93A0', marginTop: '6px', lineHeight: '1.4' }}>
               Direct hosts use port <span style={{ color: '#39e569' }}>20000</span> by default. For NAT VMs (VirtualBox, VMware, WSL2, Hyper-V), append your forwarded port (e.g. <span style={{ color: '#22d3ee' }}>192.168.1.50:20001</span>).
             </div>
           </div>

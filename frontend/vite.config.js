@@ -28,7 +28,7 @@ export default defineConfig(({ mode }) => {
     ...Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)),
   };
 
-  const target = env.PALANTIR_API_TARGET || 'http://127.0.0.1:8000';
+  const target = env.PALANTIR_API_TARGET || `http://127.0.0.1:${env.PALANTIR_PORT_API || 8000}`;
   const authMode = env.PALANTIR_AUTH_MODE || 'token';
   const wantedRole = (env.PALANTIR_UI_ROLE || 'read').toLowerCase() === 'admin' ? 'admin' : 'read';
   const tokens = { read: env.PALANTIR_API_READ_TOKEN || '', admin: env.PALANTIR_API_ADMIN_TOKEN || '' };
@@ -72,7 +72,9 @@ export default defineConfig(({ mode }) => {
       // Lets the UI hide write controls when it only holds a read token.
       __PALANTIR_UI_ROLE__: JSON.stringify(effectiveRole),
     },
-    server: { port: Number(env.PALANTIR_UI_PORT) || 3000, proxy },
-    preview: { port: Number(env.PALANTIR_UI_PORT) || 3000, proxy },
+    // Charting is by far the largest dependency; its own chunk also caches across releases.
+    build: { rollupOptions: { output: { manualChunks: { charts: ['recharts'] } } } },
+    server: { port: Number(env.PALANTIR_PORT_UI || env.PALANTIR_UI_PORT) || 3000, proxy },
+    preview: { port: Number(env.PALANTIR_PORT_UI || env.PALANTIR_UI_PORT) || 3000, proxy },
   };
 });

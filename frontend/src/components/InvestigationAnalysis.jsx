@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -20,33 +20,40 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { usePolling } from '../hooks/usePolling';
-import { formatBytes, formatDateTime, formatNumber, formatRelative } from '../lib/format';
+import { formatBytes, formatDateTime, formatNumber, formatRelative, formatTime } from '../lib/format';
 import { severityTone, statusTone } from '../lib/events';
 import { CAN_WRITE } from '../lib/role';
+import { artifactLabel, artifactStatus, ENGINE_NAME, formatSpan, resultLimitMessages, trimNote } from '../lib/analysis';
 import { Badge, Empty, ErrorLine, Spinner } from './ui';
 
 import ReRunAnalysisModal from './analysis/ReRunAnalysisModal';
 import ArtifactQuarantineModal from './analysis/ArtifactQuarantineModal';
 import AnalysisToast from './analysis/AnalysisToast';
 import SnaplenTruncationBanner from './analysis/SnaplenTruncationBanner';
+import HttpTransactions from './analysis/HttpTransactions';
+import Connections from './analysis/Connections';
 import {
   StateNotAnalysed,
   StateInFlightTransfer,
-  StateUnconfiguredDaemon,
-  StateRbacReadOnly,
+  StateNoCapture,
 } from './analysis/AnalysisEdgeStates';
 import AnalysisOverviewLifecycle from './analysis/AnalysisOverviewLifecycle';
 import AnalysisOverviewHero from './analysis/AnalysisOverviewHero';
 import StreamReassemblyInspector from './analysis/StreamReassemblyInspector';
+import { clickable, rowKeys } from '../lib/a11y';
 
 const COLLECTIONS = [
   { key: 'overview', label: 'Overview' },
-  { key: 'flows', label: 'Flows', count: 'flow_count' },
-  { key: 'sessions', label: 'Sessions', count: 'session_count' },
+  { key: 'http', label: 'HTTP & Files' },
+  { key: 'connections', label: 'Connections' },
   { key: 'artifacts', label: 'Artifacts', count: 'artifact_count' },
-  { key: 'iocs', label: 'IOCs', count: 'ioc_count' },
   { key: 'cve_matches', label: 'CVE matches', count: 'cve_match_count' },
+  { key: 'iocs', label: 'IOCs', count: 'ioc_count' },
+  { key: 'sessions', label: 'Sessions', count: 'session_count' },
+  { key: 'flows', label: 'All flows', count: 'flow_count' },
 ];
+// These tabs load their own data from dedicated endpoints.
+const OWN_DATA_TABS = ['overview', 'http', 'connections'];
 
 const SELECT_STYLE = {
   minHeight: 32,
@@ -55,7 +62,7 @@ const SELECT_STYLE = {
   borderRadius: 4,
   background: '#101215',
   color: '#dce0e4',
-  font: "10px 'JetBrains Mono', monospace",
+  font: "11px 'JetBrains Mono', monospace",
 };
 
 function stamp(value) {
@@ -70,28 +77,22 @@ function defang(value) {
     .replace(/^https:\/\//i, 'hxxps://');
 }
 
-function formatFlags(flags, protocol) {
-  if (!flags) {
-    return protocol?.toLowerCase() === 'tcp' ? '[SYN, ACK, PSH, FIN]' : '—';
-  }
-  if (typeof flags === 'string') {
-    return flags;
-  }
-  if (typeof flags === 'object') {
-    const active = Object.entries(flags)
-      .filter(([_, val]) => Boolean(val))
-      .map(([k]) => k);
-    return active.length > 0 ? `[${active.join(', ')}]` : (protocol?.toLowerCase() === 'tcp' ? '[ACK]' : '—');
-  }
-  return String(flags);
+function formatFlags(flags) {
+  if (!flags) return '—';
+  if (typeof flags === 'string') return flags;
+  const active = Object.entries(flags).filter(([, count]) => Boolean(count)).map(([name]) => name);
+  return active.length > 0 ? `[${active.join(', ')}]` : '—';
 }
 
-export default function InvestigationAnalysis({ investigation, refreshMs, onToast, onPivot }) {
+const ARTIFACT_STATUS_COLORS = { carved: '#C6FF00', metadata: '#8B93A0', partial: '#F5A524', truncated: '#F5A524', unavailable: '#FFB4AB' };
+
+export default function InvestigationAnalysis({ investigation, refreshMs, onToast, onPivot, focusEvidence }) {
   const [selectedRunId, setSelectedRunId] = useState('');
   const [collection, setCollection] = useState('overview');
   const [searchText, setSearchText] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
+  const [tabView, setTabView] = useState(null);
   const [extraPage, setExtraPage] = useState(null);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [selectedSessionRecord, setSelectedSessionRecord] = useState(null);
@@ -101,6 +102,8 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
   const [loadingMore, setLoadingMore] = useState(false);
   const [defangActive, setDefangActive] = useState(true);
   const [toasts, setToasts] = useState([]);
+
+  const sectionRef = useRef(null);
 
   const addToast = (title, message, type = 'success') => {
     const id = Date.now() + Math.random();
@@ -140,6 +143,16 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
   const runs = runsState.data?.items || [];
   const selectedRun = runs.find((run) => run.run_id === selectedRunId) || (!selectedRunId ? runs[0] : null);
   const isActiveRun = selectedRun && ['pending', 'running'].includes(selectedRun.status);
+
+  // "View results" in the evidence table: show the newest run of that capture.
+  useEffect(() => {
+    const match = focusEvidence && runs.find((run) => run.evidence_id === focusEvidence.id);
+    if (match) {
+      setSelectedRunId(match.run_id);
+      setCollection('overview');
+      sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [focusEvidence]);
 
   useEffect(() => {
     if (!selectedRunId && runs.length) setSelectedRunId(runs[0].run_id);
@@ -198,12 +211,12 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
 
   const collectionState = usePolling(
     () =>
-      selectedRun && collection !== 'overview'
+      selectedRun && !OWN_DATA_TABS.includes(collection)
         ? api.getInvestigationAnalysisCollection(investigation.id, selectedRun.run_id, collection, collectionParams)
         : Promise.resolve(null),
     [investigation.id, selectedRun?.run_id, collection, JSON.stringify(collectionParams)],
     isActiveRun ? 5000 : refreshMs,
-    Boolean(selectedRun && collection !== 'overview'),
+    Boolean(selectedRun && !OWN_DATA_TABS.includes(collection)),
   );
 
   const collectionKey = `${investigation.id}:${selectedRun?.run_id}:${collection}:${JSON.stringify(collectionParams)}`;
@@ -254,12 +267,19 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
     setQuery(searchText.trim());
   }
 
-  function selectCollection(key) {
+  function selectCollection(key, view = null) {
     setCollection(key);
+    setTabView(view);
     setFilter('');
     setQuery('');
     setSearchText('');
   }
+
+  const captureName = (run) => {
+    const item = evidence.find((entry) => entry.file_id === run.evidence_id);
+    const when = item?.capture_started_at || item?.captured_at;
+    return when ? `Capture ${formatTime(when)}` : `Evidence #${run.evidence_id}`;
+  };
 
   const selectedEvidence = completeEvidence.find((item) => String(item.file_id) === String(evidenceId));
   const hasFailedRunForEvidence = runs.some(
@@ -279,17 +299,24 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
     return detail ? detail.counts?.[detailKey] ?? 0 : null;
   };
 
-  const isTruncated = detail?.scope?.is_truncated ?? true;
-  const snaplen = detail?.scope?.snaplen ?? 128;
+  const isTruncated = detail?.scope?.is_truncated ?? false;
+  const snaplen = detail?.scope?.snaplen ?? null;
+  const emptyCollection = !collectionItems.length && !collectionState.loading && !collectionState.error;
+  const EMPTY_HINTS = {
+    flows: 'No flows match. Clear the search or filter.',
+    artifacts: 'No artifacts match. Carving needs unencrypted HTTP, DNS or a TLS ClientHello with full payloads; captures taken with a short snaplen hold headers only.',
+    iocs: 'No indicators match this filter.',
+    cve_matches: 'No built-in CVE signature matched this capture. This does not prove the traffic is benign.',
+  };
 
   return (
-    <section className="analysis-workspace" aria-label="PCAP analysis">
+    <section ref={sectionRef} className="analysis-workspace" aria-label="PCAP analysis">
       {/* Workspace Header */}
       <div className="analysis-workspace-head">
         <div>
           <div className="analysis-kicker">PACKET CAPTURE FORENSICS</div>
           <h3>Analysis results</h3>
-          <p>Persisted results from Suricata 7.0 &amp; Zeek 6.0 analysis runs attached to this investigation.</p>
+          <p>Persisted results from the {ENGINE_NAME} for captures attached to this investigation.</p>
         </div>
 
         <div className="analysis-head-actions">
@@ -303,7 +330,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
               >
                 {runs.map((r) => (
                   <option key={r.run_id} value={r.run_id}>
-                    {r.run_id.slice(0, 12)} · {r.status} · {formatRelative(r.started_at)}
+                    {captureName(r)} · {r.status} · analysed {formatRelative(r.started_at)} · {r.run_id.slice(0, 8)}
                   </option>
                 ))}
               </select>
@@ -375,6 +402,28 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
             <FileDown size={13} />
             <span>Export PDF</span>
           </button>
+          <button
+            type="button"
+            className="analysis-trigger"
+            title="Export the investigation and its results as JSON"
+            onClick={async () => {
+              try {
+                const data = await api.exportInvestigation(investigation.id, 'json');
+                const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `palantir-inv-${investigation.id}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                addToast('JSON exported', `Investigation #${investigation.id} downloaded`, 'success');
+              } catch (err) {
+                addToast('JSON export failed', err.message, 'error');
+              }
+            }}
+          >
+            <FileDown size={13} aria-hidden="true" />
+            <span>Export JSON</span>
+          </button>
 
           {CAN_WRITE && completeEvidence.length > 0 && (
             <button
@@ -417,9 +466,11 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
             canWrite={CAN_WRITE}
           />
         ) : inFlightEvidence ? (
-          <StateInFlightTransfer transferProgress={64} />
+          <StateInFlightTransfer status={inFlightEvidence.status} />
+        ) : evidenceState.loading ? (
+          <Empty><Spinner /> Loading capture evidence…</Empty>
         ) : (
-          <StateUnconfiguredDaemon />
+          <StateNoCapture failed={evidence.filter((item) => ['failed', 'unavailable'].includes(item.status))} />
         )
       ) : (
         <>
@@ -433,7 +484,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                 onClick={() => setSelectedRunId(run.run_id)}
               >
                 <span className={`analysis-run-dot ${run.status}`} />
-                <span className="analysis-run-name">{run.run_id.slice(0, 10)}</span>
+                <span className="analysis-run-name" title={`Run ${run.run_id}`}>{captureName(run)}</span>
                 <Badge tone={statusTone(run.status)}>{run.status}</Badge>
                 <time>{formatRelative(run.started_at)}</time>
               </button>
@@ -457,10 +508,17 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
             ))}
           </div>
 
-          {/* Snaplen Degraded Confidence Banner (Rendered across tabs) */}
-          <div style={{ marginTop: 14 }}>
-            <SnaplenTruncationBanner snaplen={snaplen} isTruncated={isTruncated} />
-          </div>
+          {collection !== 'overview' && (isTruncated || resultLimitMessages(detail?.result_limits).length > 0) && (
+            <div style={{ marginTop: 14 }}>
+              <SnaplenTruncationBanner snaplen={snaplen} isTruncated={isTruncated} limits={resultLimitMessages(detail?.result_limits)} />
+            </div>
+          )}
+
+          {trimNote(evidence.find((item) => item.file_id === selectedRun?.evidence_id)?.trim) && (
+            <div role="note" style={{ marginTop: 14, padding: '8px 12px', border: '1px solid #785215', borderRadius: 6, background: '#211b10', color: '#fbbf24', fontSize: 12 }}>
+              {trimNote(evidence.find((item) => item.file_id === selectedRun.evidence_id).trim)}
+            </div>
+          )}
 
           {!detail && detailState.loading ? (
             <Empty><Spinner /> Loading selected run…</Empty>
@@ -475,9 +533,11 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                 <AnalysisOverviewLifecycle
                   status={selectedRun.status}
                   runId={selectedRun.run_id}
+                  currentStep={selectedRun.current_step}
+                  errorStep={selectedRun.error_step}
+                  stepDurations={detail?.step_durations}
                   stepProgress={detail?.step_progress}
                   rollbackInfo={detail?.rollback_info}
-                  queueInfo={detail?.queue_info}
                   startedAt={selectedRun.started_at}
                   onReRun={() => setReRunModalOpen(true)}
                   canWrite={CAN_WRITE}
@@ -486,11 +546,32 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                 <AnalysisOverviewHero
                   detail={detail}
                   run={selectedRun}
-                  onNavigateTab={(targetTab) => selectCollection(targetTab)}
-                  onPivot={onPivot}
+                  onNavigateTab={selectCollection}
                 />
               )}
             </div>
+          )}
+
+          {collection === 'http' && selectedRun && (
+            <HttpTransactions
+              key={`${selectedRun.run_id}-${tabView}`}
+              investigationId={investigation.id}
+              runId={selectedRun.run_id}
+              refreshMs={isActiveRun ? 5000 : 0}
+              initialView={tabView || 'all'}
+              onDownload={setQuarantineModalArtifact}
+              onPivot={onPivot}
+            />
+          )}
+          {collection === 'connections' && selectedRun && (
+            <Connections
+              key={`${selectedRun.run_id}-${tabView}`}
+              investigationId={investigation.id}
+              runId={selectedRun.run_id}
+              refreshMs={isActiveRun ? 5000 : 0}
+              initialProblemsOnly={tabView === 'problems'}
+              onPivot={onPivot}
+            />
           )}
 
           {/* ======================================================== */}
@@ -521,7 +602,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                       border: !filter ? '1px solid #C6FF00' : '1px solid #343537',
                       background: !filter ? '#1F2022' : 'transparent',
                       color: !filter ? '#C6FF00' : '#8B93A0',
-                      fontSize: 10,
+                      fontSize: 11,
                       fontFamily: "'JetBrains Mono', monospace",
                       cursor: 'pointer',
                     }}
@@ -537,12 +618,12 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                       border: filter === 'tcp' ? '1px solid #C6FF00' : '1px solid #343537',
                       background: filter === 'tcp' ? '#1F2022' : 'transparent',
                       color: filter === 'tcp' ? '#C6FF00' : '#8B93A0',
-                      fontSize: 10,
+                      fontSize: 11,
                       fontFamily: "'JetBrains Mono', monospace",
                       cursor: 'pointer',
                     }}
                   >
-                    TCP (84%)
+                    TCP ({detail?.metrics_summary?.flows?.tcp ?? 0})
                   </button>
                   <button
                     type="button"
@@ -553,12 +634,12 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                       border: filter === 'udp' ? '1px solid #C6FF00' : '1px solid #343537',
                       background: filter === 'udp' ? '#1F2022' : 'transparent',
                       color: filter === 'udp' ? '#C6FF00' : '#8B93A0',
-                      fontSize: 10,
+                      fontSize: 11,
                       fontFamily: "'JetBrains Mono', monospace",
                       cursor: 'pointer',
                     }}
                   >
-                    UDP (14%)
+                    UDP ({detail?.metrics_summary?.flows?.udp ?? 0})
                   </button>
                 </div>
 
@@ -573,9 +654,9 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                   <thead>
                     <tr>
                       <th scope="col">Protocol</th>
-                      <th scope="col">Endpoint Pair (Source ↔ Destination)</th>
-                      <th scope="col">Directional Packets (→ / ←)</th>
-                      <th scope="col">Directional Bytes (→ / ←)</th>
+                      <th scope="col">Client → Server</th>
+                      <th scope="col">Packets (sent / received)</th>
+                      <th scope="col">Bytes (sent / received)</th>
                       <th scope="col">TCP Flags</th>
                       <th scope="col">First Seen</th>
                       <th scope="col">Duration</th>
@@ -586,7 +667,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                       <tr
                         key={row.id}
                         className={selectedRecord?.id === row.id ? 'selected' : ''}
-                        onClick={() => setSelectedRecord(row)}
+                        {...rowKeys(() => setSelectedRecord(row))}
                       >
                         <td>
                           <span style={{ padding: '2px 6px', borderRadius: 3, background: '#1F2022', border: '1px solid #343537', color: row.protocol?.toLowerCase() === 'tcp' ? '#C6FF00' : '#22D3EE', fontWeight: 600 }}>
@@ -597,16 +678,16 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                           <span style={{ fontFamily: 'JetBrains Mono, monospace' }}>
                             <span
                               style={{ color: '#C6FF00', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                              onClick={(e) => { e.stopPropagation(); onPivot?.(row.src_ip, 'IPv4'); }}
+                              {...clickable((e) => { e.stopPropagation(); onPivot?.(row.src_ip, 'IPv4'); })}
                               title="Correlate in Pivot Forensic Drawer"
                             >
                               {row.src_ip}
                             </span>
                             {row.src_port != null ? `:${row.src_port}` : ''}
-                            <span style={{ color: '#8B93A0', margin: '0 6px' }}>↔</span>
+                            <span style={{ color: '#8B93A0', margin: '0 6px' }}>→</span>
                             <span
                               style={{ color: '#C6FF00', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                              onClick={(e) => { e.stopPropagation(); onPivot?.(row.dst_ip, 'IPv4'); }}
+                              {...clickable((e) => { e.stopPropagation(); onPivot?.(row.dst_ip, 'IPv4'); })}
                               title="Correlate in Pivot Forensic Drawer"
                             >
                               {row.dst_ip}
@@ -623,17 +704,18 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                           <span style={{ color: '#8B93A0', marginLeft: 6 }}>← {formatBytes(row.reverse_byte_count || 0)}</span>
                         </td>
                         <td>
-                          <span style={{ color: '#8D9479', fontSize: 10 }}>
-                            {formatFlags(row.flags, row.protocol)}
+                          <span style={{ color: '#8D9479', fontSize: 11 }}>
+                            {formatFlags(row.flags)}
                           </span>
                         </td>
                         <td>{stamp(row.first_seen)}</td>
-                        <td>{row.duration_seconds ? `${row.duration_seconds.toFixed(2)}s` : '1.1s'}</td>
+                        <td>{formatSpan(row.duration_seconds)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              {emptyCollection && <Empty>{EMPTY_HINTS.flows}</Empty>}
 
               {hasMore && (
                 <button className="analysis-load-more" type="button" onClick={loadMore} disabled={loadingMore}>
@@ -675,11 +757,12 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
             <div className="analysis-records" style={{ marginTop: 14 }}>
               {/* Segmented Protocol Bar & Defang Controls */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12, padding: '8px 12px', background: '#14171B', border: '1px solid #262B32', borderRadius: 6 }}>
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {[
                     { key: '', label: 'All' },
                     { key: 'http_file', label: 'Reconstructed Files' },
                     { key: 'http_request', label: 'HTTP Requests' },
+                    { key: 'http_response', label: 'HTTP Responses' },
                     { key: 'dns_query', label: 'DNS Queries' },
                     { key: 'tls_client_hello', label: 'TLS / JA3' },
                   ].map((protoItem) => {
@@ -724,66 +807,80 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                 <table className="analysis-table">
                   <thead>
                     <tr>
-                      <th scope="col">Time</th>
                       <th scope="col">Type</th>
-                      <th scope="col">Source / URI</th>
-                      <th scope="col">Content-Type</th>
+                      <th scope="col">File / Request / Name</th>
+                      <th scope="col">MIME (detected / declared)</th>
                       <th scope="col">Size</th>
                       <th scope="col">SHA-256</th>
+                      <th scope="col">Stream / Flow</th>
                       <th scope="col">Status</th>
                       <th scope="col" style={{ textAlign: 'right' }}>Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {collectionItems.map((art) => {
-                      const isFile = art.artifact_type === 'http_file' || Boolean(art.filename);
-                      const isMalware = String(art.artifact_type || '').includes('http') && art.size_bytes > 10000;
-                      const rawUri = art.filename ? `[File] ${art.filename}` : (art.source_uri || art.metadata?.uri || `stream_${art.session_id || art.id}`);
-                      const displayUri = defangActive ? defang(rawUri) : rawUri;
+                      const isFile = art.artifact_type === 'http_file';
+                      const rawName = artifactLabel(art);
+                      const state = artifactStatus(art);
 
                       return (
                         <tr
                           key={art.id}
                           className={selectedRecord?.id === art.id ? 'selected' : ''}
-                          onClick={() => setSelectedRecord(art)}
+                          {...rowKeys(() => setSelectedRecord(art))}
                         >
-                          <td>{stamp(art.captured_at)}</td>
                           <td>
-                            <span style={{
-                              padding: '2px 6px',
-                              borderRadius: 3,
-                              background: isFile ? '#132415' : '#1F2022',
-                              border: isFile ? '1px solid #C6FF00' : '1px solid #343537',
-                              color: isFile ? '#C6FF00' : '#FFFFFF',
-                              fontSize: 10,
-                              fontWeight: isFile ? 700 : 500,
-                            }}>
+                            <button
+                              type="button"
+                              aria-label={`Show details of artifact ${art.id}`}
+                              style={{
+                                padding: '2px 6px',
+                                borderRadius: 3,
+                                background: isFile ? '#132415' : '#1F2022',
+                                border: isFile ? '1px solid #C6FF00' : '1px solid #343537',
+                                color: isFile ? '#C6FF00' : '#FFFFFF',
+                                fontSize: 11,
+                                fontWeight: isFile ? 700 : 500,
+                                cursor: 'pointer',
+                              }}
+                            >
                               {art.artifact_type?.replaceAll('_', ' ')}
-                            </span>
+                            </button>
                           </td>
-                          <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={rawUri}>
-                            <span style={{ color: isFile ? '#C6FF00' : (isMalware ? '#FFB4AB' : '#E3E2E5'), fontWeight: isFile ? 600 : 400 }}>{displayUri}</span>
+                          <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={rawName}>
+                            <span style={{ color: isFile ? '#C6FF00' : '#E3E2E5', fontWeight: isFile ? 600 : 400 }}>{defangActive && !isFile ? defang(rawName) : rawName}</span>
                           </td>
-                          <td>{art.content_type || 'application/octet-stream'}</td>
+                          <td>
+                            <div>{art.detected_type || '—'}</div>
+                            <div style={{ color: '#8B93A0', fontSize: 11 }}>{art.content_type || 'not declared'}</div>
+                          </td>
                           <td style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatBytes(art.size_bytes)}</td>
                           <td>
-                            <span
-                              style={{ color: '#22D3EE', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                              onClick={(e) => { e.stopPropagation(); onPivot?.(art.sha256, 'SHA256'); }}
-                              title="Pivot hash in Forensic Drawer"
-                            >
-                              {art.sha256 ? `${art.sha256.slice(0, 14)}…` : '—'}
-                            </span>
+                            {art.sha256 ? (
+                              <button
+                                type="button"
+                                style={{ background: 'transparent', border: 0, padding: 0, color: '#22D3EE', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2, font: 'inherit' }}
+                                onClick={(e) => { e.stopPropagation(); onPivot?.(art.sha256, 'SHA256'); }}
+                                title={art.sha256}
+                              >
+                                {art.sha256.slice(0, 14)}…
+                              </button>
+                            ) : '—'}
+                          </td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            {art.session_id ? `stream #${art.session_id}` : 'no TCP stream'}
+                            <div style={{ color: '#8B93A0', fontSize: 11 }}>{art.flow_id ? `flow #${art.flow_id}` : '—'}</div>
                           </td>
                           <td>
-                            <span style={{ padding: '2px 6px', borderRadius: 3, background: isMalware ? 'rgba(229, 72, 77, 0.2)' : 'rgba(198, 255, 0, 0.1)', color: isMalware ? '#FFB4AB' : '#C6FF00', fontSize: 9, fontWeight: 700 }}>
-                              {isMalware ? 'QUARANTINE' : 'EXTRACTED'}
+                            <span style={{ color: ARTIFACT_STATUS_COLORS[state], fontSize: 11, fontWeight: 700, textTransform: 'uppercase' }} title={art.extraction_error || undefined}>
+                              {state}
                             </span>
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             {art.has_file ? (
                               <button
                                 type="button"
+                                aria-label={`Download ${rawName}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setQuarantineModalArtifact(art);
@@ -794,7 +891,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                                   color: '#C6FF00',
                                   padding: '3px 8px',
                                   borderRadius: 4,
-                                  fontSize: 10,
+                                  fontSize: 11,
                                   fontWeight: 600,
                                   cursor: 'pointer',
                                 }}
@@ -802,7 +899,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                                 Download
                               </button>
                             ) : (
-                              <span style={{ color: '#777F89', fontSize: 10 }}>metadata only</span>
+                              <span style={{ color: '#8B93A0', fontSize: 11 }}>no file</span>
                             )}
                           </td>
                         </tr>
@@ -811,6 +908,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                   </tbody>
                 </table>
               </div>
+              {emptyCollection && <Empty>{EMPTY_HINTS.artifacts}</Empty>}
 
               {hasMore && (
                 <button className="analysis-load-more" type="button" onClick={loadMore} disabled={loadingMore}>
@@ -840,7 +938,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <div style={{ background: '#0D0E10', border: '1px solid #343537', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontSize: 12, fontWeight: 700, color: '#FFFFFF' }}>{detail?.metrics_summary?.iocs?.total ?? selectedRun?.ioc_count ?? 0} IOCs</span>
-                    <span style={{ fontSize: 9, color: '#8D9479', textTransform: 'uppercase' }}>DETECTED</span>
+                    <span style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase' }}>DETECTED</span>
                   </div>
                   <div style={{ background: 'rgba(229, 72, 77, 0.2)', border: '1px solid rgba(229, 72, 77, 0.5)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#FFB4AB' }}>
                     <Flag size={12} style={{ color: '#E5484D' }} />
@@ -848,13 +946,13 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                   </div>
                   <div style={{ background: '#0D0E10', border: '1px solid #343537', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontSize: 12, fontWeight: 700, color: '#C6FF00' }}>{detail?.metrics_summary?.iocs?.allowlisted ?? 0} allowlisted</span>
-                    <span style={{ fontSize: 9, color: '#8D9479', textTransform: 'uppercase' }}>SUPPRESSED</span>
+                    <span style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase' }}>SUPPRESSED</span>
                   </div>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
                   <Lock size={13} />
-                  <span>Allowlist rules managed on server</span>
+                  <span>Manage the allowlist in Settings (Alt+8). Changes apply to later analyses.</span>
                 </div>
               </div>
 
@@ -907,7 +1005,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                       cursor: 'pointer',
                     }}
                   >
-                    All (29)
+                    All ({detail?.metrics_summary?.iocs?.total ?? selectedRun?.ioc_count ?? 0})
                   </button>
                 </div>
 
@@ -931,7 +1029,6 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                       <th scope="col">Indicator (Defanged)</th>
                       <th scope="col">Status</th>
                       <th scope="col">Threat Intel Match</th>
-                      <th scope="col">Confidence</th>
                       <th scope="col">Added</th>
                       <th scope="col" style={{ textAlign: 'right' }}>Action</th>
                     </tr>
@@ -945,25 +1042,25 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                         <tr
                           key={ioc.id}
                           className={selectedRecord?.id === ioc.id ? 'selected' : ''}
-                          onClick={() => setSelectedRecord(ioc)}
+                          {...rowKeys(() => setSelectedRecord(ioc))}
                         >
                           <td>
-                            <span style={{ padding: '2px 6px', borderRadius: 3, background: '#1F2022', border: '1px solid #343537', color: '#8D9479', fontSize: 10, textTransform: 'uppercase' }}>
+                            <span style={{ padding: '2px 6px', borderRadius: 3, background: '#1F2022', border: '1px solid #343537', color: '#8D9479', fontSize: 11, textTransform: 'uppercase' }}>
                               {ioc.ioc_type}
                             </span>
                           </td>
                           <td>
                             <span
                               style={{ color: '#C6FF00', fontFamily: 'JetBrains Mono, monospace', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                              onClick={(e) => { e.stopPropagation(); onPivot?.(ioc.ioc_value, ioc.ioc_type); }}
+                              {...clickable((e) => { e.stopPropagation(); onPivot?.(ioc.ioc_value, ioc.ioc_type); })}
                               title="Pivot in Forensic Drawer"
                             >
                               {displayVal}
                             </span>
                           </td>
                           <td>
-                            <span style={{ padding: '2px 6px', borderRadius: 3, background: ioc.is_allowlisted ? 'rgba(198, 255, 0, 0.1)' : 'rgba(229, 72, 77, 0.2)', color: ioc.is_allowlisted ? '#C6FF00' : '#FFB4AB', fontSize: 9, fontWeight: 700 }}>
-                              {ioc.is_allowlisted ? 'ALLOWLISTED' : (isThreat ? 'THREAT ACTIVE' : 'OPEN')}
+                            <span style={{ padding: '2px 6px', borderRadius: 3, background: ioc.is_allowlisted ? 'rgba(198, 255, 0, 0.1)' : 'rgba(229, 72, 77, 0.2)', color: ioc.is_allowlisted ? '#C6FF00' : '#FFB4AB', fontSize: 11, fontWeight: 700 }}>
+                              {ioc.is_allowlisted ? 'ALLOWLISTED' : (isThreat ? 'INTEL MATCH' : 'OPEN')}
                             </span>
                           </td>
                           <td>
@@ -973,11 +1070,8 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                                   || (Array.isArray(ioc.threat_intel_match?.providers)
                                     ? ioc.threat_intel_match.providers.map((p) => p.provider).filter(Boolean).join(' & ')
                                     : 'Threat intel match'))
-                                : 'No public feed hit'}
+                                : 'No intel match recorded'}
                             </span>
-                          </td>
-                          <td>
-                            <span style={{ color: '#8B93A0', fontWeight: 600 }}>—</span>
                           </td>
                           <td>{stamp(ioc.created_at)}</td>
                           <td style={{ textAlign: 'right' }}>
@@ -995,6 +1089,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                   </tbody>
                 </table>
               </div>
+              {emptyCollection && <Empty>{EMPTY_HINTS.iocs}</Empty>}
 
               {hasMore && (
                 <button className="analysis-load-more" type="button" onClick={loadMore} disabled={loadingMore}>
@@ -1038,16 +1133,17 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                     <strong style={{ color: '#FFFFFF' }}>Passive signature detection.</strong> A match indicates traffic matches an exploit signature pattern; it does not confirm the target host was successfully compromised.
                   </div>
                 </div>
-                <span style={{ fontSize: 10, fontFamily: "'JetBrains Mono', monospace", color: '#8D9479', background: '#0D0E10', border: '1px solid #262B32', padding: '2px 6px', borderRadius: 4 }}>
-                  RULESET: ET-OPEN 2026.05
+                <span style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#8D9479', background: '#0D0E10', border: '1px solid #262B32', padding: '2px 6px', borderRadius: 4 }}>
+                  {detail?.engines?.ruleset || 'Built-in signatures'}
                 </span>
               </div>
 
               {/* Match Cards List */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 {collectionItems.map((cve) => {
-                  const isCrit = (cve.cvss_score ?? 10) >= 9.0;
-                  const scoreFormatted = cve.cvss_score != null ? Number(cve.cvss_score).toFixed(1) : '10.0';
+                  const isCrit = cve.severity === 'critical';
+                  const scoreFormatted = cve.cvss_score != null ? Number(cve.cvss_score).toFixed(1) : '—';
+                  const matched = cve.matched_data || {};
 
                   return (
                     <div
@@ -1075,7 +1171,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                               minWidth: 54,
                             }}
                           >
-                            <span style={{ fontSize: 9, color: '#8D9479', textTransform: 'uppercase', display: 'block' }}>CVSS v3.1</span>
+                            <span style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase', display: 'block' }}>CVSS</span>
                             <span style={{ fontSize: 22, fontWeight: 800, color: isCrit ? '#E5484D' : '#F5A524', fontFamily: "'JetBrains Mono', monospace" }}>
                               {scoreFormatted}
                             </span>
@@ -1085,48 +1181,47 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                               <span
                                 style={{ fontSize: 16, fontWeight: 700, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace", cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                                onClick={() => onPivot?.(cve.cve_id, 'CVE')}
+                                {...clickable(() => onPivot?.(cve.cve_id, 'CVE'))}
                                 title="Correlate in Pivot Forensic Drawer"
                               >
                                 {cve.cve_id}
                               </span>
-                              <span style={{ padding: '2px 6px', borderRadius: 4, background: isCrit ? 'rgba(229, 72, 77, 0.2)' : 'rgba(245, 165, 36, 0.2)', color: isCrit ? '#FFB4AB' : '#F5A524', fontSize: 10, fontWeight: 700, textTransform: 'uppercase' }}>
-                                {cve.severity || 'CRITICAL'}
+                              <span style={{ padding: '2px 6px', borderRadius: 4, background: isCrit ? 'rgba(229, 72, 77, 0.2)' : 'rgba(245, 165, 36, 0.2)', color: isCrit ? '#FFB4AB' : '#F5A524', fontSize: 11, fontWeight: 700, textTransform: 'uppercase' }}>
+                                {cve.severity || 'unrated'}
                               </span>
                             </div>
                             <div style={{ fontSize: 13, color: '#E3E2E5', marginTop: 3 }}>
-                              {cve.description || 'Remote code execution via payload exploitation signature'}
+                              {cve.description || matched.title || 'No description recorded'}
                             </div>
                           </div>
                         </div>
 
-                        <span style={{ fontSize: 10, padding: '3px 8px', borderRadius: 4, background: '#0D0E10', border: '1px solid #343537', color: '#F5A524', fontFamily: "'JetBrains Mono', monospace" }}>
-                          Confidence: {cve.confidence || 'high'}
-                        </span>
-                      </div>
-
-                      {/* Vector String */}
-                      <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '6px 10px', fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#8B93A0' }}>
-                        <span style={{ color: '#8D9479', textTransform: 'uppercase', marginRight: 8 }}>Vector:</span>
-                        <span style={{ color: '#FFFFFF', userSelect: 'all' }}>
-                          CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H
+                        <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 4, background: '#0D0E10', border: '1px solid #343537', color: '#F5A524', fontFamily: "'JetBrains Mono', monospace" }}>
+                          Confidence: {cve.confidence || '—'}
                         </span>
                       </div>
 
                       {/* Evidence Chips */}
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11, fontFamily: "'JetBrains Mono', monospace" }}>
                         <span style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '3px 8px', color: '#8B93A0' }}>
-                          Match Type: <strong style={{ color: '#FFFFFF' }}>{cve.match_type || 'Payload Signature'}</strong>
+                          Match Type: <strong style={{ color: '#FFFFFF' }}>{cve.match_type || '—'}</strong>
                         </span>
-                        <span style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '3px 8px', color: '#8B93A0' }}>
-                          Rule: <strong style={{ color: '#C6FF00' }}>Suricata sid:2034647 (ET EXPLOIT)</strong>
-                        </span>
+                        {matched.title && (
+                          <span style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '3px 8px', color: '#8B93A0' }}>
+                            Signature: <strong style={{ color: '#C6FF00' }}>{matched.title}</strong>
+                          </span>
+                        )}
                       </div>
+                      {matched.matched_sample && (
+                        <pre style={{ margin: 0, background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '6px 10px', fontSize: 11, color: '#FFB4AB', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                          {matched.matched_sample}
+                        </pre>
+                      )}
 
                       {/* Card Footer */}
                       <div style={{ borderTop: '1px solid #262B32', paddingTop: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: 10, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
-                          Identified in stream reassembly
+                        <span style={{ fontSize: 11, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
+                          {matched.location ? `Matched in ${matched.location}` : 'Match location not recorded'}
                         </span>
                         <button
                           type="button"
@@ -1153,6 +1248,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
                   );
                 })}
               </div>
+              {emptyCollection && <Empty>{EMPTY_HINTS.cve_matches}</Empty>}
 
               {hasMore && (
                 <button className="analysis-load-more" type="button" onClick={loadMore} disabled={loadingMore}>
@@ -1177,6 +1273,7 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
 
       {/* ARTIFACT QUARANTINE HAZARD MODAL (Frame 02) */}
       <ArtifactQuarantineModal
+        key={quarantineModalArtifact?.id || 'closed'}
         isOpen={Boolean(quarantineModalArtifact)}
         onClose={() => setQuarantineModalArtifact(null)}
         artifact={quarantineModalArtifact}

@@ -14,6 +14,12 @@ from models.node import MonitoredNode
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict
 
+from uuid import NAMESPACE_URL, uuid5
+
+from models.threshold import SystemAlertThreshold
+from services.anomaly import CONTEXT_RULES
+from workers.pcap_pipeline import CVE_SIGNATURES
+
 router = APIRouter(prefix="/events", tags=["Fleet events"])
 
 
@@ -127,7 +133,8 @@ async def list_fleet_events(
         event = alerts.get(key["id"]) if key["event_type"] == "alert" else anomalies.get(key["id"])
         if key["event_type"] == "alert" and event:
             item.update({"severity": event.status, "alert_name": event.alert_name, "chart": event.chart,
-                         "value": event.value, "units": event.units, "investigation_id": event.investigation_id})
+                         "value": event.value, "units": event.units, "investigation_id": event.investigation_id,
+                         "acknowledged_at": event.acknowledged_at.isoformat() if event.acknowledged_at else None})
         elif event:
             item.update({"max_score": event.max_score, "contexts": event.contexts,
                          "scores": event.scores, "investigation_id": event.investigation_id})
@@ -150,25 +157,44 @@ async def list_fleet_events(
         "next_cursor": next_cursor,
     }
 
-DETECTION_RULES = [
-    {"id": "rule_cpu_high", "name": "CPU Utilization Critical", "category": "system", "chart": "system.cpu", "severity": "CRITICAL", "condition": "> 90%", "enabled": True, "description": "Triggered when CPU utilization exceeds 90% sustained for 60s"},
-    {"id": "rule_cpu_warn", "name": "CPU Utilization Warning", "category": "system", "chart": "system.cpu", "severity": "WARNING", "condition": "> 80%", "enabled": True, "description": "Triggered when CPU utilization exceeds 80% sustained for 120s"},
-    {"id": "rule_ram_crit", "name": "Memory Exhaustion Critical", "category": "system", "chart": "system.ram", "severity": "CRITICAL", "condition": "> 95%", "enabled": True, "description": "Triggered when RAM usage exceeds 95% or swap usage exceeds 80%"},
-    {"id": "rule_disk_crit", "name": "Disk Partition Full", "category": "storage", "chart": "disk.space", "severity": "CRITICAL", "condition": "> 92%", "enabled": True, "description": "Triggered when root filesystem partition capacity exceeds 92%"},
-    {"id": "rule_net_drops", "name": "eBPF Network Sockets Drop Burst", "category": "network", "chart": "net.drops", "severity": "WARNING", "condition": "> 500 pkts/s", "enabled": True, "description": "Detects high-volume packet drops on active interfaces"},
-    {"id": "rule_c2_beacon", "name": "Suspicious External C2 Egress", "category": "connections", "chart": "net.conntrack", "severity": "CRITICAL", "condition": "Outbound port 4444/1337", "enabled": True, "description": "Detects outbound connections to unverified external IP addresses"},
-    {"id": "rule_oomkill", "name": "Cgroup Out-of-Memory Kill", "category": "processes", "chart": "proc.oom", "severity": "CRITICAL", "condition": "dmesg oom_kill > 0", "enabled": True, "description": "Detects SIGKILL dispatched to container or process by kernel OOM-killer"},
-    {"id": "rule_failed_services", "name": "Systemd Service Degraded", "category": "services", "chart": "systemd.units", "severity": "WARNING", "condition": "failed_units > 0", "enabled": True, "description": "Triggered when critical systemd daemon units enter failed state"},
-]
+# Thresholds the metrics worker evaluates on every collection (services/metrics.py).
+# A threshold stored but not listed here is shown as "not evaluated" in Settings.
+async def _detection_rules(session: AsyncSession) -> list[dict[str, Any]]:
+    stored = {row.id: row for row in (await session.execute(select(SystemAlertThreshold))).scalars()}
+    rules: list[dict[str, Any]] = []
+    for key, (category, title) in {"cpu": ("system", "Host CPU use"), "ram": ("system", "Host memory use")}.items():
+        row = stored.get(key)
+        if row is None:
+            continue
+        for severity, value in (("WARNING", row.warning_val), ("CRITICAL", row.critical_val)):
+            rules.append({
+                "id": f"threshold-{key}-{severity.lower()}", "name": f"{title} {severity.lower()}", "category": category,
+                "chart": row.chart, "severity": severity, "condition": f">= {value:g}{row.units}",
+                "description": "Checked against each collected system sample. A change of level records one alert event.",
+            })
+    for context, (_noise, minimum) in CONTEXT_RULES.items():
+        rules.append({
+            "id": f"anomaly-{context}", "name": f"Unusual {context.split('.')[1]} compared with recent history",
+            "category": "anomaly", "chart": context, "severity": "ANOMALY", "condition": f"recent level >= {minimum:g} and far above baseline",
+            "description": "Compares the last 5 minutes with the previous hours. Needs at least two such measures at once.",
+        })
+    for signature in CVE_SIGNATURES:
+        rules.append({
+            "id": f"capture-{signature['cve_id']}", "name": signature["cve_id"], "category": "capture",
+            "chart": "analysed packet captures", "severity": str(signature.get("severity", "unknown")).upper(),
+            "condition": "built-in pattern in captured traffic",
+            "description": f"{signature['title']}. A match does not prove the host was compromised.",
+        })
+    return rules
 
 
 @router.get("/rules")
-async def get_detection_rules_matrix(_role: None = Depends(require_read)) -> Dict[str, Any]:
-    return {
-        "rules": DETECTION_RULES,
-        "total_count": len(DETECTION_RULES),
-        "active_rules": len(DETECTION_RULES),
-    }
+async def get_detection_rules_matrix(
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> Dict[str, Any]:
+    rules = await _detection_rules(session)
+    return {"rules": rules, "total_count": len(rules)}
 
 
 class AcknowledgeRequest(BaseModel):
@@ -181,12 +207,49 @@ async def acknowledge_events(
     session: AsyncSession = Depends(get_session),
     _role: None = Depends(require_admin),
 ) -> Dict[str, Any]:
-    # Acknowledge selected alerts
+    now = datetime.now(timezone.utc)
+    found = (await session.execute(
+        select(AlertEvent).where(AlertEvent.id.in_(req.event_ids))
+    )).scalars().all()
+    for alert in found:
+        if alert.acknowledged_at is None:  # keep the time it was first seen
+            alert.acknowledged_at = now
+    await session.commit()
     return {
-        "acknowledged_count": len(req.event_ids),
-        "event_ids": req.event_ids,
+        "acknowledged_count": len(found),
+        "event_ids": sorted(alert.id for alert in found),
         "status": "acknowledged",
     }
+
+
+_STIX_NAMESPACE = uuid5(NAMESPACE_URL, "https://palantir.local/stix")
+
+
+def _stix_id(kind: str, key: str) -> str:
+    return f"{kind}--{uuid5(_STIX_NAMESPACE, f'{kind}:{key}')}"
+
+
+def _stix_time(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _stix_bundle(alerts: list) -> dict[str, Any]:
+    """STIX 2.1: each alert is an observed-data object pointing at a custom x-palantir-alert object."""
+    now = _stix_time(datetime.now(timezone.utc))
+    identity = {"type": "identity", "spec_version": "2.1", "id": _stix_id("identity", "palantir"),
+                "created": "2026-01-01T00:00:00.000Z", "modified": "2026-01-01T00:00:00.000Z",
+                "name": "PALANTIR", "identity_class": "system"}
+    objects: list[dict[str, Any]] = [identity]
+    for alert, hostname in alerts:
+        seen = _stix_time(alert.received_at)
+        detail = {"type": "x-palantir-alert", "spec_version": "2.1", "id": _stix_id("x-palantir-alert", str(alert.id)),
+                  "name": alert.alert_name, "chart": alert.chart, "status": alert.status, "hostname": hostname}
+        objects += [detail, {
+            "type": "observed-data", "spec_version": "2.1", "id": _stix_id("observed-data", str(alert.id)),
+            "created_by_ref": identity["id"], "created": now, "modified": now,
+            "first_observed": seen, "last_observed": seen, "number_observed": 1, "object_refs": [detail["id"]],
+        }]
+    return {"type": "bundle", "id": _stix_id("bundle", now), "objects": objects}
 
 
 @router.get("/export")
@@ -204,38 +267,7 @@ async def export_events_feed(
 
     now_iso = datetime.now(timezone.utc).isoformat()
     if format_type == "stix":
-        stix_objects = [
-            {
-                "type": "identity",
-                "spec_version": "2.1",
-                "id": "identity--palantir-soc",
-                "name": "PALANTIR Autonomous Security Operations Center",
-                "identity_class": "system",
-            }
-        ]
-        for alert, hostname in alerts:
-            stix_objects.append({
-                "type": "observed-data",
-                "spec_version": "2.1",
-                "id": f"observed-data--alert-{alert.id}",
-                "first_observed": alert.received_at.isoformat(),
-                "last_observed": alert.received_at.isoformat(),
-                "number_observed": 1,
-                "objects": {
-                    "0": {
-                        "type": "x-palantir-alert",
-                        "name": alert.alert_name,
-                        "chart": alert.chart,
-                        "status": alert.status,
-                        "hostname": hostname,
-                    }
-                },
-            })
-        return {
-            "type": "bundle",
-            "id": f"bundle--palantir-alerts-{int(datetime.now(timezone.utc).timestamp())}",
-            "objects": stix_objects,
-        }
+        return _stix_bundle(alerts)
 
     return {
         "feed_type": "palantir_alerts_feed",

@@ -1,408 +1,209 @@
-import { ArrowRight, Check, Flag, FolderArchive, HelpCircle, Info, Network, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react';
-import { formatNumber } from '../../lib/format';
+import { useState } from 'react';
+import { ArrowRight, Check, Copy } from 'lucide-react';
+import { formatDuration, formatNumber } from '../../lib/format';
+import { ENGINE_NAME, fileCheckStatus, fileResult, formatStepSeconds, intelStatus, pipelineSteps, riskReason, sessionBreakdown } from '../../lib/analysis';
+import AttentionPanel from './AttentionPanel';
 
-export default function AnalysisOverviewHero({
-  detail,
-  run,
-  onNavigateTab,
-  onPivot,
-}) {
+const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
+const MONO = { fontFamily: "'JetBrains Mono', monospace" };
+const MUTED = { color: '#8B93A0', fontSize: 12, lineHeight: 1.45 };
+const HEADING = { margin: '0 0 10px', fontSize: 13, fontWeight: 700, color: '#FFFFFF' };
+const SEVERITY = { critical: '#E5484D', high: '#E5484D', medium: '#F5A524', low: '#8D9479', info: '#4A515B' };
+const grid = (min) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${min}px), 1fr))`, gap: 12 });
+
+function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
+  const Tag = onClick ? 'button' : 'div';
+  return (
+    <Tag
+      {...(onClick ? { type: 'button', onClick, 'aria-label': `View ${label}` } : {})}
+      style={{ ...PANEL, padding: 14, textAlign: 'left', color: 'inherit', cursor: onClick ? 'pointer' : 'default', display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}
+    >
+      <span style={{ ...MUTED, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        {label}
+        {onClick && <ArrowRight size={14} style={{ color: '#C6FF00' }} aria-hidden="true" />}
+      </span>
+      <span style={{ ...MONO, fontSize: 24, fontWeight: 700, color }}>{value}</span>
+      <span style={MUTED}>{note}</span>
+    </Tag>
+  );
+}
+
+function RiskSummary({ detail }) {
+  const severity = detail?.severity;
+  const color = SEVERITY[severity?.overall_severity] || '#8D9479';
+  const score = severity?.hero_score;
+  return (
+    <section aria-label="Risk summary" style={{ ...PANEL, borderLeft: `4px solid ${color}`, display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
+      <div style={{ textAlign: 'center', minWidth: 92 }}>
+        <div style={{ ...MONO, fontSize: 36, fontWeight: 800, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</div>
+        <div style={MUTED}>risk out of 100</div>
+      </div>
+      <div style={{ flex: 1, minWidth: 220 }}>
+        <span style={{ ...MONO, fontSize: 12, fontWeight: 700, padding: '2px 8px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', textTransform: 'uppercase' }}>
+          {severity?.overall_severity || 'not scored'}
+        </span>
+        <p style={{ margin: '8px 0 0', color: '#E3E2E5', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
+      </div>
+    </section>
+  );
+}
+
+function Reasons({ detail, onOpen }) {
+  const factors = detail?.severity?.top_risk_factors || [];
+  const row = (factor) => (
+    <li key={factor.title} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderTop: '1px solid #1F2022' }}>
+      <span style={{ ...MONO, fontSize: 12, minWidth: 40, textAlign: 'right', color: factor.points ? SEVERITY[factor.severity] || '#F5A524' : '#8B93A0' }}>
+        {factor.points ? `+${factor.points}` : '0'}
+      </span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.5, color: factor.points ? '#FFFFFF' : '#BFC7D5', overflowWrap: 'anywhere' }}>{factor.title}</span>
+      <button type="button" className="btn sm" aria-label={`View: ${factor.title}`} onClick={() => onOpen(factor.target_tab)} style={{ flexShrink: 0 }}>View</button>
+    </li>
+  );
+  const scored = factors.filter((f) => f.points > 0);
+  const context = factors.filter((f) => !f.points);
+  const list = { listStyle: 'none', margin: 0, padding: 0 };
+  return (
+    <section style={PANEL}>
+      <h3 style={HEADING}>How the score was reached</h3>
+      {scored.length ? <ul style={list}>{scored.map(row)}</ul> : <p style={MUTED}>No factor added points.</p>}
+      {context.length > 0 && (
+        <>
+          <h4 style={{ ...MUTED, margin: '14px 0 4px', fontWeight: 700 }}>Also observed (adds no points)</h4>
+          <ul style={list}>{context.map(row)}</ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#BFC7D5' };
+
+function FileChecks({ check }) {
+  if (!check.files.length) return null;
+  return (
+    <section style={PANEL} aria-label="Rebuilt file checks">
+      <h3 style={HEADING}>Rebuilt files checked by hash</h3>
+      <p style={{ ...MUTED, margin: '0 0 6px' }}>{check.note}</p>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {check.files.map((file) => (
+          <li key={file.sha256} style={{ padding: '8px 0', borderTop: '1px solid #1F2022' }}>
+            <div style={{ fontSize: 12, color: '#FFFFFF', overflowWrap: 'anywhere' }}>{file.name}</div>
+            <code style={{ ...MONO, fontSize: 11, color: '#8B93A0', overflowWrap: 'anywhere' }}>{file.sha256}</code>
+            {Object.entries(file.results).map(([service, result]) => {
+              const shown = fileResult(result);
+              return (
+                <div key={service} style={{ fontSize: 12, lineHeight: 1.6, color: TONE[shown.tone] }}>
+                  {service}: <strong>{shown.label}</strong>{shown.detail ? ` · ${shown.detail}` : ''}{result.label ? ` · ${result.label}` : ''}
+                  {result.link && <> · <a href={result.link} target="_blank" rel="noreferrer noopener" style={{ color: '#22D3EE' }}>report</a></>}
+                </div>
+              );
+            })}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function CaptureFacts({ detail }) {
+  const [copied, setCopied] = useState(false);
   const scope = detail?.scope || {};
-  const engines = detail?.engines || {};
-  const metrics = detail?.metrics_summary || {};
-  const severity = detail?.severity || {};
-  const durations = detail?.step_durations || {};
+  const capture = detail?.capture_summary;
+  const facts = [
+    ['Capture file', scope.filename || '—'],
+    ['Stored size', scope.size_formatted || '—'],
+    ['Time covered', scope.capture_duration_seconds != null ? formatDuration(scope.capture_duration_seconds * 1000) : '—'],
+    ['Packets analysed', capture ? formatNumber(capture.packets_analysed, 0) : '—'],
+    ['Packet length kept', capture?.truncated_packets ? `cut at ${scope.snaplen} bytes` : capture ? 'whole packets' : scope.snaplen ? `${scope.snaplen} bytes` : '—'],
+  ];
+  return (
+    <section style={PANEL}>
+      <h3 style={HEADING}>About this capture</h3>
+      <dl style={{ ...grid(190), margin: 0 }}>
+        {facts.map(([name, value]) => (
+          <div key={name} style={{ minWidth: 0 }}>
+            <dt style={MUTED}>{name}</dt>
+            <dd style={{ ...MONO, margin: '2px 0 0', fontSize: 12, color: '#FFFFFF', overflowWrap: 'anywhere' }}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p style={{ ...MUTED, margin: '12px 0 0' }}>{intelStatus(detail).text}</p>
+      {scope.sha256 && (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
+          <span style={MUTED}>SHA-256</span>
+          <code style={{ ...MONO, fontSize: 12, color: '#E3E2E5', overflowWrap: 'anywhere' }}>{scope.sha256}</code>
+          <button type="button" className="btn sm" onClick={() => { navigator.clipboard.writeText(scope.sha256); setCopied(true); setTimeout(() => setCopied(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy hash'}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
 
-  const heroScore = severity?.hero_score ?? (severity?.overall_score != null ? Math.round(Number(severity.overall_score) * 10) : null);
-  const compositeBreakdown = severity?.composite_breakdown || {};
-  const topRiskFactors = Array.isArray(severity?.top_risk_factors) ? severity.top_risk_factors : [];
-  const severityLabel = (severity?.overall_severity || 'unknown').toUpperCase();
+function Pipeline({ detail, run }) {
+  const steps = pipelineSteps({ status: run?.status, durations: detail?.step_durations });
+  const skippedIntel = !(detail?.intel_sources || []).length;
+  return (
+    <details style={PANEL}>
+      <summary style={{ cursor: 'pointer', fontSize: 13, color: '#FFFFFF', fontWeight: 700 }}>
+        Analysis steps · {(run?.status || detail?.status || '—')}
+        <span style={{ ...MUTED, fontWeight: 400 }}> · total {detail?.duration_seconds != null ? `${detail.duration_seconds}s` : '—'}</span>
+      </summary>
+      <ol style={{ ...grid(240), listStyle: 'none', padding: 0, margin: '12px 0 0' }}>
+        {steps.map((step, index) => (
+          <li key={step.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12, color: '#E3E2E5' }}>
+            <span>{index + 1}. {step.label}</span>
+            <span style={{ ...MONO, color: '#8D9479' }}>
+              {step.key === 'enrich_iocs' && skippedIntel && step.state === 'done' ? 'no source' : step.state === 'done' ? formatStepSeconds(step.seconds) : 'not recorded'}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p style={{ ...MUTED, marginBottom: 0 }}>
+        {detail?.engines?.display_string || ENGINE_NAME}{detail?.engines?.ruleset ? ` · ${detail.engines.ruleset}` : ''}
+      </p>
+    </details>
+  );
+}
+
+export default function AnalysisOverviewHero({ detail, run, onNavigateTab }) {
+  if (!detail) return null;
+  const metrics = detail.metrics_summary || {};
+  const seen = detail.highlights || {};
+  const intel = intelStatus(detail);
+  const fileCheck = fileCheckStatus(detail);
+  const cves = metrics.cve_matches?.total ?? 0;
+  const threats = metrics.iocs?.threats ?? 0;
+  const open = (tab, view) => onNavigateTab?.(tab, view);
+  const count = (value) => formatNumber(value ?? 0, 0);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, fontFamily: "'Space Grotesk', sans-serif" }}>
-      {/* Forensic Scope Metadata Line */}
-      <div
-        style={{
-          padding: '8px 12px',
-          background: '#0D0E10',
-          borderLeft: '3px solid #C6FF00',
-          borderRadius: 4,
-          fontSize: 11,
-          fontFamily: "'JetBrains Mono', monospace",
-          color: '#8D9479',
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 12,
-        }}
-      >
-        <span style={{ color: '#FFFFFF', fontWeight: 600, textTransform: 'uppercase' }}>Forensic Scope:</span>
-        <span style={{ color: '#C6FF00', fontWeight: 600 }}>{scope.filename || '—'}</span>
-        <span style={{ color: '#343537' }}>·</span>
-        <span style={{ color: '#E3E2E5' }}>{scope.size_formatted || '—'}</span>
-        <span style={{ color: '#343537' }}>·</span>
-        <span style={{ color: '#E3E2E5' }}>{scope.capture_duration_seconds != null ? `${scope.capture_duration_seconds}s capture` : 'duration —'}</span>
-        <span style={{ color: '#343537' }}>·</span>
-        <span style={{ color: '#8D9479' }}>SHA256: <span style={{ color: '#BFC7D5', userSelect: 'all' }}>{scope.sha256 || '—'}</span></span>
-        <span style={{ color: '#343537' }}>·</span>
-        <span style={{ color: '#8D9479' }}>Snaplen: <span style={{ color: '#F5A524' }}>{scope.snaplen != null ? `${scope.snaplen}B` : '—'}</span></span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, fontFamily: "'Space Grotesk', sans-serif" }}>
+      <RiskSummary detail={detail} />
+
+      <div style={grid(190)}>
+        <Stat label="Attack signatures" value={count(cves)} color={cves ? '#E5484D' : '#FFFFFF'} note={cves ? (metrics.cve_matches.top_cves || [])[0] : 'No built-in CVE signature matched'} onClick={() => open('cve_matches')} />
+        <Stat label="Malware file check" value={fileCheck.value} color={fileCheck.tone === 'muted' ? '#FFFFFF' : TONE[fileCheck.tone]} note={fileCheck.note} onClick={() => open('artifacts')} />
+        <Stat label="Threat lists and intel" value={intel.checked ? count(threats) : '—'} color={threats ? '#E5484D' : '#FFFFFF'} note={intel.short} onClick={() => open('iocs')} />
+        <Stat label="HTTP requests" value={count(seen.http_requests)} note={seen.local_http_requests ? `plus ${count(seen.local_http_requests)} from PALANTIR itself` : 'Unencrypted HTTP only'} onClick={() => open('http', 'all')} />
+        <Stat label="Rebuilt files" value={count(seen.files_recovered)} color={seen.files_recovered ? '#C6FF00' : '#FFFFFF'} note="Downloadable from HTTP transfers" onClick={() => open('http', 'files')} />
       </div>
 
-      {/* Top Row: Risk Assessment Split ~60% Left, Pipeline ~40% Right */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: 16 }}>
-        {/* Left: Composite Risk Assessment */}
-        <div style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 18, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #262B32', paddingBottom: 10, marginBottom: 16 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ShieldCheck size={18} style={{ color: '#C6FF00' }} />
-                <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#FFFFFF', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                  Composite Risk Assessment
-                </h3>
-              </div>
-              <span style={{ fontSize: 10, fontFamily: "'JetBrains Mono', monospace", background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '2px 8px', color: '#8D9479' }}>
-                Run #{run?.run_id ? run.run_id.slice(0, 8) : '—'} {engines.engine_version || engines.display_string || ''}
-              </span>
-            </div>
+      <AttentionPanel detail={detail} onOpen={open} />
 
-            {/* Hero Score Display */}
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
-                <span style={{ fontSize: 44, fontWeight: 800, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace", lineHeight: 1 }}>
-                  {heroScore != null ? heroScore : '—'}
-                </span>
-                <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '2px 8px', borderRadius: 4, background: 'rgba(229, 72, 77, 0.2)', border: '1px solid rgba(229, 72, 77, 0.5)', color: '#FFB4AB', fontSize: 11, fontWeight: 700 }}>
-                    <ShieldAlert size={13} style={{ color: '#E5484D' }} />
-                    <span>{severityLabel}</span>
-                  </div>
-                  <span style={{ fontSize: 11, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace", marginTop: 4 }}>
-                    {heroScore != null ? `Score ${heroScore} / 100` : 'No severity score yet'}
-                  </span>
-                </div>
-              </div>
+      <FileChecks check={fileCheck} />
 
-              <div style={{ textAlign: 'right' }}>
-                <span style={{ fontSize: 9, color: '#8D9479', textTransform: 'uppercase', display: 'block', fontFamily: "'JetBrains Mono', monospace" }}>
-                  Assessment Mode
-                </span>
-                <span style={{ fontSize: 12, fontWeight: 600, color: '#C6FF00' }}>
-                  {engines.assessment_mode || 'Composite'}
-                </span>
-              </div>
-            </div>
-
-            {/* Composite Stacked Bar */}
-            <div style={{ marginBottom: 18 }}>
-              <div style={{ width: '100%', height: 8, borderRadius: 4, overflow: 'hidden', display: 'flex', background: '#0D0E10', border: '1px solid #262B32', marginBottom: 8 }}>
-                <div style={{ width: `${compositeBreakdown.cvss?.weight_pct || 0}%`, height: '100%', background: '#E5484D' }} title="CVSS" />
-                <div style={{ width: `${compositeBreakdown.iocs?.weight_pct || 0}%`, height: '100%', background: '#F5A524' }} title="IOCs" />
-                <div style={{ width: `${compositeBreakdown.anomalies?.weight_pct || 0}%`, height: '100%', background: '#8D9479' }} title="Anomalies" />
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, fontSize: 10, fontFamily: "'JetBrains Mono', monospace" }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: '#E5484D' }} />
-                  <span style={{ color: '#8B93A0' }}>CVSS {compositeBreakdown.cvss?.weight_pct ?? '—'}% wt:</span>
-                  <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{compositeBreakdown.cvss?.points ?? '—'} pts</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: '#F5A524' }} />
-                  <span style={{ color: '#8B93A0' }}>IOCs {compositeBreakdown.iocs?.weight_pct ?? '—'}% wt:</span>
-                  <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{compositeBreakdown.iocs?.points ?? '—'} pts</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: '#8D9479' }} />
-                  <span style={{ color: '#8B93A0' }}>Anomalies {compositeBreakdown.anomalies?.weight_pct ?? '—'}%:</span>
-                  <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{compositeBreakdown.anomalies?.points ?? '—'} pts</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Top Risk Factors */}
-            <div style={{ borderTop: '1px solid #262B32', paddingTop: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: '#FFFFFF', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                  Top Risk Factors
-                </span>
-                <span style={{ fontSize: 10, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
-                  Ordered by vector weight
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {topRiskFactors.length === 0 && (
-                  <div style={{ padding: '8px 12px', background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, color: '#8D9479', fontSize: 12 }}>
-                    No risk factors recorded for this run.
-                  </div>
-                )}
-                {topRiskFactors.map((factor, idx) => {
-                  const isCrit = factor.severity === 'critical';
-                  const isHigh = factor.severity === 'high';
-                  const toneBg = isCrit ? 'rgba(229, 72, 77, 0.2)' : isHigh ? 'rgba(245, 165, 36, 0.15)' : 'rgba(141, 148, 121, 0.15)';
-                  const toneColor = isCrit ? '#FFB4AB' : isHigh ? '#F5A524' : '#C3CAAC';
-
-                  return (
-                    <div
-                      key={idx}
-                      style={{
-                        padding: '8px 12px',
-                        background: '#0D0E10',
-                        border: '1px solid #262B32',
-                        borderRadius: 4,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <span style={{ padding: '2px 6px', borderRadius: 3, background: toneBg, color: toneColor, fontSize: 9, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", textTransform: 'uppercase' }}>
-                          {factor.severity}
-                        </span>
-                        <span style={{ fontSize: 12, color: '#E3E2E5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {factor.title}
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: isCrit ? '#E5484D' : '#F5A524', fontFamily: "'JetBrains Mono', monospace" }}>
-                          +{factor.points} pts
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onNavigateTab?.(factor.target_tab)}
-                          style={{
-                            background: 'transparent',
-                            border: 0,
-                            color: '#C6FF00',
-                            fontSize: 11,
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 2,
-                          }}
-                        >
-                          <span>View</span>
-                          <ArrowRight size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Pipeline Stepper */}
-        <div style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 18, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #262B32', paddingBottom: 10, marginBottom: 16 }}>
-              <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#FFFFFF', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                Analysis Pipeline
-              </h3>
-              <span style={{ fontSize: 10, fontWeight: 700, background: 'rgba(198, 255, 0, 0.1)', border: '1px solid rgba(198, 255, 0, 0.3)', color: '#C6FF00', padding: '2px 8px', borderRadius: 4, fontFamily: "'JetBrains Mono', monospace" }}>
-                {(run?.status || detail?.status || '—').toUpperCase()}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {[
-                { title: '1. Validate capture', sub: 'PCAP header validation', dur: durations.validate != null ? `${durations.validate}s` : '—' },
-                { title: '2. Extract flows', sub: `${metrics.flows?.total ?? 0} flows indexed`, dur: durations.extract_flows != null ? `${durations.extract_flows}s` : '—' },
-                { title: '3. Reassemble sessions & artifacts', sub: `${metrics.sessions?.total ?? 0} TCP streams`, dur: durations.reassemble_sessions != null ? `${durations.reassemble_sessions}s` : '—' },
-                { title: '4. Extract / enrich IOCs', sub: `${metrics.iocs?.total ?? 0} indicators`, dur: durations.extract_iocs != null ? `${durations.extract_iocs}s` : '—' },
-                { title: '5. Match CVE signatures', sub: engines.ruleset || 'Signature scan', dur: durations.match_cve != null ? `${durations.match_cve}s` : '—' },
-                { title: '6. Score severity', sub: 'Composite risk score', dur: durations.score_severity != null ? `${durations.score_severity}s` : '—' },
-              ].map((step, idx) => (
-                <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <div style={{ width: 20, height: 20, borderRadius: '50%', background: '#0D0E10', border: '1px solid #C6FF00', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#C6FF00' }}>
-                      <Check size={12} strokeWidth={3} />
-                    </div>
-                    <div>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF' }}>{step.title}</div>
-                      <div style={{ fontSize: 10, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>{step.sub}</div>
-                    </div>
-                  </div>
-                  <span style={{ fontSize: 10, color: '#C6FF00', fontFamily: "'JetBrains Mono', monospace", background: '#0D0E10', border: '1px solid #262B32', padding: '2px 6px', borderRadius: 3 }}>
-                    {step.dur}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ borderTop: '1px solid #262B32', paddingTop: 10, marginTop: 14, display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
-            <span>Pipeline execution finalized</span>
-            <span style={{ color: '#FFFFFF' }}>Total runtime: <strong style={{ color: '#C6FF00' }}>{detail?.duration_seconds != null ? `${detail.duration_seconds}s` : '—'}</strong></span>
-          </div>
-        </div>
+      <div style={grid(190)}>
+        <Stat label="Flows" value={count(metrics.flows?.total)} note={`${metrics.flows?.tcp ?? 0} TCP · ${metrics.flows?.udp ?? 0} UDP · ${metrics.flows?.icmp ?? 0} ICMP`} onClick={() => open('connections')} />
+        <Stat label="TCP sessions" value={count(metrics.sessions?.total)} note={sessionBreakdown(metrics.sessions)} onClick={() => open('sessions')} />
+        <Stat label="Artifacts" value={count(metrics.artifacts?.total)} note={`${metrics.artifacts?.http_requests ?? 0} HTTP requests · ${metrics.artifacts?.http_responses ?? 0} responses · ${metrics.artifacts?.dns ?? 0} DNS · ${metrics.artifacts?.tls_records ?? 0} TLS handshake records`} onClick={() => open('artifacts')} />
+        <Stat label="Indicators" value={count(metrics.iocs?.total)} note={`Addresses, domains, URLs and hashes · ${metrics.iocs?.allowlisted ?? 0} allowlisted`} onClick={() => open('iocs')} />
       </div>
 
-      {/* Row 2: Five Metric Quick-Jump Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 12 }}>
-        {/* Tile 1: Flows */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab?.('flows')}
-          aria-label="View flows"
-          style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer', textAlign: 'left', color: 'inherit', minHeight: 44 }}
-        >
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#8D9479', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Flows</span>
-              <Network size={16} style={{ color: '#8D9479' }} />
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 800, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace", margin: '4px 0' }}>
-              {formatNumber(metrics.flows?.total ?? 0, 0)}
-            </div>
-            <div style={{ fontSize: 10, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
-              {metrics.flows?.tcp ?? 0} TCP · {metrics.flows?.udp ?? 0} UDP · {metrics.flows?.icmp ?? 0} ICMP
-            </div>
-          </div>
-          <div style={{ borderTop: '1px solid #1F2022', paddingTop: 8, marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }}>
-            <span style={{ color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>Protocol split</span>
-            <span style={{ color: '#C6FF00', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 2 }}>View <ArrowRight size={10} /></span>
-          </div>
-        </button>
-
-        {/* Tile 2: Sessions */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab?.('sessions')}
-          aria-label="View sessions"
-          style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer', textAlign: 'left', color: 'inherit', minHeight: 44 }}
-        >
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#8D9479', textTransform: 'uppercase', letterSpacing: '0.05em' }}>TCP Sessions</span>
-              <RefreshCw size={15} style={{ color: '#8D9479' }} />
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 800, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace", margin: '4px 0' }}>
-              {formatNumber(metrics.sessions?.total ?? 0, 0)}
-            </div>
-            <div style={{ fontSize: 10, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
-              {metrics.sessions?.closed ?? 0} closed · {metrics.sessions?.reset ?? 0} reset (RST)
-            </div>
-          </div>
-          <div style={{ borderTop: '1px solid #1F2022', paddingTop: 8, marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }}>
-            <span style={{ color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>Avg life: {metrics.sessions?.avg_life || '—'}</span>
-            <span style={{ color: '#C6FF00', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 2 }}>View <ArrowRight size={10} /></span>
-          </div>
-        </button>
-
-        {/* Tile 3: Artifacts */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab?.('artifacts')}
-          aria-label="View artifacts"
-          style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer', textAlign: 'left', color: 'inherit', minHeight: 44 }}
-        >
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#8D9479', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Artifacts</span>
-              <FolderArchive size={16} style={{ color: '#8D9479' }} />
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 800, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace", margin: '4px 0' }}>
-              {formatNumber(metrics.artifacts?.total ?? 0, 0)}
-            </div>
-            <div style={{ fontSize: 10, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
-              {metrics.artifacts?.http ?? 0} HTTP · {metrics.artifacts?.certs ?? 0} certs · {metrics.artifacts?.other ?? 0} other
-            </div>
-          </div>
-          <div style={{ borderTop: '1px solid #1F2022', paddingTop: 8, marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }}>
-            <span style={{ color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>Total: {metrics.artifacts?.total_bytes_formatted || '—'}</span>
-            <span style={{ color: '#C6FF00', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 2 }}>View <ArrowRight size={10} /></span>
-          </div>
-        </button>
-
-        {/* Tile 4: IOCs */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab?.('iocs')}
-          aria-label="View IOCs"
-          style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer', textAlign: 'left', color: 'inherit', minHeight: 44 }}
-        >
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#8D9479', textTransform: 'uppercase', letterSpacing: '0.05em' }}>IOCs</span>
-              <ShieldAlert size={16} style={{ color: '#E5484D' }} />
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 800, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace", margin: '4px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>{formatNumber(metrics.iocs?.total ?? 0, 0)}</span>
-              <span style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(229, 72, 77, 0.2)', border: '1px solid rgba(229, 72, 77, 0.5)', color: '#FFB4AB' }}>
-                {metrics.iocs?.threats ?? 0} threats
-              </span>
-            </div>
-            <div style={{ fontSize: 10, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
-              {metrics.iocs?.allowlisted ?? 0} allowlisted
-            </div>
-          </div>
-          <div style={{ borderTop: '1px solid #1F2022', paddingTop: 8, marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }}>
-            <span style={{ color: '#E5484D', fontFamily: "'JetBrains Mono', monospace" }}>{(metrics.iocs?.threats ?? 0) > 0 ? 'Threat intel hits' : 'No intel hits'}</span>
-            <span style={{ color: '#C6FF00', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 2 }}>View <ArrowRight size={10} /></span>
-          </div>
-        </button>
-
-        {/* Tile 5: CVE Matches */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab?.('cve_matches')}
-          aria-label="View CVE matches"
-          style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer', textAlign: 'left', color: 'inherit', minHeight: 44 }}
-        >
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#8D9479', textTransform: 'uppercase', letterSpacing: '0.05em' }}>CVE Matches</span>
-              <TriangleAlert size={16} style={{ color: '#E5484D' }} />
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 800, color: '#E5484D', fontFamily: "'JetBrains Mono', monospace", margin: '4px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>{formatNumber(metrics.cve_matches?.total ?? 0, 0)}</span>
-              {(metrics.cve_matches?.total ?? 0) > 0 && (
-                <span style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(229, 72, 77, 0.2)', border: '1px solid rgba(229, 72, 77, 0.5)', color: '#FFB4AB' }}>
-                  Confirmed
-                </span>
-              )}
-            </div>
-            <div style={{ fontSize: 10, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace", lineHeight: 1.3 }}>
-              {(metrics.cve_matches?.top_cves || []).length
-                ? (metrics.cve_matches.top_cves.slice(0, 2).map((c) => <span key={c}>{c}<br /></span>))
-                : 'No CVE matches'}
-            </div>
-          </div>
-          <div style={{ borderTop: '1px solid #1F2022', paddingTop: 8, marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }}>
-            <span style={{ color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>Signature scan</span>
-            <span style={{ color: '#C6FF00', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 2 }}>View <ArrowRight size={10} /></span>
-          </div>
-        </button>
-      </div>
-
-      {/* Bottom Engine Disclaimer Banner */}
-      <div
-        style={{
-          background: '#0D0E10',
-          border: '1px solid #262B32',
-          borderRadius: 6,
-          padding: '10px 14px',
-          fontSize: 11,
-          fontFamily: "'JetBrains Mono', monospace",
-          color: '#8D9479',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#C6FF00' }} />
-          <span>{engines.display_string || 'Suricata 7.0.2 + Zeek 6.0'} · {engines.ruleset || 'Suricata ruleset v4.12'} · Sig Rev: {engines.signature_rev || '2026.05.18-01'}</span>
-        </div>
-        <span>Parser Mode: <strong style={{ color: '#FFFFFF' }}>{engines.parser_status || 'Strict'}</strong></span>
-      </div>
+      <Reasons detail={detail} onOpen={open} />
+      <CaptureFacts detail={detail} />
+      <Pipeline detail={detail} run={run} />
     </div>
   );
 }

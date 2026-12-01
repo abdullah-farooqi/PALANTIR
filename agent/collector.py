@@ -27,6 +27,7 @@ import psutil
 import httpx
 from fastapi import Body, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
+import heartbeat
 from pcap import PCapError, PCapFileNotReady, PCapManager
 
 APP_VERSION = "0.1.0"
@@ -111,6 +112,7 @@ app = FastAPI(title="PALANTIR Linux Host Collector", version=APP_VERSION)
 
 @app.on_event("startup")
 def _start_pcap_manager() -> None:
+    _PCAP_MANAGER.start_maintenance()  # old captures expire even while capture is off
     if PCAP_ENABLED and not _PCAP_MANAGER.start():
         print(f"[palantir-collector] PCAP capture did not start: {_PCAP_MANAGER.status()['last_error']}", flush=True)
 
@@ -118,6 +120,23 @@ def _start_pcap_manager() -> None:
 @app.on_event("shutdown")
 def _stop_pcap_manager() -> None:
     _PCAP_MANAGER.stop()
+
+
+@app.on_event("startup")
+def _start_heartbeat() -> None:
+    master_url = os.getenv("PALANTIR_MASTER_URL", "").strip()
+    if not master_url:
+        return
+    if not AGENT_TOKEN:
+        print("[palantir-collector] heartbeat needs PALANTIR_AGENT_TOKEN; not started", flush=True)
+        return
+    heartbeat.start(
+        master_url=master_url, token=AGENT_TOKEN, machine_id=_host_machine_id,
+        port=int(os.getenv("PALANTIR_COLLECTOR_PORT", "20000")),
+        override=os.getenv("PALANTIR_ADVERTISE_URL", "").strip(),
+        ca_file=os.getenv("PALANTIR_MASTER_CA", "").strip(),
+        log=lambda message: print(message, flush=True),
+    )
 
 CATEGORIES = ("system", "storage", "network", "services", "processes", "connections", "containers", "vms")
 CANONICAL_CATEGORIES = (*CATEGORIES[:-1], "virtual_machines")
@@ -146,18 +165,21 @@ AGENT_STARTED_MONOTONIC = time.monotonic()
 # Packet capture is opt-in because it records network metadata and may include payload bytes.
 PCAP_ENABLED = os.getenv("PCAP_ENABLED", "0") == "1"
 PCAP_INTERFACE = os.getenv("PCAP_INTERFACE", "any")
-PCAP_SNAPLEN = int(os.getenv("PCAP_SNAPLEN", "128"))
-PCAP_ROTATION_SECONDS = int(os.getenv("PCAP_ROTATION_SECONDS", "300"))
-PCAP_MAX_FILES = int(os.getenv("PCAP_MAX_FILES", "3"))
+PCAP_SNAPLEN = int(os.getenv("PCAP_SNAPLEN", "262144"))
+PCAP_ROTATION_SECONDS = int(os.getenv("PCAP_ROTATION_SECONDS", "60"))
+PCAP_HISTORY_SECONDS = int(os.getenv("PCAP_HISTORY_SECONDS", "3600"))
+PCAP_FULL_SECONDS = min(PCAP_HISTORY_SECONDS, int(os.getenv("PCAP_FULL_SECONDS", "300")))
+PCAP_TRIM_ENABLED = os.getenv("PCAP_TRIM_ENABLED", "1") != "0"
 PCAP_MAX_SIZE_MB = int(os.getenv("PCAP_MAX_SIZE_MB", "50"))
 PCAP_FILTER_EXCLUDE = os.getenv("PCAP_FILTER_EXCLUDE", "port 20000 or port 8000")
 PCAP_STORAGE_DIR = Path(os.getenv("PCAP_STORAGE_DIR", "/var/lib/palantir-agent/pcap"))
 PCAP_COMPRESSION = os.getenv("PCAP_COMPRESSION", "zstd").strip().lower()
-PCAP_SNAPSHOT_TTL_SECONDS = int(os.getenv("PCAP_SNAPSHOT_TTL_SECONDS", "1800"))
-PCAP_MAX_ACTIVE_SNAPSHOTS = int(os.getenv("PCAP_MAX_ACTIVE_SNAPSHOTS", "3"))
+PCAP_SNAPSHOT_TTL_SECONDS = int(os.getenv("PCAP_SNAPSHOT_TTL_SECONDS", "21600"))
+PCAP_MAX_ACTIVE_SNAPSHOTS = int(os.getenv("PCAP_MAX_ACTIVE_SNAPSHOTS", "6"))
 PCAP_ALERT_SNAPLEN = min(262144, max(PCAP_SNAPLEN, int(os.getenv("PCAP_ALERT_SNAPLEN", "4096"))))
 PCAP_ALERT_WINDOW_SECONDS = min(30, max(1, int(os.getenv("PCAP_ALERT_WINDOW_SECONDS", "10"))))
-PCAP_MAX_TOTAL_SIZE_MB = max(PCAP_MAX_SIZE_MB, int(os.getenv("PCAP_MAX_TOTAL_SIZE_MB", str(PCAP_MAX_SIZE_MB * PCAP_MAX_FILES))))
+PCAP_MAX_TOTAL_SIZE_MB = int(os.getenv("PCAP_MAX_TOTAL_SIZE_MB", "300"))
+PCAP_MAX_PINNED_SIZE_MB = int(os.getenv("PCAP_MAX_PINNED_SIZE_MB", str(PCAP_MAX_TOTAL_SIZE_MB)))
 
 _CPU_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
 
@@ -465,7 +487,9 @@ _PCAP_MANAGER = PCapManager(
     interface=PCAP_INTERFACE,
     snaplen=PCAP_SNAPLEN,
     rotation_seconds=PCAP_ROTATION_SECONDS,
-    max_files=PCAP_MAX_FILES,
+    history_seconds=PCAP_HISTORY_SECONDS,
+    full_seconds=PCAP_FULL_SECONDS,
+    trim_enabled=PCAP_TRIM_ENABLED,
     max_size_mb=PCAP_MAX_SIZE_MB,
     filter_exclude=PCAP_FILTER_EXCLUDE,
     storage_dir=PCAP_STORAGE_DIR,
@@ -475,6 +499,7 @@ _PCAP_MANAGER = PCapManager(
     alert_snaplen=PCAP_ALERT_SNAPLEN,
     alert_window_seconds=PCAP_ALERT_WINDOW_SECONDS,
     max_total_bytes=PCAP_MAX_TOTAL_SIZE_MB * 1024 * 1024,
+    max_pinned_bytes=PCAP_MAX_PINNED_SIZE_MB * 1024 * 1024,
 )
 
 
@@ -2751,10 +2776,13 @@ def capture_snapshot(x_palantir_agent_token: str | None = Header(default=None)) 
 def canonical_capture_snapshot(
     trigger_type: str = Query(default="manual", pattern="^(manual|alert|anomaly)$"),
     x_palantir_agent_token: str | None = Header(default=None),
+    window_seconds: int | None = Query(default=None, ge=60, le=604800, description="Only the most recent part of the history"),
 ) -> dict[str, Any]:
     _guard_pcap(x_palantir_agent_token)
     try:
-        manifest = _PCAP_MANAGER.snapshot(trigger_type=trigger_type)
+        # A direct call (tests, scripts) leaves FastAPI's Query default object in place.
+        window = window_seconds if isinstance(window_seconds, int) else None
+        manifest = _PCAP_MANAGER.snapshot(trigger_type=trigger_type, window_seconds=window)
     except PCapError as exc:
         raise HTTPException(status_code=409, detail={"code": "snapshot_unavailable", "message": str(exc)}) from exc
     return {"schema_version": SCHEMA_VERSION, "collector_version": APP_VERSION, **manifest}

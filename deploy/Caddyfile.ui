@@ -1,0 +1,38 @@
+# Reboot-safe UI for a single-machine install (compose profile "ui").
+# This proxy adds an API token, so it is published on loopback only and refuses
+# anything that did not come from its own page.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	route {
+		# DNS rebinding: a hostile site resolving to 127.0.0.1 sends its own Host.
+		@foreign_host not host localhost 127.0.0.1 ::1
+		respond @foreign_host "Forbidden host" 403
+
+		# CSRF: other pages (including other localhost ports) send a different Origin.
+		@foreign_origin {
+			header Origin *
+			not header_regexp Origin `^http://(localhost|127\.0\.0\.1|\[::1\]):{$PALANTIR_PORT_UI}$`
+		}
+		respond @foreign_origin "Forbidden origin" 403
+
+		@cross_site header Sec-Fetch-Site cross-site
+		respond @cross_site "Forbidden cross-site request" 403
+
+		@api path /api/* /healthz
+		handle @api {
+			reverse_proxy backend:8000 {
+				header_up Authorization "Bearer {$PALANTIR_UI_TOKEN}"
+				header_up -X-Authentik-*
+			}
+		}
+		handle {
+			root * /srv
+			try_files {path} /index.html
+			file_server
+		}
+	}
+}

@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import re
 from datetime import datetime, timezone
@@ -6,7 +7,7 @@ from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import String, and_, cast, false, func, not_, or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_session
@@ -31,13 +32,15 @@ from models.pcap_analysis import (
     TcpSessions,
     PcapDetections,
 )
-from core.storage import get_storage_backend
+from core.storage import compression_for_path, get_storage_backend, validate_pcap_magic
 from workers.pcap_pipeline import start_pcap_analysis
 from services.nodes import NodeService
 from services.investigations import enqueue_investigation_async
 from services.investigations import request_pcap_evidence_for_investigation
 from services.investigations import _enqueue_pcap_transfer
+from services.timeline import timeline_for
 from services.pcap_report_pdf import build_investigation_pdf
+from services import pcap_views
 
 router = APIRouter(prefix="/investigations", tags=["Investigations"])
 logger = logging.getLogger(__name__)
@@ -77,6 +80,7 @@ class InvestigationResponse(BaseModel):
     error_message: Optional[str] = None
     summary: Optional[str] = None
     raw_output: Optional[Any] = None
+    evidence_count: int = 0
 
 
 class InvestigationEvidenceItem(BaseModel):
@@ -110,6 +114,8 @@ class InvestigationEvidenceItem(BaseModel):
     analysis_run_id: Optional[str] = None
     analysis_current_step: Optional[str] = None
     analysis_error_message: Optional[str] = None
+    # Present when older traffic was cut to fit the host's history (per-connection totals omitted here).
+    trim: Optional[Dict[str, Any]] = None
 
 
 class InvestigationEvidenceResponse(BaseModel):
@@ -185,6 +191,19 @@ def _serialize(row: AgentInvestigation) -> dict[str, Any]:
         "raw_output": row.raw_output,
     }
 
+async def _serialize_with_evidence_counts(
+    session: AsyncSession, rows: list[AgentInvestigation]
+) -> list[dict[str, Any]]:
+    counts: dict[int, int] = {}
+    if rows:
+        counts = dict((await session.execute(
+            select(InvestigationEvidence.investigation_id, func.count(InvestigationEvidence.id))
+            .where(InvestigationEvidence.investigation_id.in_([row.id for row in rows]))
+            .group_by(InvestigationEvidence.investigation_id)
+        )).all())
+    return [{**_serialize(row), "evidence_count": counts.get(row.id, 0)} for row in rows]
+
+
 def _resolve_evidence_path(storage_key: str) -> tuple[FilePath, FilePath]:
     root = settings.PCAP_STORAGE_DIR.resolve()
     file_path = (root / storage_key).resolve()
@@ -218,7 +237,7 @@ async def list_investigations(
         .limit(limit)
     )
     rows = (await session.execute(stmt)).scalars().all()
-    return [_serialize(row) for row in rows]
+    return await _serialize_with_evidence_counts(session, rows)
 
 
 @router.get("/search")
@@ -230,6 +249,8 @@ async def search_investigations(
         pattern="^(queued|running|complete|failed|cancelled)$",
     ),
     trigger_type: str | None = Query(default=None, pattern="^(manual|alert|anomaly)$"),
+    has_evidence: bool | None = None,
+    q: str | None = Query(default=None, max_length=100, description="Investigation number or host name"),
     since: datetime | None = None,
     until: datetime | None = None,
     limit: int = Query(default=50, ge=1, le=500),
@@ -257,6 +278,19 @@ async def search_investigations(
         statement = statement.where(AgentInvestigation.status == status_filter)
     if trigger_type is not None:
         statement = statement.where(AgentInvestigation.trigger_type == trigger_type)
+    needle = re.sub(r"^(inv\s*)?#\s*", "", (q or "").strip(), flags=re.IGNORECASE)
+    if needle:
+        if needle.isdigit() and int(needle) < 2**31:
+            statement = statement.where(AgentInvestigation.id == int(needle))
+        else:
+            statement = statement.where(AgentInvestigation.node_id.in_(
+                select(MonitoredNode.id).where(MonitoredNode.hostname.icontains(needle, autoescape=True))
+            ))
+    if has_evidence is not None:
+        attached = select(InvestigationEvidence.id).where(
+            InvestigationEvidence.investigation_id == AgentInvestigation.id
+        ).exists()
+        statement = statement.where(attached if has_evidence else ~attached)
     if since is not None:
         statement = statement.where(sort_time >= since.astimezone(timezone.utc))
     if until is not None:
@@ -282,23 +316,30 @@ async def search_investigations(
         "filters": {"node_id": node_id, "status": status_filter, "trigger_type": trigger_type,
                     "since": since.isoformat() if since else None,
                     "until": until.isoformat() if until else None},
-        "items": [_serialize(row) for row in page],
+        "items": await _serialize_with_evidence_counts(session, page),
         "has_more": has_more,
         "next_cursor": next_cursor,
     }
 
 
-@router.get("/{investigation_id}", response_model=InvestigationResponse)
-async def get_investigation(
-    investigation_id: int = Path(..., ge=1, description="Investigation ID"),
+@router.get("/{investigation_id}/timeline")
+async def get_investigation_timeline(
+    investigation_id: int = Path(..., ge=1),
     session: AsyncSession = Depends(get_session),
-) -> Dict[str, Any]:
-    stmt = select(AgentInvestigation).options(selectinload(AgentInvestigation.node)).where(AgentInvestigation.id == investigation_id)
-    inv = (await session.execute(stmt)).scalar_one_or_none()
-    if not inv:
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    """What happened on the host around the alert: processes, connections, captured traffic and logs."""
+    investigation = (await session.execute(
+        select(AgentInvestigation).where(AgentInvestigation.id == investigation_id)
+    )).scalar_one_or_none()
+    if investigation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found")
-
-    return _serialize(inv)
+    result = await timeline_for(session, investigation)
+    for event in result["events"]:  # host command lines and log text can carry credentials
+        event["detail"] = redact_sensitive_message(event["detail"]) or ""
+    for change in result["process_changes"]:
+        change["command"] = redact_sensitive_message(change["command"]) or ""
+    return result
 
 
 @router.get("/{investigation_id}/evidence", response_model=InvestigationEvidenceResponse)
@@ -362,6 +403,7 @@ async def list_investigation_evidence(
             "analysis_run_id": analysis.run_id if analysis else None,
             "analysis_current_step": analysis.current_step if analysis else None,
             "analysis_error_message": _safe_evidence_error(analysis.error_message) if analysis else None,
+            "trim": {k: v for k, v in row.capture_trim.items() if k != "connections"} if row.capture_trim else None,
         })
     return {"schema_version": 1, "investigation_id": investigation_id, "items": items}
 
@@ -369,6 +411,7 @@ async def list_investigation_evidence(
 @router.post("/{investigation_id}/evidence/capture", status_code=status.HTTP_202_ACCEPTED)
 async def capture_investigation_evidence(
     investigation_id: int = Path(..., ge=1),
+    history_minutes: Optional[int] = Query(None, ge=1, le=10080, description="Default: all the history the host kept"),
     session: AsyncSession = Depends(get_session),
     _role: None = Depends(require_admin),
 ) -> dict[str, Any]:
@@ -382,6 +425,7 @@ async def capture_investigation_evidence(
         node_id=investigation.node_id,
         investigation_id=investigation.id,
         trigger_type="manual",
+        window_seconds=history_minutes * 60 if history_minutes else None,
     )
     return {
         "status": "queued" if queued_files else "unavailable",
@@ -454,6 +498,76 @@ async def download_pcap_evidence(
         filename=download_name,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
+
+
+def _serialize_artifact(row: PcapArtifacts) -> dict[str, Any]:
+    metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+    return {
+        "id": row.id, "artifact_type": row.artifact_type,
+        "session_id": row.session_id, "flow_id": row.flow_id,
+        "filename": row.filename,
+        "content_type": row.content_type,
+        "detected_type": row.detected_type,
+        "content_length": row.content_length,
+        "size_bytes": row.size_bytes, "sha256": row.sha256, "md5": row.md5,
+        "is_complete": row.is_complete, "extraction_error": row.extraction_error,
+        "source_uri": row.source_uri or metadata.get("uri"),
+        "source_protocol": row.source_protocol,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "has_file": bool(row.storage_key), "max_size_exceeded": row.max_size_exceeded,
+        "metadata": row.metadata_json,
+        "captured_at": row.captured_at.isoformat() if row.captured_at else None,
+    }
+
+
+async def _analysis_aggregates(session: AsyncSession, run_id: str) -> Any:
+    """All per-run counts and sums in one round trip."""
+    collectors = await pcap_views.known_collectors(session)
+
+    def scalar(model: Any, expression: Any, *where: Any) -> Any:
+        return select(expression).where(model.run_id == run_id, *where).scalar_subquery()
+
+    def count(model: Any, *where: Any) -> Any:
+        return scalar(model, func.count(model.id), *where)
+
+    artifact_is_tls = PcapArtifacts.artifact_type.like("tls%")
+    # Matches the default view of the HTTP tab, which hides PALANTIR's own sessions.
+    not_local = or_(
+        PcapArtifacts.session_id.is_(None),
+        PcapArtifacts.session_id.not_in(pcap_views.internal_session_ids(run_id, collectors)),
+    )
+    return (await session.execute(select(
+        count(PcapFlows).label("flows"),
+        count(PcapFlows, PcapFlows.protocol == "tcp").label("flow_tcp"),
+        count(PcapFlows, PcapFlows.protocol == "udp").label("flow_udp"),
+        count(PcapFlows, PcapFlows.protocol.in_(("icmp", "icmpv6"))).label("flow_icmp"),
+        count(TcpSessions).label("sessions"),
+        count(TcpSessions, TcpSessions.state == "closed").label("sessions_closed"),
+        count(TcpSessions, TcpSessions.state == "reset").label("sessions_reset"),
+        scalar(TcpSessions, func.avg(TcpSessions.duration_seconds)).label("avg_life"),
+        count(PcapArtifacts).label("artifacts"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type.like("http%")).label("artifacts_http"),
+        count(PcapArtifacts, artifact_is_tls).label("artifacts_tls"),
+        scalar(PcapArtifacts, func.coalesce(func.sum(PcapArtifacts.size_bytes), 0)).label("artifact_bytes"),
+        count(PcapIocs).label("iocs"),
+        count(PcapIocs, PcapIocs.is_allowlisted.is_(False), PcapIocs.threat_intel_match.has_key("providers")).label("iocs_threats"),
+        count(PcapIocs, PcapIocs.is_allowlisted.is_(True)).label("iocs_allowlisted"),
+        count(PcapCveMatches).label("cve_matches"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type == "http_request", not_local).label("http_requests"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type == "http_request",
+              not_(not_local)).label("local_http_requests"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type == "http_file",
+              PcapArtifacts.storage_key.is_not(None), not_local).label("files_recovered"),
+        count(PcapFlows, pcap_views.unanswered_tcp(),
+              not_(pcap_views.internal_traffic(PcapFlows, collectors))).label("unanswered_connections"),
+        count(PcapFlows, pcap_views.internal_traffic(PcapFlows, collectors)).label("internal_flows"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type == "http_request").label("all_http_requests"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("http_response", "http_file"))).label("all_http_responses"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type.like("dns%")).label("artifacts_dns"),
+        count(TcpSessions, TcpSessions.state == "established").label("sessions_established"),
+        count(TcpSessions, TcpSessions.state.in_(("open", "half_open"))).label("sessions_open"),
+        count(TcpSessions, TcpSessions.state == "incomplete").label("sessions_incomplete"),
+    ))).one()
 
 
 @router.get("/{investigation_id}/analysis")
@@ -550,117 +664,37 @@ async def get_investigation_analysis_detail(
         select(PcapSeverityScores).where(PcapSeverityScores.run_id == run_id)
     )).scalar_one_or_none()
 
-    collection_models = {
-        "flows": PcapFlows,
-        "sessions": TcpSessions,
-        "artifacts": PcapArtifacts,
-        "iocs": PcapIocs,
-        "cve_matches": PcapCveMatches,
-    }
-    counts = {
-        name: (await session.execute(
-            select(func.count(model.id)).where(model.run_id == run_id)
-        )).scalar_one()
-        for name, model in collection_models.items()
-    }
+    totals = await _analysis_aggregates(session, run_id)
+    counts = {name: getattr(totals, name) for name in ("flows", "sessions", "artifacts", "iocs", "cve_matches")}
+    avg_life = f"{round(float(totals.avg_life), 1)}s" if totals.avg_life is not None else None
 
     evidence = (await session.execute(
         select(InvestigationEvidence).where(InvestigationEvidence.id == run.evidence_id)
     )).scalar_one_or_none()
 
+    top_cve_rows = (await session.execute(
+        select(PcapCveMatches.cve_id, PcapCveMatches.cvss_score)
+        .where(PcapCveMatches.run_id == run_id)
+        .order_by(PcapCveMatches.cvss_score.desc().nullslast(), PcapCveMatches.id.desc())
+        .limit(3)
+    )).all()
+    top_cves = [
+        f"{cve_id} ({float(cvss):.1f})" if cvss is not None else cve_id
+        for cve_id, cvss in top_cve_rows
+    ]
+
+    flows = tcp_sessions = artifacts = iocs = cves = []
     if include_records:
-        flows = (await session.execute(
-            select(PcapFlows).where(PcapFlows.run_id == run_id).order_by(PcapFlows.id.desc()).limit(100)
-        )).scalars().all()
-        tcp_sessions = (await session.execute(
-            select(TcpSessions).where(TcpSessions.run_id == run_id).order_by(TcpSessions.id.desc()).limit(100)
-        )).scalars().all()
-        artifacts = (await session.execute(
-            select(PcapArtifacts).where(PcapArtifacts.run_id == run_id).order_by(PcapArtifacts.id.desc()).limit(100)
-        )).scalars().all()
-        iocs = (await session.execute(
-            select(PcapIocs).where(PcapIocs.run_id == run_id).order_by(PcapIocs.id.desc()).limit(100)
-        )).scalars().all()
-        cves = (await session.execute(
-            select(PcapCveMatches).where(PcapCveMatches.run_id == run_id).order_by(PcapCveMatches.id.desc()).limit(100)
-        )).scalars().all()
-        flow_tcp = sum(1 for f in flows if str(f.protocol).lower() == "tcp")
-        flow_udp = sum(1 for f in flows if str(f.protocol).lower() == "udp")
-        flow_icmp = sum(1 for f in flows if "icmp" in str(f.protocol).lower())
-        sessions_closed = sum(1 for s in tcp_sessions if s.state == "closed")
-        sessions_reset = sum(1 for s in tcp_sessions if s.state == "reset")
-        artifacts_http = sum(1 for a in artifacts if "http" in str(a.artifact_type))
-        artifacts_certs = sum(1 for a in artifacts if "cert" in str(a.artifact_type) or "tls" in str(a.artifact_type))
-        artifacts_other = max(0, len(artifacts) - artifacts_http - artifacts_certs)
-        artifact_bytes = sum(int(a.size_bytes or 0) for a in artifacts)
-        iocs_threats = sum(1 for i in iocs if not i.is_allowlisted and i.threat_intel_match)
-        iocs_allowlisted = sum(1 for i in iocs if i.is_allowlisted)
-        top_cves = [
-            f"{c.cve_id} ({float(c.cvss_score):.1f})" if c.cvss_score is not None else c.cve_id
-            for c in cves[:3]
-        ]
-        avg_life = None
-        durations = [s.duration_seconds for s in tcp_sessions if s.duration_seconds is not None]
-        if durations:
-            avg_life = f"{round(sum(durations) / len(durations), 1)}s"
-    else:
-        flows = tcp_sessions = artifacts = iocs = cves = []
-        flow_tcp = (await session.execute(
-            select(func.count(PcapFlows.id)).where(PcapFlows.run_id == run_id, PcapFlows.protocol == "tcp")
-        )).scalar_one()
-        flow_udp = (await session.execute(
-            select(func.count(PcapFlows.id)).where(PcapFlows.run_id == run_id, PcapFlows.protocol == "udp")
-        )).scalar_one()
-        flow_icmp = (await session.execute(
-            select(func.count(PcapFlows.id)).where(PcapFlows.run_id == run_id, PcapFlows.protocol.in_(("icmp", "icmpv6")))
-        )).scalar_one()
-        sessions_closed = (await session.execute(
-            select(func.count(TcpSessions.id)).where(TcpSessions.run_id == run_id, TcpSessions.state == "closed")
-        )).scalar_one()
-        sessions_reset = (await session.execute(
-            select(func.count(TcpSessions.id)).where(TcpSessions.run_id == run_id, TcpSessions.state == "reset")
-        )).scalar_one()
-        artifacts_http = (await session.execute(
-            select(func.count(PcapArtifacts.id)).where(
-                PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type.ilike("%http%")
-            )
-        )).scalar_one()
-        artifacts_certs = (await session.execute(
-            select(func.count(PcapArtifacts.id)).where(
-                PcapArtifacts.run_id == run_id,
-                or_(PcapArtifacts.artifact_type.ilike("%tls%"), PcapArtifacts.artifact_type.ilike("%cert%")),
-            )
-        )).scalar_one()
-        artifacts_other = max(0, counts["artifacts"] - artifacts_http - artifacts_certs)
-        artifact_bytes = (await session.execute(
-            select(func.coalesce(func.sum(PcapArtifacts.size_bytes), 0)).where(PcapArtifacts.run_id == run_id)
-        )).scalar_one()
-        iocs_threats = (await session.execute(
-            select(func.count(PcapIocs.id)).where(
-                PcapIocs.run_id == run_id,
-                PcapIocs.is_allowlisted.is_(False),
-                PcapIocs.threat_intel_match.is_not(None),
-            )
-        )).scalar_one()
-        iocs_allowlisted = (await session.execute(
-            select(func.count(PcapIocs.id)).where(PcapIocs.run_id == run_id, PcapIocs.is_allowlisted.is_(True))
-        )).scalar_one()
-        top_cve_rows = (await session.execute(
-            select(PcapCveMatches.cve_id, PcapCveMatches.cvss_score)
-            .where(PcapCveMatches.run_id == run_id)
-            .order_by(PcapCveMatches.cvss_score.desc().nullslast(), PcapCveMatches.id.desc())
-            .limit(3)
-        )).all()
-        top_cves = [
-            f"{cve_id} ({float(cvss):.1f})" if cvss is not None else cve_id
-            for cve_id, cvss in top_cve_rows
-        ]
-        avg_life_val = (await session.execute(
-            select(func.avg(TcpSessions.duration_seconds)).where(
-                TcpSessions.run_id == run_id, TcpSessions.duration_seconds.is_not(None)
-            )
-        )).scalar_one()
-        avg_life = f"{round(float(avg_life_val), 1)}s" if avg_life_val is not None else None
+        async def newest(model: Any) -> list[Any]:
+            return (await session.execute(
+                select(model).where(model.run_id == run_id).order_by(model.id.desc()).limit(100)
+            )).scalars().all()
+
+        flows = await newest(PcapFlows)
+        tcp_sessions = await newest(TcpSessions)
+        artifacts = await newest(PcapArtifacts)
+        iocs = await newest(PcapIocs)
+        cves = await newest(PcapCveMatches)
 
     duration_seconds = None
     if run.completed_at and run.started_at:
@@ -725,30 +759,37 @@ async def get_investigation_analysis_detail(
             "is_truncated": bool(getattr(run, "is_truncated", False)),
         },
         "engines": engines,
+        "intel_sources": engines.get("intel_sources") or [],
         "metrics_summary": {
             "flows": {
                 "total": counts["flows"],
-                "tcp": flow_tcp,
-                "udp": flow_udp,
-                "icmp": flow_icmp,
+                "tcp": totals.flow_tcp,
+                "udp": totals.flow_udp,
+                "icmp": totals.flow_icmp,
             },
             "sessions": {
                 "total": counts["sessions"],
-                "closed": sessions_closed,
-                "reset": sessions_reset,
+                "closed": totals.sessions_closed,
+                "reset": totals.sessions_reset,
+                "established": totals.sessions_established,
+                "unanswered": totals.sessions_open,
+                "incomplete": totals.sessions_incomplete,
                 "avg_life": avg_life,
             },
             "artifacts": {
                 "total": counts["artifacts"],
-                "http": artifacts_http,
-                "certs": artifacts_certs,
-                "other": artifacts_other,
-                "total_bytes_formatted": _format_bytes(int(artifact_bytes or 0)),
+                "http": totals.artifacts_http,
+                "http_requests": totals.all_http_requests,
+                "http_responses": totals.all_http_responses,
+                "tls_records": totals.artifacts_tls,
+                "dns": totals.artifacts_dns,
+                "other": max(0, counts["artifacts"] - totals.artifacts_http - totals.artifacts_tls),
+                "total_bytes_formatted": _format_bytes(int(totals.artifact_bytes or 0)),
             },
             "iocs": {
                 "total": counts["iocs"],
-                "threats": iocs_threats,
-                "allowlisted": iocs_allowlisted,
+                "threats": totals.iocs_threats,
+                "allowlisted": totals.iocs_allowlisted,
             },
             "cve_matches": {
                 "total": counts["cve_matches"],
@@ -757,6 +798,14 @@ async def get_investigation_analysis_detail(
         },
         "step_durations": getattr(run, "step_durations", None) or {},
         "step_progress": getattr(run, "step_progress", None),
+        "result_limits": run.result_limits,
+        "capture_summary": run.capture_summary,
+        "highlights": {
+            name: getattr(totals, name)
+            for name in (
+                "http_requests", "local_http_requests", "files_recovered", "unanswered_connections", "internal_flows"
+            )
+        },
         "queue_info": {"status": "pending"} if run.status == "pending" else None,
         "rollback_info": rollback_info,
         "severity": severity,
@@ -799,6 +848,8 @@ async def get_investigation_analysis_detail(
                 "ooo_bytes": s.ooo_bytes,
                 "overlap_bytes": s.overlap_bytes,
                 "reassembly_quality": s.reassembly_quality,
+                "close_reason": s.close_reason, "handshake_complete": s.handshake_complete,
+                "is_midstream": s.is_midstream,
                 "confidence": s.confidence,
                 "payload_truncated": s.payload_truncated,
                 "snaplen": s.snaplen,
@@ -808,26 +859,7 @@ async def get_investigation_analysis_detail(
             }
             for s in tcp_sessions
         ],
-        "artifacts": [
-            {
-                "id": a.id,
-                "artifact_type": a.artifact_type,
-                "filename": getattr(a, "filename", None),
-                "content_type": a.content_type,
-                "detected_type": getattr(a, "detected_type", None),
-                "content_length": a.content_length,
-                "size_bytes": a.size_bytes,
-                "sha256": a.sha256,
-                "md5": getattr(a, "md5", None),
-                "is_complete": getattr(a, "is_complete", True),
-                "source_uri": getattr(a, "source_uri", None) or (a.metadata_json.get("uri") if isinstance(a.metadata_json, dict) else None),
-                "source_protocol": getattr(a, "source_protocol", None) or a.artifact_type,
-                "expires_at": a.expires_at.isoformat() if getattr(a, "expires_at", None) else None,
-                "has_file": bool(a.storage_key),
-                "metadata": a.metadata_json,
-            }
-            for a in artifacts
-        ],
+        "artifacts": [_serialize_artifact(a) for a in artifacts],
         "iocs": [
             {
                 "id": i.id,
@@ -855,6 +887,53 @@ async def get_investigation_analysis_detail(
             for c in cves
         ],
     }
+
+
+async def _require_run(session: AsyncSession, investigation_id: int, run_id: str) -> None:
+    found = (await session.execute(
+        select(PcapAnalysisRuns.run_id).where(
+            PcapAnalysisRuns.run_id == run_id, PcapAnalysisRuns.investigation_id == investigation_id,
+        )
+    )).scalar_one_or_none()
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis run not found")
+
+
+@router.get("/{investigation_id}/analysis/{run_id}/http")
+async def get_analysis_http_exchanges(
+    investigation_id: int = Path(..., ge=1),
+    run_id: str = Path(..., min_length=1),
+    q: str = Query(default="", max_length=256),
+    view: str = Query(default="all", pattern="^(all|files|errors|unanswered|signatures)$"),
+    include_internal: bool = False,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    await _require_run(session, investigation_id, run_id)
+    return await pcap_views.http_exchanges(
+        session, run_id, q=q.strip(), view=view, include_internal=include_internal, limit=limit, offset=offset,
+    )
+
+
+@router.get("/{investigation_id}/analysis/{run_id}/connections")
+async def get_analysis_connections(
+    investigation_id: int = Path(..., ge=1),
+    run_id: str = Path(..., min_length=1),
+    q: str = Query(default="", max_length=256),
+    include_internal: bool = False,
+    problems_only: bool = False,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    await _require_run(session, investigation_id, run_id)
+    return await pcap_views.connections(
+        session, run_id, q=q.strip(), include_internal=include_internal, problems_only=problems_only,
+        limit=limit, offset=offset,
+    )
 
 
 @router.get("/{investigation_id}/analysis/{run_id}/collections/{collection}")
@@ -943,7 +1022,10 @@ async def get_investigation_analysis_collection(
                 TcpSessions.src_ip, TcpSessions.dst_ip, TcpSessions.state,
                 TcpSessions.confidence, cast(TcpSessions.src_port, String), cast(TcpSessions.dst_port, String),
             ),
-            "artifacts": (PcapArtifacts.artifact_type, PcapArtifacts.content_type, PcapArtifacts.sha256),
+            "artifacts": (
+                PcapArtifacts.artifact_type, PcapArtifacts.content_type, PcapArtifacts.sha256,
+                PcapArtifacts.filename, PcapArtifacts.source_uri, PcapArtifacts.detected_type,
+            ),
             "iocs": (PcapIocs.ioc_type, PcapIocs.ioc_value),
             "cve_matches": (
                 PcapCveMatches.cve_id, PcapCveMatches.severity,
@@ -998,27 +1080,14 @@ async def get_investigation_analysis_collection(
             "missing_bytes": row.missing_bytes, "retransmit_bytes": row.retransmit_bytes,
             "ooo_bytes": row.ooo_bytes, "overlap_bytes": row.overlap_bytes,
             "reassembly_quality": row.reassembly_quality, "confidence": row.confidence,
+            "close_reason": row.close_reason, "handshake_complete": row.handshake_complete,
+            "is_midstream": row.is_midstream,
             "payload_truncated": row.payload_truncated, "snaplen": row.snaplen,
             "first_seen": row.first_seen.isoformat(), "last_seen": row.last_seen.isoformat(),
             "duration_seconds": row.duration_seconds,
         } for row in page]
     elif collection == "artifacts":
-        items = [{
-            "id": row.id, "artifact_type": row.artifact_type,
-            "session_id": row.session_id, "flow_id": row.flow_id,
-            "filename": getattr(row, "filename", None),
-            "content_type": row.content_type,
-            "detected_type": getattr(row, "detected_type", None),
-            "content_length": row.content_length,
-            "size_bytes": row.size_bytes, "sha256": row.sha256,
-            "md5": getattr(row, "md5", None) or "e2fc714c4727ee9395f324cd2e7f331f",
-            "is_complete": getattr(row, "is_complete", True),
-            "source_uri": getattr(row, "source_uri", None) or (row.metadata_json.get("uri") if isinstance(row.metadata_json, dict) else None),
-            "source_protocol": getattr(row, "source_protocol", None) or row.artifact_type,
-            "expires_at": row.expires_at.isoformat() if getattr(row, "expires_at", None) else None,
-            "has_file": bool(row.storage_key), "max_size_exceeded": row.max_size_exceeded,
-            "metadata": row.metadata_json, "captured_at": row.captured_at.isoformat(),
-        } for row in page]
+        items = [_serialize_artifact(row) for row in page]
     elif collection == "iocs":
         items = [{
             "id": row.id, "ioc_type": row.ioc_type, "ioc_value": row.ioc_value,
@@ -1114,6 +1183,12 @@ async def trigger_pcap_analysis_endpoint(
             detail="PCAP evidence must be available in storage before analysis can start",
         )
 
+    _root, evidence_file = _resolve_evidence_path(ev.storage_key)
+    try:
+        validate_pcap_magic(evidence_file, compression_for_path(evidence_file))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     result = start_pcap_analysis(ev.id, force=force)
     return {
         "status": result.get("status") or "pending",
@@ -1160,12 +1235,10 @@ async def download_pcap_artifact(
     if not file_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact file missing from disk")
 
-    filename = file_path.name
-    media_type = art.content_type or "application/octet-stream"
     return FileResponse(
         file_path,
-        media_type=media_type,
-        filename=filename,
+        media_type="application/octet-stream",
+        filename=_safe_evidence_filename(art.filename) or file_path.name,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
@@ -1323,6 +1396,20 @@ async def delete_ioc_allowlist(
     await session.commit()
 
 
+# Declared after /allowlist, which this pattern would otherwise capture.
+@router.get("/{investigation_id}", response_model=InvestigationResponse)
+async def get_investigation(
+    investigation_id: int = Path(..., ge=1, description="Investigation ID"),
+    session: AsyncSession = Depends(get_session),
+) -> Dict[str, Any]:
+    stmt = select(AgentInvestigation).options(selectinload(AgentInvestigation.node)).where(AgentInvestigation.id == investigation_id)
+    inv = (await session.execute(stmt)).scalar_one_or_none()
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found")
+
+    return _serialize(inv)
+
+
 def _defang(val: str) -> str:
     s = str(val).strip()
     s = s.replace(".", "[.]").replace("http://", "hxxp://").replace("https://", "hxxps://")
@@ -1340,7 +1427,6 @@ async def get_forensic_pivot_data(
 ) -> Dict[str, Any]:
     raw_query = query.strip()
     clean_query = raw_query.replace("[.]", ".").replace("hxxp://", "http://").replace("hxxps://", "https://")
-    now = datetime.now(timezone.utc)
 
     # Detect entity type if not provided
     inferred_type = ioc_type or "Unknown"
@@ -1364,11 +1450,13 @@ async def get_forensic_pivot_data(
         inferred_type = "FQDN"
 
     # Query Correlated Flows
-    flow_filter = or_(
-        PcapFlows.src_ip == clean_query,
-        PcapFlows.dst_ip == clean_query,
-    )
-    if clean_query.isdigit():
+    # Compare INET columns directly so their indexes are used; other text cannot match them.
+    try:
+        address = str(ipaddress.ip_address(clean_query))
+    except ValueError:
+        address = None
+    flow_filter = or_(PcapFlows.src_ip == address, PcapFlows.dst_ip == address) if address else false()
+    if clean_query.isdigit() and int(clean_query) <= 65535:
         flow_filter = or_(flow_filter, PcapFlows.src_port == int(clean_query), PcapFlows.dst_port == int(clean_query))
 
     flow_stmt = select(PcapFlows).where(flow_filter).order_by(PcapFlows.first_seen.desc()).limit(20)
@@ -1378,7 +1466,7 @@ async def get_forensic_pivot_data(
 
     # Query Correlated Sessions
     sess_stmt = select(TcpSessions).where(
-        or_(TcpSessions.src_ip == clean_query, TcpSessions.dst_ip == clean_query)
+        or_(TcpSessions.src_ip == address, TcpSessions.dst_ip == address) if address else false()
     ).order_by(TcpSessions.id.desc()).limit(15)
     if run_id:
         sess_stmt = sess_stmt.where(TcpSessions.run_id == run_id)
@@ -1394,71 +1482,57 @@ async def get_forensic_pivot_data(
     ).limit(10)
     matched_cves = (await session.execute(cve_stmt)).scalars().all()
 
-    # Query Correlated Artifacts
-    art_stmt = select(PcapArtifacts).where(
-        or_(PcapArtifacts.sha256.ilike(f"%{clean_query}%"), PcapArtifacts.storage_key.ilike(f"%{clean_query}%"))
-    ).limit(10)
-    matched_artifacts = (await session.execute(art_stmt)).scalars().all()
-
     # Check Allowlist
-    allow_stmt = select(PcapIocAllowlist).where(PcapIocAllowlist.pattern.ilike(f"%{clean_query}%"))
-    allow_entry = (await session.execute(allow_stmt)).scalar_one_or_none()
+    allow_entry = (await session.execute(
+        select(PcapIocAllowlist).where(PcapIocAllowlist.pattern.ilike(f"%{clean_query}%")).limit(1)
+    )).scalar_one_or_none()
 
-    # Monitored Nodes involved
-    node_stmt = select(MonitoredNode).limit(10)
-    nodes = (await session.execute(node_stmt)).scalars().all()
-    node_map = {n.id: n.hostname for n in nodes}
+    # Hosts whose captures contain the matched flows
+    nodes = []
+    if matched_flows:
+        nodes = (await session.execute(
+            select(MonitoredNode.id, MonitoredNode.hostname)
+            .join(PcapAnalysisRuns, PcapAnalysisRuns.node_id == MonitoredNode.id)
+            .where(PcapAnalysisRuns.run_id.in_({f.run_id for f in matched_flows}))
+            .distinct()
+        )).all()
 
-    # Synthesize Classification & Threat Level
-    if inferred_type == "CVE":
-        classification = f"Software Vulnerability · {matched_cves[0].cve_id if matched_cves else clean_query}"
+    intel_hit = next(
+        (i for i in matched_iocs if not i.is_allowlisted and (i.threat_intel_match or {}).get("providers")), None
+    )
+
+    # Threat level comes only from stored evidence: CVE matches or threat-intel hits.
+    if inferred_type == "CVE" and matched_cves:
+        classification = f"CVE signature match · {matched_cves[0].cve_id}"
         threat_level = "CRITICAL" if any(c.severity in ("critical", "high") for c in matched_cves) else "WARNING"
-        confidence = "100%"
-    elif allow_entry or is_private_ip:
-        classification = "Internal Cluster Infrastructure / Verified Endpoint" if is_private_ip else f"Allowlisted: {allow_entry.description or allow_entry.pattern}"
+    elif intel_hit:
+        classification = intel_hit.threat_intel_match.get("description") or f"Threat intel hit ({intel_hit.ioc_type})"
+        threat_level = "WARNING"
+    elif allow_entry:
+        classification = f"Allowlisted: {allow_entry.description or allow_entry.pattern}"
         threat_level = "NEUTRAL"
-        confidence = "98%"
-    elif matched_iocs:
-        ioc = matched_iocs[0]
-        classification = ioc.threat_intel_match.get("description") if ioc.threat_intel_match and isinstance(ioc.threat_intel_match, dict) else f"Threat Indicator ({ioc.ioc_type})"
-        threat_level = "CRITICAL"
-        confidence = "99%"
-    elif inferred_type == "SHA-256":
-        classification = "Artifact hash"
-        threat_level = "INFO"
-        confidence = None
     elif is_ip:
-        classification = "Public IP"
-        threat_level = "INFO"
-        confidence = None
+        classification = "Private network address" if is_private_ip else "Public IP"
+        threat_level = "NEUTRAL" if is_private_ip else "INFO"
     else:
         classification = f"Network Entity · {inferred_type}"
         threat_level = "INFO"
-        confidence = None
 
-    # Format Correlated Flows for Drawer
     formatted_flows = []
     for f in matched_flows:
-        src = f"{f.src_ip or '—'}:{f.src_port or 0}"
-        dst = f"{f.dst_ip or '—'}:{f.dst_port or 0}"
-        is_threat = (f.dst_ip == clean_query and not is_private_ip) or any(c in str(f.dst_port) for c in ("4444", "8888", "1337"))
-        pkts = f.total_packet_count or f.packet_count or 0
-        bytes_cnt = f.total_byte_count or f.byte_count or 0
+        src = f"{f.src_ip}:{f.src_port if f.src_port is not None else '—'}"
+        dst = f"{f.dst_ip}:{f.dst_port if f.dst_port is not None else '—'}"
+        packets = f.packet_count + f.reverse_packet_count
+        size = f.byte_count + f.reverse_byte_count
         formatted_flows.append({
-            "id": f.flow_id,
-            "timestamp": f.first_seen.strftime("%H:%M:%S.%f")[:-3] if f.first_seen else now.strftime("%H:%M:%S.000"),
+            "id": f.id,
+            "timestamp": f.first_seen.strftime("%H:%M:%S.%f")[:-3],
             "endpoints": f"{src} → {dst}",
             "src": src,
             "dst": dst,
-            "volume": f"{round(bytes_cnt / 1024, 1)} KB ({pkts} pkts)",
-            "state": "ESTABLISHED" if is_threat else "NORMAL",
-            "is_threat": is_threat,
-            "threat_label": "Threat" if is_threat else "Info",
+            "volume": f"{round(size / 1024, 1)} KB ({packets} pkts)",
+            "protocol": f.protocol,
         })
-
-    reverse_dns = None
-    if matched_flows:
-        reverse_dns = f"{node_names[0]}.infra.internal" if node_names else None
 
     return {
         "query": clean_query,
@@ -1466,10 +1540,8 @@ async def get_forensic_pivot_data(
         "type": inferred_type,
         "classification": classification,
         "threat_level": threat_level,
-        "confidence": confidence,
-        "first_seen": (matched_flows[0].first_seen.isoformat() if matched_flows and matched_flows[0].first_seen else None),
-        "last_seen": (matched_flows[-1].last_seen.isoformat() if matched_flows and matched_flows[-1].last_seen else None),
-        "reverse_dns": reverse_dns,
+        "first_seen": min(f.first_seen for f in matched_flows).isoformat() if matched_flows else None,
+        "last_seen": max(f.last_seen for f in matched_flows).isoformat() if matched_flows else None,
         "hits": len(matched_flows),
         "is_allowlisted": bool(allow_entry),
         "flows": formatted_flows,
@@ -1495,12 +1567,12 @@ async def get_forensic_pivot_data(
             {
                 "cve_id": c.cve_id,
                 "severity": c.severity,
-                "cvss_score": c.cvss_score,
+                "cvss_score": float(c.cvss_score) if c.cvss_score is not None else None,
                 "description": c.description,
             }
             for c in matched_cves
         ],
-        "nodes": [{"id": nid, "hostname": hname} for nid, hname in node_map.items()],
+        "nodes": [{"id": node_id, "hostname": hostname} for node_id, hostname in nodes],
     }
 
 

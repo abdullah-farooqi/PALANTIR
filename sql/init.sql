@@ -4,6 +4,7 @@
 
 -- Node registry
 CREATE TABLE IF NOT EXISTS monitored_nodes (
+    heartbeat_ts    BIGINT,
     id              SERIAL PRIMARY KEY,
     machine_id      TEXT,
     hostname        TEXT        NOT NULL,
@@ -35,6 +36,8 @@ CREATE TABLE IF NOT EXISTS metric_snapshots (
     PRIMARY KEY (id, collected_at)
 ) PARTITION BY RANGE (collected_at);
 
+-- Monthly partitions (metric_snapshots_yYYYYmMM) are created by the Celery task
+-- workers.maintenance_tasks.create_metric_partitions; DEFAULT is only a safety net.
 CREATE TABLE IF NOT EXISTS metric_snapshots_default
     PARTITION OF metric_snapshots DEFAULT;
 
@@ -168,7 +171,8 @@ CREATE TABLE IF NOT EXISTS alert_events (
     value               FLOAT,
     units               TEXT,
     triggered_agent     BOOLEAN     NOT NULL DEFAULT FALSE,
-    investigation_id    INT
+    investigation_id    INT,
+    acknowledged_at TIMESTAMPTZ
 );
 ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ;
 
@@ -205,6 +209,7 @@ CREATE TABLE IF NOT EXISTS agent_investigations (
     status          TEXT        NOT NULL DEFAULT 'running'
                     CHECK (status IN ('running','complete','failed')),
     summary         TEXT,       -- bounded human-readable evidence summary
+    timeline        JSONB,      -- saved alert timeline
     raw_output      JSONB       -- versioned bounded workflow result
 );
 
@@ -241,6 +246,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_investigations_job_id
 
 -- Individual network-capture artifacts are stored on the shared evidence volume.
 CREATE TABLE IF NOT EXISTS investigation_evidence (
+    recovery_attempts        INTEGER NOT NULL DEFAULT 0,
+    capture_trim             JSONB,
     id                      SERIAL PRIMARY KEY,
     investigation_id        INT NOT NULL REFERENCES agent_investigations(id) ON DELETE CASCADE,
     alert_event_id           BIGINT REFERENCES alert_events(id) ON DELETE SET NULL,
@@ -453,6 +460,8 @@ CREATE TABLE IF NOT EXISTS pcap_analysis_runs (
     rollback_completed_at TIMESTAMPTZ,
     step_durations      JSONB NOT NULL DEFAULT '{}',
     step_progress       JSONB DEFAULT NULL,
+    result_limits       JSONB,
+    capture_summary     JSONB,
     rollback_id         VARCHAR(64) DEFAULT NULL,
     exit_code           VARCHAR(32) DEFAULT NULL,
     purged_scratch_files INT NOT NULL DEFAULT 0,
@@ -697,7 +706,8 @@ CREATE INDEX IF NOT EXISTS idx_pcap_severity_level ON pcap_severity_scores(overa
 
 
 
--- PCAP Detections (Suricata, Zeek, Heuristic)
+-- PCAP Detections. 'source' reserves values for imported engine results.
+-- The built-in pipeline does not run Suricata or Zeek.
 CREATE TABLE IF NOT EXISTS pcap_detections (
     id                  BIGSERIAL PRIMARY KEY,
     run_id              VARCHAR(64) NOT NULL REFERENCES pcap_analysis_runs(run_id) ON DELETE CASCADE,

@@ -1,147 +1,116 @@
 name: PALANTIR CD Pipeline
 
+# Called by ci.yml after every check has passed, in the same run, so only the images that were
+# tested get published. It has no trigger of its own: nothing can publish untested images.
 on:
-  workflow_run:
-    workflows: ["PALANTIR CI Pipeline"]
-    types:
-      - completed
-    branches:
-      - main
-      - initial_project
-      - telemetry_pipeline
-      - telemetry_pipeline_with_frontend
-  push:
-    tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      publish_registries:
-        description: "Publish images to Docker Hub and GHCR"
-        required: true
-        default: true
-        type: boolean
+  workflow_call:
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: false
 
+# A literal group: in a called workflow, github.workflow is the caller's name, and reusing the
+# caller's group would deadlock. Never cancel a publish halfway through.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: palantir-cd-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   publish-images:
-    name: Publish Production Images to Registries
+    name: Publish Images to Registries
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     env:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Download smoke-tested images artifact (from CI)
-        if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@v4
+      - name: Download the smoke-tested images
+        uses: actions/download-artifact@v8
         with:
-          name: palantir-images-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
+          name: palantir-images-${{ github.run_id }}
 
-      - name: Load or Build Images
-        id: image-prep
-        run: |
-          set -euo pipefail
-          if [ -f palantir-images.tar ]; then
-            echo "Loading smoke-tested images from CI artifact..."
-            docker load --input palantir-images.tar
-          else
-            echo "Artifact not present or direct trigger. Building fresh images with Buildx..."
-            docker build -t abdullahahmadfarooqi/palantir-backend:latest ./backend
-            docker build -t palantir-host-collector:latest ./agent
-          fi
+      - name: Load images
+        run: docker load --input palantir-images.tar
 
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_TOKEN != ''
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: abdullahahmadfarooqi
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tag and Publish Multi-Registry Images
-        env:
-          PUSH_REF: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}
-          COMMIT_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-          HAS_DOCKERHUB: ${{ env.DOCKERHUB_TOKEN != '' }}
+      - name: Tag and publish images
         run: |
           set -euo pipefail
 
-          clean_ref="${PUSH_REF#refs/heads/}"
-          clean_ref="${clean_ref#refs/tags/}"
-
-          if [[ "$clean_ref" =~ ^v[0-9]+ ]]; then
-            version="${clean_ref#v}"
-            suffixes=(latest "$version" "sha-${COMMIT_SHA:0:7}")
+          # "latest" is what hosts install by default, so only main and full releases move it.
+          sha="sha-${GITHUB_SHA:0:7}"
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            suffixes=("${BASH_REMATCH[1]}" "$sha" latest)
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            suffixes=("${GITHUB_REF_NAME#v}" "$sha")
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            suffixes=(main "$sha" latest)
           else
-            suffixes=(latest "$clean_ref" "sha-${COMMIT_SHA:0:7}")
+            suffixes=("${GITHUB_REF_NAME//\//-}" "$sha")
+          fi
+          echo "Tags to publish: ${suffixes[*]}"
+
+          registries=("ghcr.io/${GITHUB_REPOSITORY_OWNER,,}")
+          if [ -n "$DOCKERHUB_TOKEN" ]; then
+            registries+=(abdullahahmadfarooqi)
+          else
+            echo "::warning::DOCKERHUB_TOKEN is not set. Docker Hub, which the host installer pulls from, was NOT updated."
           fi
 
-          echo "Target tags to publish: ${suffixes[*]}"
-
-          for image in backend collector; do
-            case "$image" in
-              backend)
-                docker_name=palantir-backend
-                source_image=abdullahahmadfarooqi/palantir-backend:latest
-                ;;
-              collector)
-                docker_name=palantir-host-collector
-                source_image=palantir-host-collector:latest
-                ;;
-            esac
-
-            for suffix in "${suffixes[@]}"; do
-              # Publish to GHCR
-              ghcr_image="ghcr.io/abdullah-farooqi/${docker_name}:${suffix}"
-              docker tag "$source_image" "$ghcr_image"
-              docker push "$ghcr_image"
-              echo "Published: $ghcr_image"
-
-              # Publish to Docker Hub if token configured
-              if [ "$HAS_DOCKERHUB" = "true" ]; then
-                dh_image="abdullahahmadfarooqi/${docker_name}:${suffix}"
-                docker tag "$source_image" "$dh_image"
-                docker push "$dh_image"
-                echo "Published: $dh_image"
-              fi
+          for entry in "palantir-backend=abdullahahmadfarooqi/palantir-backend:latest" \
+                       "palantir-host-collector=palantir-host-collector:latest"; do
+            name="${entry%%=*}"
+            source_image="${entry#*=}"
+            for registry in "${registries[@]}"; do
+              for suffix in "${suffixes[@]}"; do
+                docker tag "$source_image" "${registry}/${name}:${suffix}"
+                docker push "${registry}/${name}:${suffix}"
+                echo "- \`${registry}/${name}:${suffix}\`" >> "$GITHUB_STEP_SUMMARY"
+              done
             done
           done
 
   create-release:
     name: Create GitHub Release on Tag
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: publish-images
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ github.ref_name }}" \
-            --title "PALANTIR Release ${{ github.ref_name }}" \
+          set -euo pipefail
+          # Safe to re-run: an existing release is left alone.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists."
+            exit 0
+          fi
+          flags=()
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "PALANTIR Release $GITHUB_REF_NAME" \
             --generate-notes \
-            --verify-tag
+            --verify-tag \
+            "${flags[@]}"

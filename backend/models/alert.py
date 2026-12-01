@@ -22,5 +22,6 @@ class AlertEvent(Base):
     units = Column(String, nullable=True)
     triggered_agent = Column(Boolean, nullable=False, default=False)  # legacy; no longer exposed
     investigation_id = Column(Integer, nullable=True)
+    acknowledged_at = Column(DateTime(timezone=True), nullable=True)
 
     node = relationship("MonitoredNode", back_populates="alert_events")

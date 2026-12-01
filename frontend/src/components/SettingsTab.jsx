@@ -5,12 +5,22 @@ import { Box, Dot, Empty, ErrorLine, Spinner } from './ui';
 import { AGENT } from '../lib/metrics';
 import { formatRelative } from '../lib/format';
 import { statusTone } from '../lib/events';
+import { thresholdLock } from '../lib/a11y';
+import { CAN_WRITE } from '../lib/role';
+import AllowlistPanel from './AllowlistPanel';
 
 export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs, onRefresh, refreshing, onBack, onToast }) {
   const [thresholds, setThresholds] = useState([]);
   const [loadingThresholds, setLoadingThresholds] = useState(false);
   const [savingId, setSavingId] = useState(null);
   const [editValues, setEditValues] = useState({});
+  const [singleKeys, setSingleKeys] = useState(() => {
+    try { return window.localStorage.getItem('palantir.singleKeys') !== 'off'; } catch { return true; }
+  });
+  const toggleSingleKeys = (on) => {
+    setSingleKeys(on);
+    try { window.localStorage.setItem('palantir.singleKeys', on ? 'on' : 'off'); } catch { /* kept for this visit only */ }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -42,6 +52,10 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
     const crit = parseFloat(vals.crit);
     if (Number.isNaN(warn) || Number.isNaN(crit)) {
       onToast && onToast('Threshold values must be valid numbers', true);
+      return;
+    }
+    if (warn > crit) {
+      onToast && onToast('The warning level cannot be above the critical level', true);
       return;
     }
     if (warn < 0 || crit < 0) {
@@ -132,36 +146,19 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span
-            style={{
-              background: 'rgba(18, 38, 22, 0.8)',
-              border: '1px solid #1c4524',
-              borderRadius: 6,
-              padding: '4px 10px',
-              fontSize: 12,
-              fontWeight: 700,
-              color: '#39e569',
-              letterSpacing: '0.04em',
-            }}
-          >
-            GLOBAL ENGINE
-          </span>
-        </div>
       </div>
 
       {/* Grid: Alert Thresholds & Telemetry Refresh */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(520px, 1fr))', gap: 14 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 520px), 1fr))', gap: 14 }}>
         {/* Box 1: Alert Thresholds */}
         <Box
           n={1}
           title="ALERT THRESHOLDS"
           hot
-          right={<span className="tone-dim">LIVE EVALUATION</span>}
         >
           <div style={{ padding: '6px 4px' }}>
             <p style={{ color: '#7a9680', fontSize: '12px', marginTop: 0, marginBottom: 14 }}>
-              Define when metric conditions trigger WARNING and CRITICAL alerts across all host agents.
+              CPU and memory levels at which every host raises a warning or critical alert. An alert can start an investigation and fetch captures.
             </p>
 
             {loadingThresholds ? (
@@ -178,6 +175,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                     Number(currentVals.warn) !== Number(t.warning_val) ||
                     Number(currentVals.crit) !== Number(t.critical_val);
                   const isSaving = savingId === t.id;
+                  const lock = thresholdLock(t, CAN_WRITE);
 
                   return (
                     <div
@@ -224,7 +222,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                               background: 'rgba(251, 191, 36, 0.14)',
                               border: '1px solid #78350f',
                               color: '#fbbf24',
-                              fontSize: 10.5,
+                              fontSize: 11,
                               fontWeight: 800,
                               padding: '2px 6px',
                               borderRadius: 4,
@@ -234,6 +232,8 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                           </span>
                           <input
                             type="number"
+                            aria-label={`${t.name}: warning level in ${t.units}`}
+                            disabled={Boolean(lock)}
                             className="in"
                             style={{
                               width: 72,
@@ -264,7 +264,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                               background: 'rgba(239, 68, 68, 0.14)',
                               border: '1px solid #7f1d1d',
                               color: '#f87171',
-                              fontSize: 10.5,
+                              fontSize: 11,
                               fontWeight: 800,
                               padding: '2px 6px',
                               borderRadius: 4,
@@ -274,6 +274,8 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                           </span>
                           <input
                             type="number"
+                            aria-label={`${t.name}: critical level in ${t.units}`}
+                            disabled={Boolean(lock)}
                             className="in"
                             style={{
                               width: 72,
@@ -301,7 +303,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                         <div style={{ marginLeft: 'auto' }}>
                           <button
                             className="btn primary sm"
-                            disabled={!isDirty || isSaving}
+                            disabled={!isDirty || isSaving || Boolean(lock)}
                             onClick={() => handleSaveThreshold(t.id)}
                             style={{
                               padding: '4px 12px',
@@ -316,8 +318,10 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                         </div>
                       </div>
 
+                      {lock && <div className="threshold-lock">{lock}</div>}
+
                       {t.description && (
-                        <div style={{ fontSize: 11, color: '#68846e' }}>
+                        <div style={{ fontSize: 11, color: '#8B93A0' }}>
                           {t.description}
                         </div>
                       )}
@@ -332,13 +336,12 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
         {/* Box 2: Telemetry Refresh Settings */}
         <Box
           n={2}
-          title="TELEMETRY REFRESH"
+          title="SCREEN REFRESH"
           hot
-          right={<span className="tone-dim">POLLING CADENCE</span>}
         >
           <div style={{ padding: '6px 4px' }}>
             <p style={{ color: '#7a9680', fontSize: '12px', marginTop: 0, marginBottom: 14 }}>
-              Configure how frequently central workers fetch live telemetry snapshots from target host collectors.
+              How often this browser reloads what it shows. It does not change how often the server collects from hosts, and nothing is reloaded while this tab is hidden.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 10, marginBottom: 16 }}>
@@ -363,7 +366,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                     <div style={{ fontSize: 16, fontWeight: 800, color: isSelected ? '#39e569' : '#fff', marginBottom: 2 }}>
                       {option.label}
                     </div>
-                    <div style={{ fontSize: 10.5, color: isSelected ? '#a3e635' : '#6a8a71', fontWeight: 600 }}>
+                    <div style={{ fontSize: 11, color: isSelected ? '#a3e635' : '#6a8a71', fontWeight: 600 }}>
                       {option.value === 0 ? 'Manual Only' : `${option.value / 1000}s Interval`}
                     </div>
                   </button>
@@ -372,18 +375,24 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, borderTop: '1px solid #142e1a' }}>
-              <span style={{ color: '#8aa690', fontSize: 12 }}>Force Immediate Synchronize:</span>
+              <span style={{ color: '#8aa690', fontSize: 12 }}>Reload this screen now:</span>
               <button
                 className="btn primary sm"
                 onClick={onRefresh}
                 style={{ padding: '6px 14px', fontSize: 12, borderRadius: 6 }}
               >
-                {refreshing ? 'Synchronizing…' : 'Sync Now'}
+                {refreshing ? 'Reloading…' : 'Reload now'}
               </button>
             </div>
+            <label className="settings-switch">
+              <input type="checkbox" checked={singleKeys} onChange={(e) => toggleSingleKeys(e.target.checked)} />
+              <span>Single-key shortcuts (1–4, r, t, a, [ ]). Switch off if you use speech input. Alt+1 to Alt+9, Ctrl+K, / and Esc keep working.</span>
+            </label>
           </div>
         </Box>
       </div>
+
+      <AllowlistPanel onToast={onToast} />
 
       {/* Box 3: Host Telemetry Sources Status (when a node is selected) */}
       {node && (
@@ -421,7 +430,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
               </div>
             )}
 
-            <div style={{ paddingTop: 10, borderTop: '1px solid #142e1a', color: '#728c78', fontSize: 11.5, fontFamily: 'JetBrains Mono, monospace' }}>
+            <div style={{ paddingTop: 10, borderTop: '1px solid #142e1a', color: '#8B93A0', fontSize: 11.5, fontFamily: 'JetBrains Mono, monospace' }}>
               <div>
                 last contact: <span style={{ color: '#d8dee9' }}>{formatRelative(node.last_seen_at)}</span> • last collection: <span style={{ color: '#d8dee9' }}>{formatRelative(node.last_collection_at)}</span>
               </div>
