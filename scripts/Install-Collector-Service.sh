@@ -34,7 +34,10 @@ if [ "$DRY_RUN" = 0 ]; then
 fi
 
 run install -d -m 0755 "$PREFIX"
-run install -m 0644 "$REPO_ROOT/agent/collector.py" "$REPO_ROOT/agent/pcap.py" "$REPO_ROOT/agent/trim.py" "$REPO_ROOT/agent/heartbeat.py" "$REPO_ROOT/agent/requirements.txt" "$PREFIX/"
+run install -m 0644 "$REPO_ROOT"/agent/*.py "$REPO_ROOT/agent/requirements.txt" "$PREFIX/"
+run install -d -m 0755 "$PREFIX/collectors" "$PREFIX/routes"
+run install -m 0644 "$REPO_ROOT"/agent/collectors/*.py "$PREFIX/collectors/"
+run install -m 0644 "$REPO_ROOT"/agent/routes/*.py "$PREFIX/routes/"
 run python3 -m venv "$PREFIX/venv"
 run "$PREFIX/venv/bin/pip" install --quiet -r "$PREFIX/requirements.txt"
 run install -d -m 0700 /etc/palantir

@@ -22,11 +22,11 @@ export function StateNotAnalysed({ evidence, onTrigger, canWrite }) {
       <div style={{ padding: '12px 16px', borderBottom: '1px solid #262B32', background: '#101215', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#C6FF00' }} />
-          <span style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", fontWeight: 600, color: '#C6FF00', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+          <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", fontWeight: 600, color: '#C6FF00', }}>
             STATE 01 · NO ANALYSIS EXECUTED
           </span>
         </div>
-        <span style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#8D9479' }}>ID: ST-01</span>
+        <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#8B93A0' }}>ID: st-01</span>
       </div>
 
       <div style={{ padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
@@ -37,7 +37,7 @@ export function StateNotAnalysed({ evidence, onTrigger, canWrite }) {
             height: 72,
             borderRadius: '50%',
             background: '#1F2022',
-            border: '1px solid #434933',
+            border: '1px solid #3D444F',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -59,11 +59,11 @@ export function StateNotAnalysed({ evidence, onTrigger, canWrite }) {
         <h3 style={{ fontSize: 16, fontWeight: 600, color: '#FFFFFF', margin: '0 0 8px 0' }}>
           This capture hasn't been analysed
         </h3>
-        <p style={{ fontSize: 13, color: '#BFC7D5', maxWidth: 440, lineHeight: 1.5, margin: '0 0 16px 0' }}>
+        <p style={{ fontSize: 13, color: '#E8EAED', maxWidth: 440, lineHeight: 1.5, margin: '0 0 16px 0' }}>
           PCAP payload (<span style={{ fontFamily: "'JetBrains Mono', monospace", color: '#FFFFFF' }}>{targetName}</span>) has been verified and stored. Run the {ENGINE_NAME} to extract flows, sessions, files and IOCs.
         </p>
 
-        <div style={{ width: '100%', background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 12, textAlign: 'left', fontFamily: "'JetBrains Mono', monospace", fontSize: 11, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 18 }}>
+        <div style={{ width: '100%', background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 12, textAlign: 'left', fontFamily: "'JetBrains Mono', monospace", fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 18 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#8B93A0' }}>
             <span>Target Hash (SHA256):</span>
             <span style={{ color: '#FFFFFF' }}>{sha256 ? `${sha256.slice(0, 16)}…` : '—'}</span>
@@ -85,19 +85,19 @@ export function StateNotAnalysed({ evidence, onTrigger, canWrite }) {
             borderRadius: 4,
             border: 'none',
             background: canWrite ? '#C6FF00' : '#272B20',
-            color: canWrite ? '#151F00' : '#888D79',
+            color: canWrite ? '#101215' : '#8B93A0',
             fontSize: 12,
-            fontWeight: 700,
+            fontWeight: 600,
             cursor: canWrite ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
             gap: 6,
           }}
         >
-          <Play size={15} fill={canWrite ? '#151F00' : '#888D79'} />
+          <Play size={15} fill={canWrite ? '#101215' : '#888D79'} />
           <span>Run analysis</span>
         </button>
-        {!canWrite && <span style={{ fontSize: 11, color: '#8D9479' }}>An admin role is required to start analysis.</span>}
+        {!canWrite && <span style={{ fontSize: 12, color: '#8B93A0' }}>An admin role is required to start analysis.</span>}
       </div>
     </div>
   );
@@ -106,9 +106,9 @@ export function StateNotAnalysed({ evidence, onTrigger, canWrite }) {
 function EdgeCard({ icon: Icon, title, children }) {
   return (
     <div role="status" style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, maxWidth: 600, margin: '20px auto', padding: 24, textAlign: 'center' }}>
-      <Icon size={30} style={{ color: '#8D9479' }} aria-hidden="true" />
+      <Icon size={30} style={{ color: '#8B93A0' }} aria-hidden="true" />
       <h3 style={{ fontSize: 16, fontWeight: 600, color: '#FFFFFF', margin: '12px 0 8px' }}>{title}</h3>
-      <div style={{ fontSize: 13, color: '#BFC7D5', lineHeight: 1.5 }}>{children}</div>
+      <div style={{ fontSize: 13, color: '#E8EAED', lineHeight: 1.5 }}>{children}</div>
     </div>
   );
 }

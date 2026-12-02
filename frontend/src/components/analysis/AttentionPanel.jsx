@@ -21,7 +21,7 @@ export default function AttentionPanel({ detail, onOpen }) {
             <li key={title} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderTop: '1px solid #1F2022' }}>
               <Icon size={16} style={{ color, flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
               <div style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.45 }}>
-                <div style={{ color: tone === 'muted' ? '#BFC7D5' : '#FFFFFF', fontWeight: 600 }}>{title}</div>
+                <div style={{ color: tone === 'muted' ? '#E8EAED' : '#FFFFFF', fontWeight: 600 }}>{title}</div>
                 {text && <div style={{ color: '#8B93A0' }}>{text}</div>}
               </div>
               {tab && (

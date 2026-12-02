@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from typing import Any
+
+import psutil
+
+import agent_config
+from common import _read_text, _redact_text, _status_data
+from samplers import _CPU_SAMPLER, _RATE_SAMPLER
+
+
+def collect_processes() -> dict[str, Any]:
+    rates = _RATE_SAMPLER.process_rates()  # % of ONE core, from two real reads; empty until measured
+    cores = len(_CPU_SAMPLER.current()["cores"] or []) if _CPU_SAMPLER.current() else 0
+    cores = cores or psutil.cpu_count(logical=True) or 1
+    rows: list[dict[str, Any]] = []
+    for proc in psutil.process_iter(attrs=["pid", "name", "status", "memory_info", "num_threads", "username", "create_time", "cpu_times", "cmdline"]):
+        try:
+            item = proc.info
+            pid = item.get("pid")
+            memory = item.get("memory_info")
+            cpu_times = item.get("cpu_times")
+            created = item.get("create_time")
+            total_cpu_time = (cpu_times.user + cpu_times.system) if cpu_times else None
+            measured = rates.get(pid)
+            core_pct = None
+            if measured is not None and created is not None and abs(float(created) - measured[0]) <= agent_config.PID_REUSE_TOLERANCE_SECONDS:
+                core_pct = measured[1]
+            rows.append({
+                "pid": pid, "name": item.get("name"), "status": item.get("status"),
+                "rss_bytes": memory.rss if memory else None, "threads": item.get("num_threads"),
+                "username": item.get("username"), "started_at": created,
+                "command": _redact_text(" ".join(item.get("cmdline") or []))[:2048] or item.get("name"),
+                "cpu_time_seconds": total_cpu_time,
+                # cpu_pct: share of the WHOLE machine (0-100, comparable with the system CPU figure).
+                # cpu_core_pct: share of one core, like `top` (can exceed 100 for multi-threaded processes).
+                # Both are None - not 0 - for a process that has not been measured twice yet.
+                "cpu_pct": round(min(100.0, core_pct / cores), 2) if core_pct is not None else None,
+                "cpu_core_pct": round(core_pct, 2) if core_pct is not None else None,
+            })
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+
+    by_rss = sorted(rows, key=lambda row: row.get("rss_bytes") or 0, reverse=True)
+    by_cpu = sorted(rows, key=lambda row: row.get("cpu_core_pct") or 0, reverse=True)
+    selected = {row["pid"]: row for row in (*by_rss[:agent_config.PROCESS_LIMIT], *by_cpu[:agent_config.PROCESS_LIMIT])}
+    top = by_rss[:100]
+    ranked = sorted(
+        selected.values(),
+        key=lambda row: ((row.get("cpu_pct") or 0.0), (row.get("rss_bytes") or 0)),
+        reverse=True,
+    )
+    process_rows = ranked[:agent_config.PROCESS_LIMIT]
+
+    oom = {}
+    for line in _read_text(agent_config.HOST_PROC / "vmstat", 256_000).splitlines():
+        key, _, value = line.partition(" ")
+        if key in {"oom_kill", "oom_reaper"}:
+            try:
+                oom[key] = int(value.strip())
+            except ValueError:
+                pass
+    return _status_data(
+        {"process_count": len(rows), "top_by_rss": top, "rows": process_rows,
+         "truncated": len(rows) > agent_config.PROCESS_LIMIT, "oom_counters": oom, "cpu_rates_measured": bool(rates)},
+        "available" if rows else "partial",
+    )

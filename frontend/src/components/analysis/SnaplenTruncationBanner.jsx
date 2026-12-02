@@ -11,7 +11,7 @@ export default function SnaplenTruncationBanner({ snaplen, isTruncated = false, 
   return (
     <div
       role="status"
-      style={{ background: 'rgba(147, 0, 10, 0.12)', border: '1px solid rgba(229, 72, 77, 0.45)', borderRadius: 6, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#FFB4AB' }}
+      style={{ background: 'rgba(147, 0, 10, 0.12)', border: '1px solid rgba(229, 72, 77, 0.45)', borderRadius: 6, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#FFA4A7' }}
     >
       <AlertTriangle size={16} style={{ color: '#E5484D', flexShrink: 0 }} />
       <span>{notes.join('. ')}. See Overview for details.</span>

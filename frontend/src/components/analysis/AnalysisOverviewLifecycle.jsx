@@ -22,7 +22,7 @@ function StepList({ steps }) {
             <StepIcon state={step.state} />
             {index + 1}. {step.label}
           </span>
-          <span style={{ ...MONO, fontSize: 11, color: step.state === 'active' ? '#C6FF00' : '#8D9479' }}>
+          <span style={{ ...MONO, fontSize: 12, color: step.state === 'active' ? '#C6FF00' : '#8B93A0' }}>
             {step.state === 'done' ? formatStepSeconds(step.seconds) : step.state}
           </span>
         </li>
@@ -62,10 +62,10 @@ export default function AnalysisOverviewLifecycle({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div role="status" style={{ ...PANEL, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
           <Clock size={18} style={{ color: '#C6FF00', flexShrink: 0 }} />
-          <div style={{ fontSize: 12, color: '#BFC7D5', lineHeight: 1.5 }}>
+          <div style={{ fontSize: 12, color: '#E8EAED', lineHeight: 1.5 }}>
             <strong style={{ color: '#FFFFFF' }}>{running ? 'Running' : 'Queued, waiting for a worker'} · run {shortId}</strong>
             <div>{running ? progressText(stepProgress) : 'If the run stays queued, check that a Celery worker is consuming the pcap_analysis queue.'}</div>
-            <div style={{ ...MONO, fontSize: 11, color: '#8D9479' }}>
+            <div style={{ ...MONO, fontSize: 12, color: '#8B93A0' }}>
               Started {startedAt ? formatRelative(startedAt) : '—'}
               {stepProgress?.heartbeat_at ? ` · last worker heartbeat ${formatDateTime(stepProgress.heartbeat_at)}` : ''}
               {' · runs with no heartbeat for 30 minutes are rolled back automatically'}
@@ -92,8 +92,8 @@ export default function AnalysisOverviewLifecycle({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div role="alert" style={{ background: 'rgba(147, 0, 10, 0.18)', border: '1px solid #E5484D', borderRadius: 6, padding: 14, display: 'flex', gap: 12 }}>
         <ShieldAlert size={22} style={{ color: '#E5484D', flexShrink: 0 }} />
-        <div style={{ fontSize: 12, color: '#E3E2E5', lineHeight: 1.5 }}>
-          <strong style={{ color: '#FFB4AB' }}>
+        <div style={{ fontSize: 12, color: '#E8EAED', lineHeight: 1.5 }}>
+          <strong style={{ color: '#FFA4A7' }}>
             {status === 'rolled_back' ? 'Analysis rolled back' : 'Analysis failed'} at: {failedLabel}
           </strong>
           <div>
@@ -104,7 +104,7 @@ export default function AnalysisOverviewLifecycle({
         </div>
       </div>
 
-      <pre style={{ ...PANEL, ...MONO, margin: 0, fontSize: 11, color: '#FFB4AB', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{trace}</pre>
+      <pre style={{ ...PANEL, ...MONO, margin: 0, fontSize: 12, color: '#FFA4A7', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{trace}</pre>
 
       <div style={{ display: 'flex', gap: 10 }}>
         {canWrite && (

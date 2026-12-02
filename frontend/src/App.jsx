@@ -1,25 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { api } from './api';
 import { useFleet } from './hooks/useFleet';
 import { useNodeData } from './hooks/useNodeData';
 import { RANGES } from './lib/metrics';
 import { CAN_WRITE } from './lib/role';
-import ErrorBoundary from './components/ErrorBoundary';
-import { REFRESH_OPTIONS, TopBar, VIEWS } from './components/Layout';
-import OverviewTab from './components/OverviewTab';
-import InventoryTab, { INVENTORY_SECTIONS } from './components/InventoryTab';
-import AlertsTab from './components/AlertsTab';
-import LogsTab from './components/LogsTab';
-import InvestigationsTab from './components/InvestigationsTab';
-import SettingsTab from './components/SettingsTab';
-import AddNodeModal from './components/AddNodeModal';
-import { Empty, ErrorLine, Toast } from './components/ui';
-import PcapTab from './components/PcapTab';
-import AgentChatbotTab from './components/AgentChatbotTab';
-import FleetGridTab from './components/FleetGridTab';
-import FleetOverviewTab from './components/FleetOverviewTab';
-import CommandPalette from './components/CommandPalette';
-import PivotForensicDrawer from './components/PivotForensicDrawer';
+import ErrorBoundary from './components/ui/ErrorBoundary';
+import { REFRESH_OPTIONS, TopBar, VIEWS } from './components/layout/Layout';
+import OverviewTab from './components/node/OverviewTab';
+import InventoryTab, { INVENTORY_SECTIONS } from './components/node/InventoryTab';
+import AlertsTab from './components/node/AlertsTab';
+import LogsTab from './components/node/LogsTab';
+import InvestigationsTab from './components/investigations/InvestigationsTab';
+import SettingsTab from './components/settings/SettingsTab';
+import AddNodeModal from './components/modals/AddNodeModal';
+import { Empty, ErrorLine, Toast } from './components/ui/ui';
+import PcapTab from './components/node/PcapTab';
+import AgentChatbotTab from './components/node/AgentChatbotTab';
+import FleetGridTab from './components/fleet/FleetGridTab';
+import FleetOverviewTab from './components/fleet/FleetOverviewTab';
+import CommandPalette from './components/layout/CommandPalette';
+import PivotForensicDrawer from './components/investigations/PivotForensicDrawer';
 import { shortcutFor } from './lib/a11y';
 import { useDialog } from './hooks/useDialog';
 
@@ -283,7 +284,7 @@ function Dashboard() {
         <button
           className="btn primary"
           onClick={() => navigateShell('fleet')}
-          style={{ background: '#C6FF00', color: '#0A0B0D', fontWeight: 700, padding: '7px 20px', borderRadius: '4px', fontSize: '12px' }}
+          style={{ background: '#C6FF00', color: '#0A0B0D', fontWeight: 600, padding: '7px 20px', borderRadius: '4px', fontSize: '12px' }}
         >
           Select from Hosts Grid
         </button>
@@ -394,9 +395,9 @@ function Dashboard() {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-              <span style={{ color: '#E5484D', fontSize: 18 }} aria-hidden="true">⚠</span>
-              <h3 id="deactivate-dialog-title" style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#FFA4A7', fontFamily: 'Space Grotesk, sans-serif' }}>
-                DEACTIVATE HOST NODE
+              <AlertTriangle size={18} strokeWidth={1.5} color="#E5484D" aria-hidden="true" />
+              <h3 id="deactivate-dialog-title" style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#FFA4A7', fontFamily: 'Space Grotesk, sans-serif' }}>
+                Deactivate host node
               </h3>
             </div>
 
@@ -443,7 +444,7 @@ function Dashboard() {
                   padding: '6px 16px',
                   borderRadius: 4,
                   cursor: 'pointer',
-                  fontWeight: 700,
+                  fontWeight: 600,
                   fontSize: 12,
                 }}
               >

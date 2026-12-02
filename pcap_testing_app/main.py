@@ -52,9 +52,7 @@ from models.pcap_analysis import (
 from workers.pcap_pipeline import (
     open_decompressed_pcap,
     pcap_analysis_validate,
-    pcap_analysis_extract_flows,
-    pcap_analysis_reconstruct_sessions,
-    pcap_analysis_extract_artifacts,
+    pcap_analysis_parse_capture,
     pcap_analysis_extract_iocs,
     pcap_analysis_enrich_iocs,
     pcap_analysis_match_cve,
@@ -210,7 +208,7 @@ def run_stage_flows(file_id: str, run_id: str = Query(...)):
 
     start_time = time.perf_counter()
     try:
-        result = pcap_analysis_extract_flows.run(meta["evidence_id"], run_id=run_id)
+        result = pcap_analysis_parse_capture.run(meta["evidence_id"], run_id=run_id)  # one pass: flows, sessions, artifacts
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         with get_sync_session() as session:
@@ -261,7 +259,7 @@ def run_stage_sessions(file_id: str, run_id: str = Query(...)):
 
     start_time = time.perf_counter()
     try:
-        result = pcap_analysis_reconstruct_sessions.run(meta["evidence_id"], run_id=run_id)
+        result = {"status": "complete", "note": "persisted by stage 2-flows (parse_capture)"}
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         with get_sync_session() as session:
@@ -310,7 +308,7 @@ def run_stage_artifacts(file_id: str, run_id: str = Query(...)):
 
     start_time = time.perf_counter()
     try:
-        result = pcap_analysis_extract_artifacts.run(meta["evidence_id"], run_id=run_id)
+        result = {"status": "complete", "note": "persisted by stage 2-flows (parse_capture)"}
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         with get_sync_session() as session:

@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import shutil
+import glob
+from pathlib import Path
+from typing import Any
+from collectors.containers import _discover_k8s_endpoint
+from collectors.network import _firewall_state
+from collectors.vms import _qemu_processes
+from common import _read_first_line
+from routes.capture import _PCAP_MANAGER
+from samplers import _CPU_SAMPLER
+import agent_config
+
+
+def discover_capabilities() -> dict[str, Any]:
+    capabilities = {name: {"status": "available", "source": "linux host collector"} for name in agent_config.CATEGORIES}
+    init_name = _read_first_line(agent_config.HOST_PROC / "1/comm", 128).strip()
+    systemd_present = init_name in {"systemd", "systemd-shutdown"}
+    capabilities["services"] = {
+        "status": "available" if systemd_present else "unsupported",
+        "source": "systemd",
+        "reason": None if systemd_present else "The host is not running systemd.",
+    }
+    journal_available = bool(shutil.which("journalctl") and any(path.is_dir() for path in (agent_config.HOST_LOG / "journal", Path("/host/run/log/journal"))))
+    app_logs_available = any(glob.glob(pattern, recursive=True) for pattern in agent_config.APP_LOG_GLOBS)
+    capabilities["logs"] = {
+        "status": "available" if journal_available or app_logs_available else "unavailable",
+        "sources": ["systemd journal", "configured application log files"],
+        "reason": None if journal_available or app_logs_available else "journal and configured application log files are unavailable",
+    }
+    def is_socket(path: Path) -> bool:
+        try:
+            return path.exists() and path.is_socket()
+        except OSError:
+            return False
+
+    docker_ok, lxd_ok = is_socket(agent_config.DOCKER_SOCKET), is_socket(agent_config.LXD_SOCKET)
+    k8s_endpoint, _, _ = _discover_k8s_endpoint()
+    kube_ok = bool(k8s_endpoint)
+    podman_ok = is_socket(agent_config.DOCKER_SOCKET) and "podman" in str(agent_config.DOCKER_SOCKET).lower()
+    legacy_lxc = (agent_config.HOST_ROOT / "var/lib/lxc").is_dir()
+    capabilities["containers"] = {
+        "status": "available" if (docker_ok or lxd_ok or kube_ok or legacy_lxc) else "not_configured",
+        "sources": {"docker": docker_ok and not podman_ok, "podman": podman_ok,
+                    "lxd": lxd_ok, "kubernetes": kube_ok, "lxc": legacy_lxc},
+        "reason": None if (docker_ok or lxd_ok or kube_ok or legacy_lxc) else "No Docker/Podman/LXD socket, LXC directory or Kubernetes credentials found on this host",
+    }
+    containerd_socket = Path("/host/run/containerd/containerd.sock")
+    capabilities["containerd"] = {
+        "status": "not_configured" if containerd_socket.exists() else "unsupported",
+        "reason": "containerd CRI collection is not configured" if containerd_socket.exists() else "containerd socket not present",
+    }
+    capabilities["lxc"] = {
+        "status": "available" if legacy_lxc else "not_configured",
+        "reason": "legacy LXC definitions found" if legacy_lxc else "legacy LXC is not present",
+    }
+    libvirt_ok = bool(shutil.which("virsh") and is_socket(agent_config.LIBVIRT_SOCKET))
+    proxmox_ok = bool(agent_config.PROXMOX_API_URL and agent_config.PROXMOX_API_TOKEN)
+    qemu_ok = bool(_qemu_processes())
+    virtualbox_ok = bool(shutil.which("VBoxManage") or shutil.which("vboxmanage"))
+    capabilities["vms"] = {
+        "status": "available" if (libvirt_ok or proxmox_ok or qemu_ok or virtualbox_ok) else "not_configured",
+        "sources": {"libvirt": libvirt_ok, "proxmox": proxmox_ok, "qemu_processes": qemu_ok,
+                    "virtualbox": virtualbox_ok},
+        "reason": None if (libvirt_ok or proxmox_ok or qemu_ok or virtualbox_ok) else "No hypervisor (libvirt / Proxmox / QEMU / VirtualBox) found on this host",
+    }
+    capabilities["firewall"] = _firewall_state()
+    cpu_now = _CPU_SAMPLER.current()
+    capabilities["cpu_sampling"] = {
+        "status": "available" if cpu_now else "unavailable",
+        "interval_seconds": agent_config.CPU_SAMPLE_INTERVAL,
+        "buffer_seconds": round(agent_config.CPU_SAMPLE_BUFFER * agent_config.CPU_SAMPLE_INTERVAL),
+        "reason": None if cpu_now else "CPU counters could not be sampled (/proc/stat unreadable or sampler not yet warmed up)",
+    }
+    pcap_state = _PCAP_MANAGER.status()
+    capabilities["packet_capture"] = {
+        "status": "available" if pcap_state["running"] else "not_configured" if not pcap_state["enabled"] else "unavailable",
+        "enabled": pcap_state["enabled"],
+        "running": pcap_state["running"],
+        "interface": pcap_state["interface"],
+        "snaplen": pcap_state["snaplen"],
+        "coverage_seconds": pcap_state["coverage_seconds"],
+        "last_error": pcap_state["last_error"],
+    }
+    return capabilities

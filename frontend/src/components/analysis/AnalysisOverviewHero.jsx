@@ -7,8 +7,8 @@ import AttentionPanel from './AttentionPanel';
 const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
 const MUTED = { color: '#8B93A0', fontSize: 12, lineHeight: 1.45 };
-const HEADING = { margin: '0 0 10px', fontSize: 13, fontWeight: 700, color: '#FFFFFF' };
-const SEVERITY = { critical: '#E5484D', high: '#E5484D', medium: '#F5A524', low: '#8D9479', info: '#4A515B' };
+const HEADING = { margin: '0 0 10px', fontSize: 13, fontWeight: 600, color: '#FFFFFF' };
+const SEVERITY = { critical: '#E5484D', high: '#E5484D', medium: '#F5A524', low: '#8B93A0', info: '#4A515B' };
 const grid = (min) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${min}px), 1fr))`, gap: 12 });
 
 function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
@@ -22,7 +22,7 @@ function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
         {label}
         {onClick && <ArrowRight size={14} style={{ color: '#C6FF00' }} aria-hidden="true" />}
       </span>
-      <span style={{ ...MONO, fontSize: 24, fontWeight: 700, color }}>{value}</span>
+      <span style={{ ...MONO, fontSize: 24, fontWeight: 600, color }}>{value}</span>
       <span style={MUTED}>{note}</span>
     </Tag>
   );
@@ -30,19 +30,19 @@ function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
 
 function RiskSummary({ detail }) {
   const severity = detail?.severity;
-  const color = SEVERITY[severity?.overall_severity] || '#8D9479';
+  const color = SEVERITY[severity?.overall_severity] || '#8B93A0';
   const score = severity?.hero_score;
   return (
     <section aria-label="Risk summary" style={{ ...PANEL, borderLeft: `4px solid ${color}`, display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
       <div style={{ textAlign: 'center', minWidth: 92 }}>
-        <div style={{ ...MONO, fontSize: 36, fontWeight: 800, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</div>
+        <div style={{ ...MONO, fontSize: 36, fontWeight: 600, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</div>
         <div style={MUTED}>risk out of 100</div>
       </div>
       <div style={{ flex: 1, minWidth: 220 }}>
-        <span style={{ ...MONO, fontSize: 12, fontWeight: 700, padding: '2px 8px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', textTransform: 'uppercase' }}>
+        <span style={{ ...MONO, fontSize: 12, fontWeight: 600, padding: '2px 8px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', }}>
           {severity?.overall_severity || 'not scored'}
         </span>
-        <p style={{ margin: '8px 0 0', color: '#E3E2E5', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
+        <p style={{ margin: '8px 0 0', color: '#E8EAED', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
       </div>
     </section>
   );
@@ -55,7 +55,7 @@ function Reasons({ detail, onOpen }) {
       <span style={{ ...MONO, fontSize: 12, minWidth: 40, textAlign: 'right', color: factor.points ? SEVERITY[factor.severity] || '#F5A524' : '#8B93A0' }}>
         {factor.points ? `+${factor.points}` : '0'}
       </span>
-      <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.5, color: factor.points ? '#FFFFFF' : '#BFC7D5', overflowWrap: 'anywhere' }}>{factor.title}</span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.5, color: factor.points ? '#FFFFFF' : '#E8EAED', overflowWrap: 'anywhere' }}>{factor.title}</span>
       <button type="button" className="btn sm" aria-label={`View: ${factor.title}`} onClick={() => onOpen(factor.target_tab)} style={{ flexShrink: 0 }}>View</button>
     </li>
   );
@@ -68,7 +68,7 @@ function Reasons({ detail, onOpen }) {
       {scored.length ? <ul style={list}>{scored.map(row)}</ul> : <p style={MUTED}>No factor added points.</p>}
       {context.length > 0 && (
         <>
-          <h4 style={{ ...MUTED, margin: '14px 0 4px', fontWeight: 700 }}>Also observed (adds no points)</h4>
+          <h4 style={{ ...MUTED, margin: '14px 0 4px', fontWeight: 600 }}>Also observed (adds no points)</h4>
           <ul style={list}>{context.map(row)}</ul>
         </>
       )}
@@ -76,7 +76,7 @@ function Reasons({ detail, onOpen }) {
   );
 }
 
-const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#BFC7D5' };
+const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#E8EAED' };
 
 function FileChecks({ check }) {
   if (!check.files.length) return null;
@@ -88,13 +88,13 @@ function FileChecks({ check }) {
         {check.files.map((file) => (
           <li key={file.sha256} style={{ padding: '8px 0', borderTop: '1px solid #1F2022' }}>
             <div style={{ fontSize: 12, color: '#FFFFFF', overflowWrap: 'anywhere' }}>{file.name}</div>
-            <code style={{ ...MONO, fontSize: 11, color: '#8B93A0', overflowWrap: 'anywhere' }}>{file.sha256}</code>
+            <code style={{ ...MONO, fontSize: 12, color: '#8B93A0', overflowWrap: 'anywhere' }}>{file.sha256}</code>
             {Object.entries(file.results).map(([service, result]) => {
               const shown = fileResult(result);
               return (
                 <div key={service} style={{ fontSize: 12, lineHeight: 1.6, color: TONE[shown.tone] }}>
                   {service}: <strong>{shown.label}</strong>{shown.detail ? ` · ${shown.detail}` : ''}{result.label ? ` · ${result.label}` : ''}
-                  {result.link && <> · <a href={result.link} target="_blank" rel="noreferrer noopener" style={{ color: '#22D3EE' }}>report</a></>}
+                  {result.link && <> · <a href={result.link} target="_blank" rel="noreferrer noopener" style={{ color: '#E8EAED' }}>report</a></>}
                 </div>
               );
             })}
@@ -131,7 +131,7 @@ function CaptureFacts({ detail }) {
       {scope.sha256 && (
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
           <span style={MUTED}>SHA-256</span>
-          <code style={{ ...MONO, fontSize: 12, color: '#E3E2E5', overflowWrap: 'anywhere' }}>{scope.sha256}</code>
+          <code style={{ ...MONO, fontSize: 12, color: '#E8EAED', overflowWrap: 'anywhere' }}>{scope.sha256}</code>
           <button type="button" className="btn sm" onClick={() => { navigator.clipboard.writeText(scope.sha256); setCopied(true); setTimeout(() => setCopied(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy hash'}
           </button>
@@ -146,15 +146,15 @@ function Pipeline({ detail, run }) {
   const skippedIntel = !(detail?.intel_sources || []).length;
   return (
     <details style={PANEL}>
-      <summary style={{ cursor: 'pointer', fontSize: 13, color: '#FFFFFF', fontWeight: 700 }}>
+      <summary style={{ cursor: 'pointer', fontSize: 13, color: '#FFFFFF', fontWeight: 600 }}>
         Analysis steps · {(run?.status || detail?.status || '—')}
         <span style={{ ...MUTED, fontWeight: 400 }}> · total {detail?.duration_seconds != null ? `${detail.duration_seconds}s` : '—'}</span>
       </summary>
       <ol style={{ ...grid(240), listStyle: 'none', padding: 0, margin: '12px 0 0' }}>
         {steps.map((step, index) => (
-          <li key={step.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12, color: '#E3E2E5' }}>
+          <li key={step.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12, color: '#E8EAED' }}>
             <span>{index + 1}. {step.label}</span>
-            <span style={{ ...MONO, color: '#8D9479' }}>
+            <span style={{ ...MONO, color: '#8B93A0' }}>
               {step.key === 'enrich_iocs' && skippedIntel && step.state === 'done' ? 'no source' : step.state === 'done' ? formatStepSeconds(step.seconds) : 'not recorded'}
             </span>
           </li>

@@ -66,10 +66,10 @@ export default function StreamReassemblyInspector({
         {/* Header & Controls */}
         <div style={{ padding: '12px 14px', borderBottom: '1px solid #262B32', background: '#101215', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 13, fontWeight: 700, color: '#FFFFFF', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: '#FFFFFF', }}>
               TCP Sessions
             </span>
-            <span style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#8D9479', background: '#0D0E10', border: '1px solid #262B32', padding: '2px 6px', borderRadius: 4 }}>
+            <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#8B93A0', background: '#0D0E10', border: '1px solid #262B32', padding: '2px 6px', borderRadius: 4 }}>
               {sessions.length} total
             </span>
           </div>
@@ -80,7 +80,7 @@ export default function StreamReassemblyInspector({
               type="button"
               onClick={() => setFilterMode('all')}
               style={{
-                fontSize: 11,
+                fontSize: 12,
                 fontFamily: "'JetBrains Mono', monospace",
                 padding: '3px 8px',
                 borderRadius: 4,
@@ -97,7 +97,7 @@ export default function StreamReassemblyInspector({
               type="button"
               onClick={() => setFilterMode('good')}
               style={{
-                fontSize: 11,
+                fontSize: 12,
                 fontFamily: "'JetBrains Mono', monospace",
                 padding: '3px 8px',
                 borderRadius: 4,
@@ -114,13 +114,13 @@ export default function StreamReassemblyInspector({
               type="button"
               onClick={() => setFilterMode('low')}
               style={{
-                fontSize: 11,
+                fontSize: 12,
                 fontFamily: "'JetBrains Mono', monospace",
                 padding: '3px 8px',
                 borderRadius: 4,
                 border: filterMode === 'low' ? '1px solid #E5484D' : '1px solid #262B32',
                 background: filterMode === 'low' ? 'rgba(229, 72, 77, 0.15)' : 'transparent',
-                color: filterMode === 'low' ? '#FFB4AB' : '#8B93A0',
+                color: filterMode === 'low' ? '#FFA4A7' : '#8B93A0',
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
               }}
@@ -131,7 +131,7 @@ export default function StreamReassemblyInspector({
 
           {/* Search box */}
           <div style={{ position: 'relative' }}>
-            <Search size={13} style={{ position: 'absolute', left: 8, top: 9, color: '#8D9479' }} />
+            <Search size={13} style={{ position: 'absolute', left: 8, top: 9, color: '#8B93A0' }} />
             <input
               type="text"
               placeholder="Search session IP, port or state..."
@@ -145,7 +145,7 @@ export default function StreamReassemblyInspector({
                 borderRadius: 4,
                 padding: '6px 8px 6px 26px',
                 color: '#FFFFFF',
-                fontSize: 11,
+                fontSize: 12,
                 fontFamily: "'JetBrains Mono', monospace",
                 outline: 'none',
               }}
@@ -176,15 +176,15 @@ export default function StreamReassemblyInspector({
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: isSelected ? '#C6FF00' : '#FFFFFF', fontFamily: "'JetBrains Mono', monospace" }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: isSelected ? '#C6FF00' : '#FFFFFF', fontFamily: "'JetBrains Mono', monospace" }}>
                     {s.src_ip}:{s.src_port} → {s.dst_ip}:{s.dst_port}
                   </span>
-                  <span style={{ fontSize: 11, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
+                  <span style={{ fontSize: 12, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
                     #{s.id}
                   </span>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
                   <span>State: <strong style={{ color: '#FFFFFF' }}>{s.state}</strong></span>
                   <span>·</span>
                   <span>{formatBytes(s.total_bytes || 0)}</span>
@@ -193,10 +193,10 @@ export default function StreamReassemblyInspector({
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
-                  <span style={{ fontSize: 11, padding: '2px 6px', borderRadius: 3, background: '#0D0E10', border: '1px solid #262B32', color: '#BFC7D5', fontFamily: "'JetBrains Mono', monospace" }}>
+                  <span style={{ fontSize: 12, padding: '2px 6px', borderRadius: 3, background: '#0D0E10', border: '1px solid #262B32', color: '#E8EAED', fontFamily: "'JetBrains Mono', monospace" }}>
                     Confidence: {s.confidence || '—'}
                   </span>
-                  <span style={{ fontSize: 11, padding: '2px 6px', borderRadius: 3, background: sLow ? 'rgba(229, 72, 77, 0.15)' : 'rgba(198, 255, 0, 0.1)', color: sLow ? '#FFB4AB' : '#C6FF00', fontFamily: "'JetBrains Mono', monospace", fontWeight: 600 }}>
+                  <span style={{ fontSize: 12, padding: '2px 6px', borderRadius: 3, background: sLow ? 'rgba(229, 72, 77, 0.15)' : 'rgba(198, 255, 0, 0.1)', color: sLow ? '#FFA4A7' : '#C6FF00', fontFamily: "'JetBrains Mono', monospace", fontWeight: 600 }}>
                     Quality {sQuality != null ? `${sQuality}%` : '—'}
                   </span>
                 </div>
@@ -204,7 +204,7 @@ export default function StreamReassemblyInspector({
             );
           })}
           {filteredSessions.length === 0 && (
-            <div style={{ padding: 14, fontSize: 12, color: '#8D9479' }}>
+            <div style={{ padding: 14, fontSize: 12, color: '#8B93A0' }}>
               {sessions.length ? 'No session matches this filter.' : 'No TCP sessions were reconstructed from this capture.'}
             </div>
           )}
@@ -229,11 +229,11 @@ export default function StreamReassemblyInspector({
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <AlertTriangle size={16} style={{ color: '#E5484D' }} />
-                <span style={{ fontSize: 12, color: '#FFB4AB', fontWeight: 600 }}>
+                <span style={{ fontSize: 12, color: '#FFA4A7', fontWeight: 600 }}>
                   Capture truncated (snaplen {active.snaplen}). Payload content is incomplete; reassembly confidence degraded.
                 </span>
               </div>
-              <span style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#E5484D', background: '#0D0E10', padding: '2px 6px', borderRadius: 4 }}>
+              <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#E5484D', background: '#0D0E10', padding: '2px 6px', borderRadius: 4 }}>
                 SNAPLEN {active.snaplen}B
               </span>
             </div>
@@ -244,7 +244,7 @@ export default function StreamReassemblyInspector({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 16, fontWeight: 700, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace" }}>
+                  <span style={{ fontSize: 16, fontWeight: 600, color: '#FFFFFF', fontFamily: "'JetBrains Mono', monospace" }}>
                     <span
                       style={{ color: '#C6FF00', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
                       {...clickable(() => onPivot?.(active.src_ip, 'IPv4'))}
@@ -263,7 +263,7 @@ export default function StreamReassemblyInspector({
                     :{active.dst_port}
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: 10, fontSize: 11, color: '#8D9479', fontFamily: "'JetBrains Mono', monospace", marginTop: 4 }}>
+                <div style={{ display: 'flex', gap: 10, fontSize: 12, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace", marginTop: 4 }}>
                   <span>Session #{active.id}</span>
                   <span>·</span>
                   <span>State: <strong style={{ color: '#FFFFFF' }}>{active.state}</strong></span>
@@ -281,7 +281,7 @@ export default function StreamReassemblyInspector({
                   borderRadius: 4,
                   padding: '6px 12px',
                   color: '#C6FF00',
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
                   display: 'flex',
@@ -297,14 +297,14 @@ export default function StreamReassemblyInspector({
             {/* Quality Score Bar */}
             <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 12, display: 'flex', alignItems: 'center', gap: 14 }}>
               <div style={{ textAlign: 'center', minWidth: 80, borderRight: '1px solid #1F2022', paddingRight: 14 }}>
-                <div style={{ fontSize: 20, fontWeight: 800, color: isLowQuality ? '#E5484D' : '#C6FF00', fontFamily: "'JetBrains Mono', monospace" }}>
+                <div style={{ fontSize: 20, fontWeight: 600, color: isLowQuality ? '#E5484D' : '#C6FF00', fontFamily: "'JetBrains Mono', monospace" }}>
                   {qualityScore != null ? `${qualityScore}%` : '—'}
                 </div>
-                <div style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase' }}>
+                <div style={{ fontSize: 12, color: '#8B93A0', }}>
                   {qualityScore == null ? 'Not measured' : isLowQuality ? 'Low Quality' : 'Good Quality'}
                 </div>
               </div>
-              <div style={{ fontSize: 12, color: '#BFC7D5', lineHeight: 1.4 }}>
+              <div style={{ fontSize: 12, color: '#E8EAED', lineHeight: 1.4 }}>
                 {issues.length ? `${issues.join('; ')}.` : 'No gaps, retransmissions or truncation recorded for this stream.'}
               </div>
             </div>
@@ -313,27 +313,27 @@ export default function StreamReassemblyInspector({
           {/* Reassembly Summary Cards */}
           <div style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 12, fontWeight: 700, color: '#FFFFFF', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF', }}>
                 Reassembly Summary
               </span>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8, fontFamily: "'JetBrains Mono', monospace" }}>
               <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 10 }}>
-                <div style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase' }}>ISN Client</div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#FFFFFF', marginTop: 2 }}>{active.client_isn ?? 'not captured'}</div>
+                <div style={{ fontSize: 12, color: '#8B93A0', }}>ISN Client</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF', marginTop: 2 }}>{active.client_isn ?? 'not captured'}</div>
               </div>
               <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 10 }}>
-                <div style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase' }}>ISN Server</div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#FFFFFF', marginTop: 2 }}>{active.server_isn ?? 'not captured'}</div>
+                <div style={{ fontSize: 12, color: '#8B93A0', }}>ISN Server</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF', marginTop: 2 }}>{active.server_isn ?? 'not captured'}</div>
               </div>
               <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 10 }}>
-                <div style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase' }}>Reassembled</div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#C6FF00', marginTop: 2 }}>{formatBytes(active.reassembled_bytes ?? 0)}</div>
+                <div style={{ fontSize: 12, color: '#8B93A0', }}>Reassembled</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#C6FF00', marginTop: 2 }}>{formatBytes(active.reassembled_bytes ?? 0)}</div>
               </div>
               <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 10 }}>
-                <div style={{ fontSize: 11, color: '#8D9479', textTransform: 'uppercase' }}>Gaps / Missing</div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: active.missing_bytes > 0 ? '#E5484D' : '#C6FF00', marginTop: 2 }}>
+                <div style={{ fontSize: 12, color: '#8B93A0', }}>Gaps / Missing</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: active.missing_bytes > 0 ? '#E5484D' : '#C6FF00', marginTop: 2 }}>
                   {formatBytes(active.missing_bytes ?? 0)}
                 </div>
               </div>
@@ -342,22 +342,22 @@ export default function StreamReassemblyInspector({
 
           {/* Observed TCP events */}
           <div style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#FFFFFF', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF', }}>
               Observed TCP Events
             </span>
             <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: '16px 12px', display: 'flex', alignItems: 'center', overflowX: 'auto', gap: 22 }}>
               {observedEvents.map(({ icon: Icon, title, detail }) => (
                 <div key={title} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 90, textAlign: 'center', fontFamily: "'JetBrains Mono', monospace" }}>
                   <Icon size={16} style={{ color: '#C6FF00', marginBottom: 4 }} />
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#FFFFFF' }}>{title}</span>
-                  <span style={{ fontSize: 11, color: '#8D9479' }}>{detail}</span>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF' }}>{title}</span>
+                  <span style={{ fontSize: 12, color: '#8B93A0' }}>{detail}</span>
                 </div>
               ))}
             </div>
           </div>
         </div>
       ) : (
-        <div style={{ padding: 40, textAlign: 'center', color: '#8D9479', fontFamily: "'JetBrains Mono', monospace" }}>
+        <div style={{ padding: 40, textAlign: 'center', color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
           Select a session from the left rail to inspect stream reassembly details.
         </div>
       )}
