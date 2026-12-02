@@ -14,6 +14,7 @@ import SnaplenTruncationBanner from '../analysis/SnaplenTruncationBanner';
 import HttpTransactions from '../analysis/HttpTransactions';
 import Connections from '../analysis/Connections';
 import { StateNotAnalysed, StateInFlightTransfer, StateNoCapture } from '../analysis/AnalysisEdgeStates';
+import PipelineTracker from '../analysis/PipelineTracker';
 import AnalysisOverviewLifecycle from '../analysis/AnalysisOverviewLifecycle';
 import AnalysisOverviewHero from '../analysis/AnalysisOverviewHero';
 import StreamReassemblyInspector from '../analysis/StreamReassemblyInspector';
@@ -395,6 +396,9 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
       )}
 
       {/* EDGE STATES EVALUATION */}
+      {runs.length === 0 && evidence.length > 0 && (
+        <PipelineTracker evidence={inFlightEvidence || completeEvidence[0] || evidence[0]} run={null} detail={null} canWrite={CAN_WRITE} onReRun={() => {}} />
+      )}
       {runs.length === 0 ? (
         completeEvidence.length > 0 ? (
           <StateNotAnalysed
@@ -411,6 +415,14 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
         )
       ) : (
         <>
+          <PipelineTracker
+            evidence={evidence.find((item) => item.file_id === selectedRun?.evidence_id) || evidence[0]}
+            run={selectedRun}
+            detail={detail}
+            canWrite={CAN_WRITE}
+            onReRun={() => setReRunModalOpen(true)}
+          />
+
           {/* Active Run Selector Strip */}
           <div className="analysis-run-strip">
             {runs.slice(0, 5).map((run) => (

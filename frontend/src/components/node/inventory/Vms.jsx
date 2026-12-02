@@ -1,148 +1,75 @@
+import { Play, Power, RotateCw } from 'lucide-react';
 import { DataTable } from '../../ui/ui';
 import { listOf, vmSources } from '../../../lib/metrics';
-import { formatBytes } from '../../../lib/format';
-import { SourceBadges, emptyMsg, renderStateBadge } from './shared';
+import { formatBytes, formatNumber } from '../../../lib/format';
+import { ActionButton, SourceBadges, StatePill, emptyMsg } from './shared';
+
+const isRunning = (v) => /^(running|active|up)/i.test(String(v.state || v.status || ''));
+const pctOf = (used, max) => (used && max ? Math.min(100, (used / max) * 100) : null);
 
 export function Vms({ latest, filter, onActionVm }) {
-  const rows = listOf(latest, 'vms', 'vms').map((v) => {
-    const targetId = v.name || (v.vmid ? String(v.vmid) : '');
-    let state = v.state;
-    let status = v.status;
-    return {
-      ...v,
-      state,
-      status,
-    };
-  });
+  const rows = listOf(latest, 'vms', 'vms').map((v) => ({
+    ...v,
+    stateText: v.state || v.status,
+    memPct: pctOf(v.used_memory, v.max_memory),
+  }));
+
   const cols = [
     {
-      key: 'name',
-      label: 'VM name',
+      key: 'name', label: 'Virtual machine',
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
-          {r.name}
-        </span>
+        <>
+          <span className="cell-mono" style={{ fontWeight: 600 }}>{r.name}</span>
+          <span className="cell-sub">{[r.vmid && `id ${r.vmid}`, r.uuid && String(r.uuid).slice(0, 8)].filter(Boolean).join(' · ') || '—'}</span>
+        </>
       ),
     },
+    { key: 'runtime', label: 'Hypervisor', render: (r) => <span className="cell-mono">{r.runtime || '—'}</span> },
     {
-      key: 'state',
-      label: 'State',
-      render: (r) => renderStateBadge(r.state || r.status),
+      key: 'stateText', label: 'Power',
+      render: (r) => (
+        <>
+          <StatePill state={r.stateText} />
+          {r.autostart ? <span className="cell-sub">autostart {String(r.autostart).toLowerCase()}</span> : null}
+        </>
+      ),
+    },
+    { key: 'cpu_count', label: 'vCPUs', num: true, render: (r) => <span className="cell-mono">{r.cpu_count ?? '—'}</span> },
+    {
+      key: 'cpu_pct', label: 'CPU', num: true,
+      render: (r) => <span className="cell-mono">{typeof r.cpu_pct === 'number' ? `${formatNumber(r.cpu_pct, 1)}%` : '—'}</span>,
     },
     {
-      key: 'runtime',
-      label: 'Hypervisor',
+      key: 'used_memory', label: 'Memory', num: true,
+      value: (r) => r.used_memory ?? r.rss_bytes,
       render: (r) => {
-        const rt = (r.runtime || 'VM').toUpperCase();
+        const used = r.used_memory ?? r.rss_bytes;
         return (
-          <span
-            style={{
-              background: 'rgba(34, 211, 238, 0.1)',
-              border: '1px solid #164e63',
-              color: '#E8EAED',
-              fontWeight: 600,
-              padding: '1px 6px',
-              borderRadius: 4,
-              fontSize: 12,
-            }}
-          >
-            {rt}
-          </span>
+          <>
+            <span className="cell-mono">{used ? formatBytes(used) : '—'}</span>
+            <span className="cell-sub">{r.max_memory ? `of ${formatBytes(r.max_memory)}${r.memPct != null ? ` · ${Math.round(r.memPct)}%` : ''}` : 'allocation unknown'}</span>
+          </>
         );
       },
     },
     {
-      key: 'cpu_count',
-      label: 'Vcpu',
-      num: true,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{r.cpu_count ?? '—'}</span>,
+      key: 'pid', label: 'Process', num: true,
+      render: (r) => <span className="cell-mono">{r.pid ? `pid ${r.pid}` : '—'}</span>,
     },
     {
-      key: 'max_memory',
-      label: 'Max memory',
-      render: (r) => <span style={{ color: '#8B93A0' }}>{r.max_memory ? formatBytes(r.max_memory) : '—'}</span>,
-    },
-    {
-      key: 'used_memory',
-      label: 'Used memory',
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{r.used_memory ? formatBytes(r.used_memory) : '—'}</span>,
-    },
-    {
-      key: 'actions',
-      label: 'Actions',
-      render: (r) => {
-        const stateStr = String(r.state || r.status || '').toLowerCase();
-        const isRunning = stateStr.includes('running') || stateStr === 'active' || stateStr === 'up';
-        return (
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {isRunning ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onActionVm && onActionVm({ action: 'stop', vm: r });
-                  }}
-                  style={{
-                    background: 'rgba(229, 72, 77, 0.12)',
-                    border: '1px solid #3A1F21',
-                    color: '#E5484D',
-                    padding: '2px 7px',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    borderRadius: 4,
-                  }}
-                  title="Stop virtual machine"
-                >
-                  Stop
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onActionVm && onActionVm({ action: 'restart', vm: r });
-                  }}
-                  style={{
-                    background: 'rgba(245, 158, 11, 0.12)',
-                    border: '1px solid #78350f',
-                    color: '#F5A524',
-                    padding: '2px 7px',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    borderRadius: 4,
-                  }}
-                  title="Restart virtual machine"
-                >
-                  Restart
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onActionVm && onActionVm({ action: 'start', vm: r });
-                }}
-                style={{
-                  background: 'rgba(76, 195, 138, 0.12)',
-                  border: '1px solid #30363D',
-                  color: '#4CC38A',
-                  padding: '2px 7px',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  borderRadius: 4,
-                }}
-                title="Start virtual machine"
-              >
-                Start
-              </button>
-            )}
-          </div>
-        );
-      },
+      key: 'actions', label: 'Actions', search: false,
+      render: (r) => (
+        <div className="row-actions">
+          {isRunning(r) ? (
+            <>
+              <ActionButton icon={Power} label="Shut down" tone="danger" onClick={() => onActionVm?.({ action: 'stop', vm: r })} />
+              <ActionButton icon={RotateCw} label="Restart" onClick={() => onActionVm?.({ action: 'restart', vm: r })} />
+            </>
+          ) : (
+            <ActionButton icon={Play} label="Start" onClick={() => onActionVm?.({ action: 'start', vm: r })} />
+          )}
+        </div>
+      ),
     },
   ];
 
