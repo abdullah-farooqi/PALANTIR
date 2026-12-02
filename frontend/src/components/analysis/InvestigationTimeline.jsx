@@ -3,17 +3,17 @@ import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { formatBytes, formatTime } from '../../lib/format';
 import { offsetLabel } from '../../lib/analysis';
-import { ErrorLine, Spinner } from '../ui';
+import { ErrorLine, Spinner } from '../ui/ui';
 
 const KINDS = {
-  alert: { label: 'Alert', color: '#f87171' },
-  anomaly: { label: 'Anomaly', color: '#fbbf24' },
+  alert: { label: 'Alert', color: '#E5484D' },
+  anomaly: { label: 'Anomaly', color: '#F5A524' },
   process: { label: 'Process', color: '#c6ff00' },
-  connection: { label: 'Network', color: '#22d3ee' },
+  connection: { label: 'Network', color: '#E8EAED' },
   log: { label: 'Log', color: '#aab3ac' },
 };
-const MUTED = { color: '#8b93a0', fontSize: 11 };
-const CARD = { border: '1px solid #26332a', background: '#101512', borderRadius: 5, padding: '10px 12px' };
+const MUTED = { color: '#8b93a0', fontSize: 12 };
+const CARD = { border: '1px solid #262B32', background: '#101512', borderRadius: 5, padding: '10px 12px' };
 const MONO = { fontFamily: 'JetBrains Mono, monospace' };
 
 const traffic = (client, server) => `${formatBytes(client)} sent by the connecting side, ${formatBytes(server)} sent back`;
@@ -59,7 +59,7 @@ export default function InvestigationTimeline({ investigation }) {
           <strong style={{ color: '#e5e9e6', fontSize: 12 }}>Processes that changed most just before</strong>
           {data.process_changes.length === 0 && <div style={{ ...MUTED, marginTop: 6 }}>No sampled process rose sharply in the last five minutes.</div>}
           {data.process_changes.map((item) => (
-            <div key={`${item.pid}-${item.name}`} style={{ marginTop: 8, fontSize: 11.5, color: '#d8dee9' }}>
+            <div key={`${item.pid}-${item.name}`} style={{ marginTop: 8, fontSize: 12, color: '#E8EAED' }}>
               <div><b style={MONO}>{item.name}</b> (PID {item.pid}){item.seen_before ? '' : ' · not in earlier samples'}</div>
               <div style={MUTED}>
                 CPU (share of one core) {coreUse(item.cpu_core_pct_before)} → {item.cpu_core_pct_peak}% · memory {item.rss_bytes_before == null ? 'not seen' : formatBytes(item.rss_bytes_before)} → {formatBytes(item.rss_bytes_peak)}
@@ -72,7 +72,7 @@ export default function InvestigationTimeline({ investigation }) {
           <strong style={{ color: '#e5e9e6', fontSize: 12 }}>Largest transfers in the captured packets</strong>
           {data.top_transfers.length === 0 && <div style={{ ...MUTED, marginTop: 6 }}>Appears once a capture is transferred and analysed.</div>}
           {data.top_transfers.map((item) => (
-            <div key={`${item.client}-${item.server}`} style={{ marginTop: 8, fontSize: 11.5, color: '#d8dee9' }}>
+            <div key={`${item.client}-${item.server}`} style={{ marginTop: 8, fontSize: 12, color: '#E8EAED' }}>
               <div style={{ ...MONO, overflowWrap: 'anywhere' }}>{item.client} → {item.server}</div>
               <div style={MUTED}>
                 {traffic(item.client_bytes, item.server_bytes)}
@@ -97,13 +97,13 @@ export default function InvestigationTimeline({ investigation }) {
       ) : (
         <ol tabIndex={0} aria-label="Events in time order" style={{ ...CARD, listStyle: 'none', margin: 0, padding: 0, maxHeight: 340, overflowY: 'auto' }}>
           {events.map((event, index) => (
-            <li key={`${event.at}-${event.title}-${index}`} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '7px 12px', borderBottom: '1px solid #1c2820', background: event.is_trigger ? 'rgba(248, 113, 113, 0.10)' : undefined }}>
+            <li key={`${event.at}-${event.title}-${index}`} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '7px 12px', borderBottom: '1px solid #1B1F24', background: event.is_trigger ? 'rgba(248, 113, 113, 0.10)' : undefined }}>
               <span style={{ ...MONO, ...MUTED, width: 150, flexShrink: 0 }}>{formatTime(event.at)} · {offsetLabel(event.offset_seconds)}</span>
-              <span style={{ width: 62, flexShrink: 0, color: KINDS[event.kind].color, fontSize: 11, fontWeight: 700 }}>{KINDS[event.kind].label}</span>
-              <span style={{ flex: '1 1 260px', minWidth: 0, fontSize: 11.5, color: '#d8dee9', overflowWrap: 'anywhere' }}>
+              <span style={{ width: 62, flexShrink: 0, color: KINDS[event.kind].color, fontSize: 12, fontWeight: 600 }}>{KINDS[event.kind].label}</span>
+              <span style={{ flex: '1 1 260px', minWidth: 0, fontSize: 12, color: '#E8EAED', overflowWrap: 'anywhere' }}>
                 {event.title}{event.is_trigger ? ' (this started the investigation)' : ''}
                 {event.detail && <span style={{ ...MUTED, display: 'block' }}>{event.detail}</span>}
-                {event.bytes && <span style={{ ...MUTED, display: 'block', color: '#22d3ee' }}>In the captured packets: {traffic(event.bytes.client, event.bytes.server)}</span>}
+                {event.bytes && <span style={{ ...MUTED, display: 'block', color: '#E8EAED' }}>In the captured packets: {traffic(event.bytes.client, event.bytes.server)}</span>}
               </span>
             </li>
           ))}

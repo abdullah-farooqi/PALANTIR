@@ -1,0 +1,6 @@
+"""Per-run ceilings. Modules read them as limits.X so tests patch one place."""
+
+# shortcut: fixed per-run ceilings, make them settings if real captures hit them.
+_STREAM_BUDGET_BYTES = 256 * 1024 * 1024
+_MAX_ARTIFACTS_PER_RUN = 20_000
+_HEARTBEAT_SECONDS = 3.0

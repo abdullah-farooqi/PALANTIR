@@ -51,7 +51,7 @@ export default function ReRunAnalysisModal({
           display: 'flex',
           flexDirection: 'column',
           gap: 16,
-          color: '#E3E2E5',
+          color: '#E8EAED',
           fontFamily: "'Space Grotesk', sans-serif",
         }}
       >
@@ -80,7 +80,7 @@ export default function ReRunAnalysisModal({
 
         {/* Body */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <p style={{ margin: 0, fontSize: 13, color: '#BFC7D5', lineHeight: 1.5 }}>
+          <p style={{ margin: 0, fontSize: 13, color: '#E8EAED', lineHeight: 1.5 }}>
             A new forensic analysis run will be triggered for{' '}
             <span style={{ fontFamily: "'JetBrains Mono', monospace", background: '#1F2022', border: '1px solid #343537', padding: '2px 6px', borderRadius: 4, color: '#C6FF00' }}>
               {targetFilename}
@@ -88,27 +88,27 @@ export default function ReRunAnalysisModal({
           </p>
 
           {/* Target Metadata Summary Box */}
-          <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+          <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Target PCAP</span>
+              <span style={{ color: '#8B93A0', fontSize: 12 }}>Target PCAP</span>
               <span style={{ color: '#FFFFFF' }}>{targetFilename} <span style={{ color: '#8B93A0' }}>({targetSizeFormatted})</span></span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Investigation</span>
+              <span style={{ color: '#8B93A0', fontSize: 12 }}>Investigation</span>
               <span style={{ color: '#C6FF00' }}>#INV-{investigationId}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Pipeline Baseline</span>
+              <span style={{ color: '#8B93A0', fontSize: 12 }}>Pipeline Baseline</span>
               <span style={{ color: '#FFFFFF' }}>Supersedes {latestRunId ? latestRunId.slice(0, 12) : 'no earlier run'}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, overflowWrap: 'anywhere' }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Engine</span>
+              <span style={{ color: '#8B93A0', fontSize: 12 }}>Engine</span>
               <span style={{ color: '#C6FF00', textAlign: 'right' }}>{ENGINE_NAME}</span>
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
-            <Info size={14} style={{ color: '#8D9479' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
+            <Info size={14} style={{ color: '#8B93A0' }} />
             <span>Step durations are measured while the run executes.</span>
           </div>
         </div>
@@ -124,7 +124,7 @@ export default function ReRunAnalysisModal({
               borderRadius: 4,
               border: '1px solid #343537',
               background: '#1F2022',
-              color: '#BFC7D5',
+              color: '#E8EAED',
               cursor: 'pointer',
               fontSize: 12,
               fontFamily: "'Space Grotesk', sans-serif",
@@ -142,17 +142,17 @@ export default function ReRunAnalysisModal({
               borderRadius: 4,
               border: 'none',
               background: '#C6FF00',
-              color: '#151F00',
+              color: '#101215',
               cursor: isSubmitting ? 'wait' : 'pointer',
               fontSize: 12,
               fontFamily: "'Space Grotesk', sans-serif",
-              fontWeight: 700,
+              fontWeight: 600,
               display: 'flex',
               alignItems: 'center',
               gap: 6,
             }}
           >
-            <Play size={15} fill="#151F00" />
+            <Play size={15} fill="#101215" />
             <span>{isSubmitting ? 'Queueing…' : 'Run analysis'}</span>
           </button>
         </div>

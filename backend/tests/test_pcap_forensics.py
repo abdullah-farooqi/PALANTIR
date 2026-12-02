@@ -31,7 +31,7 @@ from models.pcap_analysis import (
 from tests.test_pcap_pipeline import build_custom_tcp_packet, build_custom_udp_packet, make_custom_pcap
 from workers import maintenance_tasks
 from workers.maintenance_tasks import _prune_pcap_evidence, ensure_metric_partitions, reap_stale_analysis_runs
-from workers import pcap_pipeline
+from workers.pcap import limits
 from workers.pcap_pipeline import (
     TCPStreamReassembler,
     _ByteBudget,
@@ -354,8 +354,8 @@ def test_capped_results_are_recorded_instead_of_looking_complete(tmp_path, monke
         b"HTTP/1.1 200 OK\r\nContent-Length: 600\r\n\r\n" + b"x" * 600,
     )
     ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap(packets))
-    monkeypatch.setattr(pcap_pipeline, "_STREAM_BUDGET_BYTES", 200)
-    monkeypatch.setattr(pcap_pipeline, "_MAX_ARTIFACTS_PER_RUN", 1)
+    monkeypatch.setattr(limits, "_STREAM_BUDGET_BYTES", 200)
+    monkeypatch.setattr(limits, "_MAX_ARTIFACTS_PER_RUN", 1)
     pcap_analysis_parse_capture(ev_id, run_id=run_id)
     with get_sync_session() as session:
         run = session.execute(select(PcapAnalysisRuns).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()

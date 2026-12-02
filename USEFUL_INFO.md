@@ -20,7 +20,7 @@ PALANTIR operates on a distributed architecture separating the central managemen
   - **Caddy Reverse Proxy (`:80 / :443`)**: Handles TLS, strips browser authorization headers, and injects role-based Bearer tokens.
   - **Authentik SSO**: Central identity management and role provider.
 
-- **Remote Target Host (`agent/collector.py`, `:20000`)**:
+- **Remote Target Host (`agent/collector.py` entrypoint, `:20000`)**:
   - Standalone lightweight Linux host collector deployed via `Automatic-Host-Setup.sh`.
   - Exposes zero-dependency JSON telemetry endpoints directly over HTTP port `20000`.
 
