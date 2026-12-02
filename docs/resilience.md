@@ -36,13 +36,12 @@ The collector keeps a rolling history of one-minute segments (see README, "Captu
 
 ### A. Single machine (development or standalone)
 ```bash
-bash scripts/Automatic-Master-Server-Setup.sh                          # development UI; stops with the terminal
-PALANTIR_UI_MODE=static bash scripts/Automatic-Master-Server-Setup.sh  # UI survives reboots
+bash scripts/Automatic-Master-Server-Setup.sh                          # UI in Docker; survives reboots (default)
+PALANTIR_UI_MODE=dev bash scripts/Automatic-Master-Server-Setup.sh     # development UI (needs Node.js)
 ```
 Manual equivalent of the reboot-safe UI:
 ```bash
-(cd frontend && npm ci && PALANTIR_UI_ROLE=admin npm run build)
-PALANTIR_UI_ROLE=admin docker compose --profile ui up -d ui
+PALANTIR_UI_ROLE=admin docker compose --profile ui up -d --build ui
 ```
 The `ui` proxy adds your API token, so it listens on `127.0.0.1` only and rejects other Host names, other origins and cross-site requests. Anyone with a local account on the machine can still use it. Do not publish it on a network. Build the UI with the same role you run it with.
 
@@ -50,7 +49,7 @@ The `ui` proxy adds your API token, so it listens on `127.0.0.1` only and reject
 ```bash
 cd /opt/palantir
 cp -n .env.example .env && chmod 600 .env      # fill in secrets, or run the setup script once
-(cd frontend && npm ci && npm run build)
+docker build -t palantir-ui:local frontend      # the UI is built inside Docker
 docker compose --profile ui up -d postgres redis backend celery_worker celery_beat ui
 sudo cp deploy/systemd/palantir-master.service /etc/systemd/system/
 sudo systemctl daemon-reload

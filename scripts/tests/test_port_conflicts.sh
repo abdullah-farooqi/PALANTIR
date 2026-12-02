@@ -108,7 +108,7 @@ check "PALANTIR_FREE_PORTS=0 leaves other containers running" \
 # ── 3. the whole master script, unattended ───────────────────────────
 mkdir -p "$WORK/repo/frontend/node_modules"
 cp -r "$ROOT/scripts" "$ROOT/sql" "$ROOT/.env.example" "$WORK/repo/"
-run_master() { PATH="$WORK/bin:$PATH" timeout 90 bash "$WORK/repo/scripts/Automatic-Master-Server-Setup.sh" < /dev/null > "$WORK/out" 2>&1; }
+run_master() { PATH="$WORK/bin:$PATH" PALANTIR_VPN=off timeout 90 bash "$WORK/repo/scripts/Automatic-Master-Server-Setup.sh" < /dev/null > "$WORK/out" 2>&1; }
 
 reset_state
 occupy 8000 palantir-old-api       # left over from an earlier run

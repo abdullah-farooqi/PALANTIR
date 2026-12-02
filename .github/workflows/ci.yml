@@ -35,8 +35,10 @@ jobs:
       - name: Lint shell scripts
         run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh pcap_testing_app/run.sh
 
-      - name: Check installer port safety and piped installation
+      # The host setup test runs the whole script as a user-namespace root, which Ubuntu restricts by default.
+      - name: Check the setup scripts end to end (with stand-ins)
         run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           for script in scripts/tests/*.sh; do echo "== $script"; bash "$script"; done
 
   unit-tests:
@@ -225,6 +227,17 @@ jobs:
           timeout 60s bash -c 'until curl -sf http://localhost:8000/healthz; do sleep 2; done'
           echo ""
 
+      # The master installs the UI this way: built inside Docker, the token added at run time.
+      - name: Build and verify the UI container
+        run: |
+          docker compose --profile ui up -d --build ui
+          timeout 60s bash -c 'until curl -sf http://localhost:3000/healthz; do sleep 2; done'
+          curl -sf http://localhost:3000/ | grep -q 'id="root"'
+          curl -sf http://localhost:3000/api/v1/nodes > /dev/null
+          if docker compose --profile ui exec -T ui grep -rqF "$PALANTIR_API_READ_TOKEN" /srv; then
+            echo "An API token is inside the UI image"; exit 1
+          fi
+
       - name: Verify Webhook Authentication
         run: |
           STATUS_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8000/internal/alert \
@@ -265,7 +278,7 @@ jobs:
 
       - name: Clean Up Containers
         if: always()
-        run: docker compose down -v
+        run: docker compose --profile ui down -v
 
   deliver:
     name: Deliver

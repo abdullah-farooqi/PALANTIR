@@ -29,7 +29,7 @@ on_terminal() {
 on_terminal "" "PALANTIR_AGENT_TOKEN=$TOKEN"
 check "piped with a token reaches the docker command" 'grep -q "name palantir-collector" "$WORK/out"'
 
-on_terminal "1\n$TOKEN\n"
+on_terminal "\n1\n$TOKEN\n"
 check "piped without a token asks on the terminal" 'grep -q "PALANTIR_AGENT_TOKEN=$TOKEN" "$WORK/out"'
 
 cat "$WORK/setup.sh" | setsid -w $PIPED bash > "$WORK/out" 2>&1

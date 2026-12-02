@@ -99,7 +99,7 @@ auto_configure_virtualbox() {
   fi
 
   local nat_index
-  nat_index="$(printf '%s\n' "$vm_info" | awk -F= '$1 ~ /^nic[1-8]$/ && $2 == "\"nat\"" {sub(/^nic/, "", $1); print $1; exit}')"
+  nat_index="$(echo "$vm_info" | awk -F= '$1 ~ /^nic[1-8]$/ && $2 == "\"nat\"" {sub(/^nic/, "", $1); print $1; exit}')"
   if [ -z "$nat_index" ]; then
     echo -e "${RED}ERROR: '${vm_name}' has no NAT network adapter; no changes were made.${NC}"
     echo -e "Automatic port forwarding requires a VirtualBox NAT adapter."
@@ -107,7 +107,7 @@ auto_configure_virtualbox() {
   fi
 
   local vm_state
-  vm_state="$(printf '%s\n' "$vm_info" | awk -F= '$1 == "VMState" {gsub(/"/, "", $2); print $2; exit}')"
+  vm_state="$(echo "$vm_info" | awk -F= '$1 == "VMState" {gsub(/"/, "", $2); print $2; exit}')"
 
   local host_lan_ip
   host_lan_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++)if($i=="src"){print $(i+1);exit}}')"
@@ -168,20 +168,20 @@ apply_kernel_route() {
   # Persist across reboots via systemd
   local service_name="palantir-nat-${hypervisor_name,,}-route.service"
   local service_file="/etc/systemd/system/${service_name}"
-  cat <<EOF > "$service_file"
-[Unit]
-Description=PALANTIR Master Server Route to ${hypervisor_name} VMs
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/ip route replace ${target_subnet} via ${gateway_ip}
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  {
+    echo "[Unit]"
+    echo "Description=PALANTIR Master Server Route to ${hypervisor_name} VMs"
+    echo "After=network-online.target"
+    echo "Wants=network-online.target"
+    echo
+    echo "[Service]"
+    echo "Type=oneshot"
+    echo "ExecStart=/usr/bin/ip route replace ${target_subnet} via ${gateway_ip}"
+    echo "RemainAfterExit=yes"
+    echo
+    echo "[Install]"
+    echo "WantedBy=multi-user.target"
+  } > "$service_file"
 
   if command -v systemctl &>/dev/null; then
     systemctl daemon-reload >/dev/null 2>&1 || true

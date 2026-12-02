@@ -86,12 +86,33 @@ sudo bash scripts/Automatic-Master-Server-Setup.sh
 ```
 
 ### What the Master Setup Script Does:
-1. **System & Dependency Verification**: Checks Docker engine and Node.js / npm (v18+) requirements.
+1. **Dependencies**: Installs Docker and Tailscale if they are missing. Node.js is not needed. See [Fully automatic setup](#fully-automatic-setup).
 2. **Automated Secret Generation**: Generates 32-character cryptographic hex secrets in `.env` with strict permissions (`chmod 600`).
 3. **Conflict Resolution**: Removes the previous PALANTIR containers and frees ports `3000`, `8000`, `5432` and `6379` without asking. See [Automatic conflict handling](#automatic-conflict-handling).
 4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker`, `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
 5. **Schema & Partition Migration**: Applies PostgreSQL initializations, B-tree indexes, GIN indexes, and range-partitioned tables (`sql/init.sql`).
-6. **Frontend Dashboard Launch**: Installs UI dependencies in `frontend/` and starts the React dashboard on `http://localhost:3000`.
+6. **Private VPN**: Connects the master to Tailscale and prints a join code for hosts.
+7. **Dashboard**: Builds the UI inside Docker and serves it on `http://localhost:3000`. It restarts with Docker.
+
+### Fully automatic setup
+```bash
+bash scripts/Automatic-Master-Server-Setup.sh      # on the master
+sudo bash scripts/Automatic-Host-Setup.sh          # on every host; paste the join code when asked
+```
+On the master's own computer the host script reads the join code from `.palantir-join`, so nothing is pasted.
+
+**Once, ever:** create a Tailscale account, then a **reusable** auth key at <https://login.tailscale.com/admin/settings/keys>. Paste it when the master asks (or set `PALANTIR_TS_AUTHKEY` in `.env`). Hosts receive it inside the join code and join without any sign-in. Without a key, each machine shows a sign-in link to open once. Auth keys expire after at most 90 days; machines already joined stay joined until their own key expires, which you can turn off per machine in the Tailscale admin console.
+
+The host script installs Docker and Tailscale, builds the collector from the checkout (or downloads the published image when run on its own), joins the VPN, checks that it can reach the master, closes the collector port to the ordinary network with an `nftables` rule that survives reboots (it names only that port, so SSH is unaffected), and registers the host. `sudo` may ask for your password.
+
+| Setting | Effect |
+|---|---|
+| `PALANTIR_VPN=off` | No VPN, join code or automatic registration; add hosts by IP in the UI. On a host it also removes the firewall rule. |
+| `PALANTIR_FIREWALL=off` (host) | Join the VPN but leave the port open to the ordinary network. |
+| `PALANTIR_UI_MODE=dev` | Run the development UI with Node.js instead of the container. |
+| `PALANTIR_JOIN_CODE` (host) | Supply the join code without a prompt. |
+
+**Security:** the join code holds the agent token, the enrollment token and the Tailscale key. Anyone with it can add machines to your VPN. Share it only with hosts you are adding. The master shares only its API port with the VPN (each request still needs a token); the UI and database are never shared. Every device in your Tailscale network can reach that port and host collector ports, so limit this with Tailscale access rules if other people's devices are in it.
 
 For an existing PostgreSQL volume, `init.sql` is not rerun by Docker. Apply the additive migration in `sql/migrations/` before starting a backend version that uses the expanded PCAP evidence contract.
 

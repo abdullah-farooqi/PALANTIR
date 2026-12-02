@@ -42,6 +42,48 @@ NC='\033[0m'
 DRY_RUN="${DRY_RUN:-0}"
 AGENT_TOKEN="${PALANTIR_AGENT_TOKEN:-${AGENT_AUTH_TOKEN:-}}"
 
+# The join code printed by the master setup: it carries the master's VPN address and the keys.
+# Where it comes from: PALANTIR_JOIN_CODE, the .palantir-join file (same computer as the master),
+# or a paste when asked. It is parsed line by line and checked; it is never executed.
+JOIN_MASTER_URL=""; JOIN_ENROLL_TOKEN=""; JOIN_TS_AUTHKEY=""; JOIN_LOCAL_API=""
+JOIN_CODE="${PALANTIR_JOIN_CODE:-}"
+if [ -z "$JOIN_CODE" ]; then
+  for join_file in ".palantir-join" "$(dirname "$0")/../.palantir-join"; do
+    if [ -f "$join_file" ]; then JOIN_CODE=$(head -n1 "$join_file"); echo "Using the join file ${join_file}"; break; fi
+  done
+fi
+if [ -z "$JOIN_CODE" ] && [ -z "$AGENT_TOKEN" ] && [ "${PALANTIR_VPN:-on}" != "off" ] && { [ "$EUID" -eq 0 ] || [ "${DRY_RUN:-0}" = "1" ]; }; then
+  echo -e "${CYAN}Paste the join code printed by the master setup (it stays hidden), or press Enter to set up by hand:${NC}"
+  read -r -s JOIN_CODE <&3 || JOIN_CODE=""
+  echo
+fi
+
+read_join_code() {
+  local code=$1 decoded name value
+  code=${code//[[:space:]]/}
+  [[ "$code" == PAL1-* ]] && decoded=$(echo "${code#PAL1-}" | base64 -d 2>/dev/null) || return 1
+  while IFS='=' read -r name value; do
+    case "$name" in
+      PALANTIR_MASTER_URL) [[ "$value" =~ ^http://[0-9.]+:[0-9]+$ ]] && JOIN_MASTER_URL=$value || return 1 ;;
+      PALANTIR_LOCAL_API) [[ "$value" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] && JOIN_LOCAL_API=$value || return 1 ;;
+      PALANTIR_AGENT_TOKEN) [[ "$value" =~ ^[A-Za-z0-9._-]{32,}$ ]] && AGENT_TOKEN=$value || return 1 ;;
+      PALANTIR_ENROLL_TOKEN) [[ "$value" =~ ^[A-Za-z0-9._-]{32,}$ ]] && JOIN_ENROLL_TOKEN=$value || return 1 ;;
+      PALANTIR_TS_AUTHKEY) [[ -z "$value" || "$value" =~ ^tskey-[A-Za-z0-9_-]+$ ]] && JOIN_TS_AUTHKEY=$value || return 1 ;;
+    esac
+  done <<< "$decoded"
+  [ -n "$JOIN_MASTER_URL" ] && [ -n "$AGENT_TOKEN" ] && [ -n "$JOIN_ENROLL_TOKEN" ]
+}
+if [ -n "$JOIN_CODE" ]; then
+  # A code names its own token, so it wins over one found in the environment or .env.
+  AGENT_TOKEN=""
+  if ! read_join_code "$JOIN_CODE"; then
+    echo -e "${RED}ERROR: that join code is incomplete or damaged. Copy the whole line from the master setup.${NC}"
+    exit 1
+  fi
+  echo -e "${GREEN}✓ Join code accepted (master ${JOIN_MASTER_URL}).${NC}"
+fi
+TS_AUTHKEY="${PALANTIR_TS_AUTHKEY:-$JOIN_TS_AUTHKEY}"
+
 # If no token is provided in the environment, try to auto-read it from .env in current or parent dirs
 if [ -z "$AGENT_TOKEN" ]; then
   for env_file in ".env" "../.env" "$(dirname "$0")/../.env"; do
@@ -71,7 +113,7 @@ if ! [[ "$PALANTIR_COLLECTOR_PORT" =~ ^[0-9]+$ ]] || [ "$PALANTIR_COLLECTOR_PORT
   exit 1
 fi
 # Optional address reporting to the master after DHCP, Wi-Fi or VPN changes (docs/resilience.md)
-PALANTIR_MASTER_URL="${PALANTIR_MASTER_URL:-}"
+PALANTIR_MASTER_URL="${PALANTIR_MASTER_URL:-$JOIN_MASTER_URL}"
 PALANTIR_MASTER_CA="${PALANTIR_MASTER_CA:-}"
 PALANTIR_ADVERTISE_URL="${PALANTIR_ADVERTISE_URL:-}"
 PCAP_FILTER_EXCLUDE="${PCAP_FILTER_EXCLUDE:-port ${PALANTIR_COLLECTOR_PORT} or port 8000}"
@@ -114,10 +156,116 @@ if [ -S "$ROOTLESS_DOCKER_SOCKET" ]; then
   export DOCKER_HOST="unix://${ROOTLESS_DOCKER_SOCKET}"
 fi
 
-if ! command -v docker &> /dev/null; then
-  echo -e "${RED}ERROR: Docker engine is not installed on this host.${NC}"
-  echo -e "Please install Docker first: https://docs.docker.com/engine/install/"
-  exit 1
+# >>> auto-setup (identical in both setup scripts; scripts/tests/test_auto_setup.sh checks that)
+# Installs what is missing and joins the private VPN. Installers read from /dev/null: under
+# "curl ... | bash" standard input is the rest of this script.
+
+need_root() {
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+# install_packages <package>...  (use names that are the same on every distribution)
+install_packages() {
+  echo "  Installing: $*"
+  if command -v pacman &> /dev/null; then
+    need_root pacman -S --needed --noconfirm "$@" < /dev/null
+  elif command -v apt-get &> /dev/null; then
+    need_root apt-get update -qq < /dev/null
+    need_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" < /dev/null
+  elif command -v dnf &> /dev/null; then
+    need_root dnf install -y "$@" < /dev/null
+  elif command -v zypper &> /dev/null; then
+    need_root zypper --non-interactive install "$@" < /dev/null
+  else
+    echo "ERROR: no supported package manager. Install these yourself: $*"
+    return 1
+  fi
+}
+
+# Download a vendor's installer completely before running it, so a cut connection cannot run half of it.
+run_vendor_installer() {
+  local url=$1 file status=0
+  file=$(mktemp)
+  if curl -fsSL "$url" -o "$file" < /dev/null; then need_root sh "$file" < /dev/null || status=$?; else status=1; fi
+  rm -f "$file"
+  return "$status"
+}
+
+ensure_docker() {
+  command -v curl &> /dev/null || install_packages curl
+  if ! command -v docker &> /dev/null; then
+    echo "Docker is not installed. Installing it..."
+    if command -v pacman &> /dev/null; then
+      install_packages docker docker-compose
+    else
+      run_vendor_installer https://get.docker.com
+    fi
+  fi
+  if ! docker info &> /dev/null; then
+    need_root systemctl enable --now docker < /dev/null || true
+    sleep 2
+  fi
+  # A new installation lets only root use Docker: go through sudo instead of changing user groups.
+  if ! docker info &> /dev/null; then
+    DOCKER_BIN=$(command -v docker)
+    if [ "$(id -u)" != 0 ] && sudo "$DOCKER_BIN" info &> /dev/null; then
+      docker() { sudo "$DOCKER_BIN" "$@"; }
+    else
+      echo "ERROR: Docker is installed but its service is not answering. Check: systemctl status docker"
+      return 1
+    fi
+  fi
+}
+
+# This machine's Tailscale address; empty unless the VPN is connected.
+vpn_ip() {
+  command -v tailscale &> /dev/null || return 0
+  tailscale status &> /dev/null || return 0
+  tailscale ip -4 2>/dev/null | head -n1
+}
+
+ensure_tailscale() {
+  command -v curl &> /dev/null || install_packages curl
+  if ! command -v tailscale &> /dev/null; then
+    echo "Installing Tailscale (private VPN)..."
+    if command -v pacman &> /dev/null; then
+      install_packages tailscale
+    else
+      run_vendor_installer https://tailscale.com/install.sh
+    fi
+  fi
+  need_root systemctl enable --now tailscaled < /dev/null
+}
+
+# connect_vpn <auth key or empty> <1 if a person can open a sign-in link>
+connect_vpn() {
+  local key=$1 interactive=$2 keyfile status=0
+  [ -z "$(vpn_ip)" ] || return 0
+  if [ -n "$key" ]; then
+    # Passed in a private file, so the key never shows in the process list.
+    keyfile=$(mktemp)
+    chmod 600 "$keyfile"
+    echo "$key" > "$keyfile"
+    need_root tailscale up --auth-key="file:${keyfile}" --accept-dns=false --timeout=60s < /dev/null || status=$?
+    rm -f "$keyfile"
+  elif [ "$interactive" = "1" ]; then
+    echo "Open the link below in any browser and sign in. Setup continues by itself."
+    need_root tailscale up --accept-dns=false --timeout=600s < /dev/null || status=$?
+  else
+    echo "No Tailscale auth key and no terminal to show a sign-in link."
+    return 1
+  fi
+  [ "$status" -eq 0 ] || return "$status"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -z "$(vpn_ip)" ] || return 0
+    sleep 1
+  done
+  return 1
+}
+# <<< auto-setup
+
+if [ "$DRY_RUN" != "1" ]; then
+  ensure_docker
 fi
 
 # 3. Detect System Environment & Enable Kernel IPv4 Forwarding
@@ -153,7 +301,16 @@ if [ "$DRY_RUN" != "1" ]; then
   fi
 fi
 
-# 6. Check and Pull Latest Palantir Host Collector Image
+# 6. Collector image: built from this checkout when the sources are here, otherwise downloaded.
+if [ -z "${COLLECTOR_IMAGE:-}" ] && [ "$DRY_RUN" != "1" ] && [ -f "${BASH_SOURCE[0]:-}" ]; then
+  AGENT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../agent"
+  if [ -f "${AGENT_DIR}/Dockerfile" ]; then
+    echo -e "${CYAN}Building the collector image from ${AGENT_DIR}...${NC}"
+    if ! docker build -t palantir-host-collector:local "$AGENT_DIR" < /dev/null; then
+      echo -e "${YELLOW}WARNING: the build failed; using an existing or downloaded image instead.${NC}"
+    fi
+  fi
+fi
 if [ -z "${COLLECTOR_IMAGE:-}" ] && docker image inspect palantir-host-collector:local &>/dev/null; then
   COLLECTOR_IMAGE="palantir-host-collector:local"
   echo -e "${GREEN}✓ Using locally built collector image: ${COLLECTOR_IMAGE}${NC}"
@@ -281,7 +438,7 @@ listener_pids() {
   listing=$(ss -H -ltnp "sport = :${port}" 2>/dev/null)
   # Other users' processes are only visible to root.
   case "$listing" in *pid=*) ;; *) listing=$(as_root ss -H -ltnp "sport = :${port}") || listing="" ;; esac
-  printf '%s\n' "$listing" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u
+  echo "$listing" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u
 }
 
 release_container() {
@@ -305,7 +462,7 @@ release_process() {
   name=$(cat "/proc/${pid}/comm" 2>/dev/null) || return 0
   cgroup=$(cat "/proc/${pid}/cgroup" 2>/dev/null)
   # A process inside a container (also with host networking): act on the container, not the process.
-  id=$(printf '%s' "$cgroup" | grep -oE '(docker[-/]|libpod-)[0-9a-f]{64}' | grep -oE '[0-9a-f]{64}' | head -n1)
+  id=$(echo "$cgroup" | grep -oE '(docker[-/]|libpod-)[0-9a-f]{64}' | grep -oE '[0-9a-f]{64}' | head -n1)
   if [ -n "$id" ]; then
     for engine in $(engines); do release_container "$engine" "$id" && return 0; done
     return 1
@@ -313,13 +470,13 @@ release_process() {
   case "$cgroup" in *kubepods*) echo "  Leaving '${name}' alone: it belongs to Kubernetes."; return 1 ;; esac
   # Stopping one of these would cut off remote access or take every container down with it.
   case "$name" in
-    systemd|init|sshd*|dockerd|containerd*|docker-proxy|rootlesskit|rootlessport|slirp4netns|pasta*|passt*|kubelet|k3s*)
+    systemd|init|sshd*|tailscaled|dockerd|containerd*|docker-proxy|rootlesskit|rootlessport|slirp4netns|pasta*|passt*|kubelet|k3s*)
       echo "  Leaving protected process '${name}' (pid ${pid}) running."
       return 1 ;;
   esac
   [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
   # A system service's main process must be stopped through systemd, or systemd restarts it.
-  unit=$(printf '%s\n' "$cgroup" | grep -m1 -E ':/system\.slice/.*\.service$')
+  unit=$(echo "$cgroup" | grep -m1 -E ':/system\.slice/.*\.service$')
   unit=${unit##*/}
   if [ -n "$unit" ] && [ "$(systemctl show -p MainPID --value "$unit" 2>/dev/null)" = "$pid" ]; then
     echo "  Stopping system service ${unit} (start it again with: sudo systemctl start ${unit})"
@@ -348,6 +505,41 @@ free_port() {
   return 1
 }
 # <<< port-takeover
+
+# 6d. Private VPN. With a join code, this host joins the same VPN as the master.
+VPN_ADDRESS=""
+VPN_LOCKDOWN=0
+REGISTER_API=""
+setup_host_vpn() {
+  local interactive=0
+  ensure_tailscale || return 1
+  [ ! -t 3 ] || interactive=1
+  connect_vpn "$TS_AUTHKEY" "$interactive" || return 1
+  VPN_ADDRESS=$(vpn_ip)
+  REGISTER_API=$JOIN_MASTER_URL
+  # On the master's own computer the API is reached locally.
+  case "$JOIN_MASTER_URL" in
+    "http://${VPN_ADDRESS}:"*)
+      REGISTER_API=$JOIN_LOCAL_API
+      [ "$PALANTIR_MASTER_URL" != "$JOIN_MASTER_URL" ] || PALANTIR_MASTER_URL=$JOIN_LOCAL_API ;;
+  esac
+  for _ in 1 2 3 4 5 6; do
+    if curl -fsS --max-time 8 "${REGISTER_API}/healthz" < /dev/null &> /dev/null; then return 0; fi
+    sleep 3
+  done
+  echo -e "${RED}The master does not answer at ${REGISTER_API}. Is it running, and in the same Tailscale network?${NC}"
+  return 1
+}
+if [ "$DRY_RUN" != "1" ] && [ -n "$JOIN_MASTER_URL" ] && [ "${PALANTIR_VPN:-on}" != "off" ]; then
+  echo -e "${CYAN}Connecting to the private VPN...${NC}"
+  if ! setup_host_vpn; then
+    echo -e "${RED}ERROR: VPN setup failed, so this host cannot join. Nothing running was changed.${NC}"
+    echo "Fix the reason above and run this script again (or use PALANTIR_VPN=off to set up by hand)."
+    exit 1
+  fi
+  [ "${PALANTIR_FIREWALL:-on}" = "off" ] || VPN_LOCKDOWN=1
+  echo -e "${GREEN}✓ VPN connected: this host is ${VPN_ADDRESS}${NC}"
+fi
 
 # 6c. Replace the previous collector and free its port. This comes after the image is downloaded and
 #     the access choice is made, so a setup that stops earlier leaves the running collector alone.
@@ -378,9 +570,66 @@ PORT_MOVED_FROM=""
 if [ "$DRY_RUN" != "1" ]; then
   prepare_collector_port
 fi
+if [ -n "$VPN_ADDRESS" ]; then
+  PALANTIR_ADVERTISE_URL="http://${VPN_ADDRESS}:${PALANTIR_COLLECTOR_PORT}"
+fi
 
-# Handle Firewall (UFW / firewalld), for the port the collector will really use
-if [ "$DRY_RUN" != "1" ]; then
+# Allow the collector port only over the VPN, this computer and local Docker. It names only that
+# port, so it cannot lock out SSH. Applied only after the master was reached over the VPN.
+FIREWALL_UNIT=/etc/systemd/system/palantir-firewall.service
+FIREWALL_RULES=/etc/palantir/collector-firewall.nft
+lock_collector_port() {
+  command -v nft &> /dev/null || install_packages nftables || return 1
+  mkdir -p "$(dirname "$FIREWALL_RULES")" || return 1
+  {
+    echo 'table inet palantir'
+    echo 'delete table inet palantir'
+    echo 'table inet palantir {'
+    echo '  chain input {'
+    echo '    type filter hook input priority 0; policy accept;'
+    echo "    tcp dport ${PALANTIR_COLLECTOR_PORT} iifname { \"lo\", \"tailscale0\", \"docker0\" } accept"
+    echo "    tcp dport ${PALANTIR_COLLECTOR_PORT} iifname \"br-*\" accept"
+    echo "    tcp dport ${PALANTIR_COLLECTOR_PORT} drop"
+    echo '  }'
+    echo '}'
+  } > "$FIREWALL_RULES" || return 1
+  {
+    echo '[Unit]'
+    echo 'Description=PALANTIR: collector port reachable only over the VPN and local Docker'
+    echo 'After=nftables.service'
+    echo
+    echo '[Service]'
+    echo 'Type=oneshot'
+    echo "ExecStart=nft -f ${FIREWALL_RULES}"
+    echo 'RemainAfterExit=yes'
+    echo
+    echo '[Install]'
+    echo 'WantedBy=multi-user.target'
+  } > "$FIREWALL_UNIT" || return 1
+  systemctl daemon-reload && systemctl enable palantir-firewall.service &> /dev/null && systemctl restart palantir-firewall.service
+}
+unlock_collector_port() {
+  [ -f "$FIREWALL_UNIT" ] || return 0
+  echo "Removing the earlier VPN-only firewall rule..."
+  systemctl disable --now palantir-firewall.service &> /dev/null || true
+  nft delete table inet palantir &> /dev/null || true
+  rm -f "$FIREWALL_UNIT" "$FIREWALL_RULES"
+}
+
+if [ "$VPN_LOCKDOWN" = "1" ]; then
+  echo -e "${CYAN}Limiting port ${PALANTIR_COLLECTOR_PORT} to the VPN...${NC}"
+  if lock_collector_port; then
+    echo -e "${GREEN}✓ Port ${PALANTIR_COLLECTOR_PORT} is closed to the ordinary network (kept after reboot).${NC}"
+  else
+    echo -e "${YELLOW}WARNING: the firewall rule could not be installed; the port stays open to this network.${NC}"
+    VPN_LOCKDOWN=0
+  fi
+elif [ "$DRY_RUN" != "1" ] && [ "${PALANTIR_VPN:-on}" = "off" ]; then
+  unlock_collector_port
+fi
+
+# Without the VPN, open the port in UFW / firewalld so the master can reach it over the network.
+if [ "$DRY_RUN" != "1" ] && [ "$VPN_LOCKDOWN" != "1" ]; then
   if command -v ufw &> /dev/null; then
     if ufw status | grep -q "Status: active"; then
       echo -e "${YELLOW}UFW Firewall detected. Opening port ${PALANTIR_COLLECTOR_PORT}...${NC}"
@@ -490,7 +739,7 @@ build_run_args() {
 
 if [ "$DRY_RUN" = "1" ]; then
   build_run_args ",rslave"
-  printf 'docker'; printf ' %q' "${RUN_ARGS[@]}"; echo
+  echo "docker ${RUN_ARGS[*]}"
   exit 0
 fi
 
@@ -514,6 +763,37 @@ for _ in $(seq 1 25); do
   if curl -fsS --max-time 2 http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/healthz &> /dev/null; then HEALTHY=1; break; fi
   sleep 1
 done
+
+# 11. Add this host to the master (restricted enrollment token; it can only add hosts).
+REGISTERED=""
+register_with_master() {
+  local name body response code attempt
+  name=$(uname -n | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-60)
+  body="{\"hostname\":\"${name}\",\"os_type\":\"linux\",\"collector_url\":\"${PALANTIR_ADVERTISE_URL}\"}"
+  response=$(mktemp)
+  for attempt in 1 2 3 4 5; do
+    # The token goes in on stdin, so it never shows in the process list.
+    code=$(echo "header = \"Authorization: Bearer ${JOIN_ENROLL_TOKEN}\"" |
+      curl -sS -K - -o "$response" -w '%{http_code}' --max-time 30 -H 'Content-Type: application/json' \
+        --data "$body" "${REGISTER_API}/api/v1/nodes" 2>/dev/null) || code=000
+    case "$code" in
+      200|201) REGISTERED="yes"; echo -e "${GREEN}✓ '${name}' is registered on the master at ${PALANTIR_ADVERTISE_URL}.${NC}"; break ;;
+      409) REGISTERED="exists"
+        echo -e "${YELLOW}The master already has a host named '${name}' with another address. A host it already knows is${NC}"
+        echo -e "${YELLOW}updated by the collector itself within about 2 minutes. If it does not change, delete that${NC}"
+        echo -e "${YELLOW}entry in the UI and run this script again.${NC}"
+        break ;;
+      *) echo "  Registration attempt ${attempt} failed (HTTP ${code}); retrying..."; sleep 5 ;;
+    esac
+  done
+  [ -n "$REGISTERED" ] || echo -e "${RED}Could not register: $(head -c 300 "$response")${NC}"
+  rm -f "$response"
+  [ -n "$REGISTERED" ]
+}
+REGISTER_FAILED=0
+if [ -n "$VPN_ADDRESS" ] && [ "$HEALTHY" = "1" ]; then
+  register_with_master || REGISTER_FAILED=1
+fi
 
 # 10. Determine Host IP (Detecting Ethernet / Wi-Fi)
 GET_IP() {
@@ -562,11 +842,18 @@ case "$ACCESS_MODE" in
 esac
 echo ""
 
-echo -e "Use these details in your PALANTIR Master UI (${YELLOW}http://localhost:3000${NC}):"
-echo -e "  • ${CYAN}Hostname / Label${NC}: ${YELLOW}server-01${NC} (or your machine name)"
-echo -e "  • ${CYAN}Host IP Address ${NC}: ${YELLOW}${HOST_IP}${NC}"
-if [ -n "$PORT_MOVED_FROM" ]; then
-  echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was not available: enter ${HOST_IP}:${PALANTIR_COLLECTOR_PORT} as this host's address on the master.${NC}"
+if [ "$REGISTERED" != "" ]; then
+  echo -e "VPN address               : ${CYAN}${VPN_ADDRESS}${NC}  (nothing to type in the master UI)"
+else
+  echo -e "Use these details in your PALANTIR Master UI (${YELLOW}http://localhost:3000${NC}):"
+  echo -e "  • ${CYAN}Hostname / Label${NC}: ${YELLOW}server-01${NC} (or your machine name)"
+  echo -e "  • ${CYAN}Host IP Address ${NC}: ${YELLOW}${HOST_IP}${NC}"
+  if [ -n "$PORT_MOVED_FROM" ]; then
+    echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was not available: enter ${HOST_IP}:${PALANTIR_COLLECTOR_PORT} as this host's address on the master.${NC}"
+  fi
 fi
 echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 echo -e "=====================================================\n"
+if [ "$REGISTER_FAILED" = "1" ]; then
+  exit 1
+fi

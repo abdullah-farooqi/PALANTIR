@@ -106,10 +106,14 @@ services:
     ports:
       - "127.0.0.1:${PALANTIR_PORT_API:-8000}:8000"
 
-  # Static UI that survives reboots (build first: cd frontend && npm run build).
-  # Enable with: docker compose --profile ui up -d ui
+  # The UI, built inside Docker (frontend/Dockerfile), so the master needs no Node.js.
+  # Enable with: docker compose --profile ui up -d --build ui
   ui:
-    image: caddy:2-alpine
+    build:
+      context: ./frontend
+      args:
+        PALANTIR_UI_ROLE: ${PALANTIR_UI_ROLE:-read}
+    image: palantir-ui:local
     container_name: palantir-ui
     profiles: ["ui"]
     restart: unless-stopped
@@ -131,7 +135,6 @@ services:
         else export PALANTIR_UI_TOKEN="$$PALANTIR_API_READ_TOKEN"; fi
         exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     volumes:
-      - ./frontend/dist:/srv:ro
       - ./deploy/Caddyfile.ui:/etc/caddy/Caddyfile:ro
 
   authentik-postgres:

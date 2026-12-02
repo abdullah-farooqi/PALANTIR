@@ -23,6 +23,9 @@ htmlcov/
 .env.*.local
 !.env.example
 
+# Written by the master setup; holds the tokens hosts use to join
+.palantir-join
+
 # Per-installation private CA certificates (the CA root is generated locally)
 central-ca.crt
 caddy-root.crt

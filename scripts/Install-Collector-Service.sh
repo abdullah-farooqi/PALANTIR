@@ -15,7 +15,7 @@ PORT="${PALANTIR_COLLECTOR_PORT:-20000}"
 TOKEN="${PALANTIR_AGENT_TOKEN:-}"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
-run() { if [ "$DRY_RUN" = 1 ]; then printf '+ %s\n' "$*"; else "$@"; fi; }
+run() { if [ "$DRY_RUN" = 1 ]; then echo "+ $*"; else "$@"; fi; }
 
 [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || fail "PALANTIR_COLLECTOR_PORT must be 1-65535"
 command -v python3 >/dev/null || fail "python3 is required"
