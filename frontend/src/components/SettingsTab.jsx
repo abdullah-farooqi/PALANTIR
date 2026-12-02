@@ -9,6 +9,190 @@ import { thresholdLock } from '../lib/a11y';
 import { CAN_WRITE } from '../lib/role';
 import AllowlistPanel from './AllowlistPanel';
 
+function EmailRow({ label, emails, save: saveEmails, onSaved, onToast }) {
+  const [saved, setSaved] = useState(emails.join(', '));
+  const [value, setValue] = useState(saved);
+  const [saving, setSaving] = useState(false);
+
+  const save = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const result = await saveEmails(value.split(',').map((a) => a.trim()).filter(Boolean));
+      const next = result.emails.join(', ');
+      setSaved(next);
+      setValue(next);
+      onSaved && onSaved(result.emails);
+      onToast && onToast(`Saved alert emails for ${label}`);
+    } catch (err) {
+      onToast && onToast(err.message || 'Failed to save alert emails', true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save} className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <span style={{ minWidth: 140, overflowWrap: 'anywhere' }}>{label}</span>
+      <input
+        className="in"
+        type="text"
+        aria-label={`Alert emails for ${label}`}
+        placeholder="Email address (separate several with commas)"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        disabled={!CAN_WRITE}
+        style={{ flex: '1 1 240px' }}
+      />
+      {CAN_WRITE && (
+        <button className="btn primary sm" type="submit" disabled={saving || value === saved}>
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+      )}
+    </form>
+  );
+}
+
+function SenderForm({ status, onSaved, onToast }) {
+  const [form, setForm] = useState({
+    email: status.from_address,
+    password: '',
+    host: status.smtp_host || 'smtp.gmail.com',
+    port: status.smtp_port || 587,
+    login: status.smtp_login === status.from_address ? '' : status.smtp_login,
+  });
+  const [saving, setSaving] = useState(false);
+  const set = (key) => (e) => setForm((current) => ({ ...current, [key]: e.target.value }));
+
+  const save = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api.setAlertSender({ ...form, port: Number(form.port) });
+      setForm((current) => ({ ...current, password: '' }));
+      onToast && onToast('Saved the sender account. Send a test email to check it.');
+      await onSaved();
+    } catch (err) {
+      onToast && onToast(err.message || 'Failed to save the sender account', true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const field = (key, label, props) => (
+    <label className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <span style={{ minWidth: 140 }}>{label}</span>
+      <input className="in" value={form[key]} onChange={set(key)} disabled={!CAN_WRITE} style={{ flex: '1 1 240px' }} {...props} />
+    </label>
+  );
+
+  return (
+    <form onSubmit={save} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <b>Sender account</b>
+      {field('email', 'Email address', { type: 'email', required: true, autoComplete: 'off' })}
+      {field('password', 'App password', {
+        type: 'password',
+        autoComplete: 'new-password',
+        placeholder: status.sender_saved ? 'Saved. Leave empty to keep it' : 'Required',
+      })}
+      <details>
+        <summary className="tone-dim">Mail server (only change this if you do not use Gmail)</summary>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6 }}>
+          {field('host', 'Server', { type: 'text', required: true })}
+          {field('port', 'Port (465 uses SSL, others STARTTLS)', { type: 'number', min: 1, max: 65535, required: true })}
+          {field('login', 'Login, if not the email', { type: 'text', autoComplete: 'off' })}
+        </div>
+      </details>
+      <div className="tone-dim">The password is stored encrypted and is never shown again.</div>
+      {CAN_WRITE && (
+        <div>
+          <button className="btn primary sm" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save sender'}</button>
+        </div>
+      )}
+    </form>
+  );
+}
+
+function NotificationsCard({ onToast }) {
+  const [status, setStatus] = useState(null);
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const load = () => api.getNotificationStatus()
+    .then(setStatus)
+    .catch((err) => setError(err.message || 'Failed to load notification status'));
+  useEffect(() => { load(); }, []);
+
+  const sendTest = async () => {
+    setSending(true);
+    try {
+      const result = await api.sendTestNotification();
+      onToast && onToast(result.delivered ? 'Test email accepted by the SMTP server' : `Test email failed: ${result.error}`, !result.delivered);
+    } catch (err) {
+      onToast && onToast(err.message || 'Test email failed', true);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const [tone, label] = !status ? ['dim', '']
+    : !status.configured ? ['yellow', 'Not configured']
+      : status.enabled ? ['green', 'On'] : ['yellow', 'Off (ALERT_EMAIL_ENABLED is false)'];
+
+  return (
+    <Box n={5} title="ALERT NOTIFICATIONS" hot>
+      <div style={{ padding: '6px 4px', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {error && <ErrorLine warn>{error}</ErrorLine>}
+        {!status && !error && <div><Spinner /> <span className="tone-dim">loading…</span></div>}
+        {status && (
+          <>
+            <div className="row" style={{ gap: 6 }}><Dot tone={tone} />Critical alert email: {label}</div>
+            <div className="tone-dim" style={{ overflowWrap: 'anywhere' }}>
+              From: {status.from_address || '—'} via {status.smtp_host ? `${status.smtp_host}:${status.smtp_port}` : '—'}
+              {!status.sender_saved && status.from_address ? ' (from .env)' : ''}<br />
+              Emails a problem after {status.sustain_seconds}s critical (or if it keeps flipping); resolved after{' '}
+              {status.resolve_seconds}s quiet. Admin updates are grouped over {status.summary_seconds}s; owners get at most{' '}
+              {status.owner_max_per_hour} emails an hour.
+            </div>
+            {status.sender_error && <ErrorLine warn>{status.sender_error}</ErrorLine>}
+            <SenderForm status={status} onSaved={load} onToast={onToast} />
+            <EmailRow
+              label="Fleet admin"
+              emails={status.recipients}
+              save={api.setAlertRecipients}
+              onSaved={(recipients) => setStatus((current) => ({ ...current, recipients }))}
+              onToast={onToast}
+            />
+            <div className="tone-dim">Receives grouped summaries for every host. The test email goes here.</div>
+            <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <button className="btn primary sm" onClick={sendTest} disabled={!CAN_WRITE || !status.configured || !status.recipients.length || sending}>
+                {sending ? 'Sending…' : 'Send Test Email'}
+              </button>
+              {!CAN_WRITE && <span className="tone-dim">Read-only dashboard: set PALANTIR_UI_ROLE=admin to edit and test.</span>}
+            </div>
+            <div style={{ borderTop: '1px solid #142e1a', paddingTop: 8 }}>
+              <b>Node owners</b>
+              <div className="tone-dim" style={{ marginBottom: 6 }}>Each address is emailed about its own host only. It does not grant dashboard access.</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {status.nodes.length === 0 ? <Empty>No nodes registered.</Empty>
+                  : status.nodes.map((n) => (
+                  <EmailRow
+                    key={n.id}
+                    label={n.hostname}
+                    emails={n.emails}
+                    save={(emails) => api.setNodeAlertEmails(n.id, emails)}
+                    onToast={onToast}
+                  />
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </Box>
+  );
+}
+
 export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs, onRefresh, refreshing, onBack, onToast }) {
   const [thresholds, setThresholds] = useState([]);
   const [loadingThresholds, setLoadingThresholds] = useState(false);
@@ -474,6 +658,8 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
           </div>
         </Box>
       )}
+
+      <NotificationsCard onToast={onToast} />
     </div>
   );
 }

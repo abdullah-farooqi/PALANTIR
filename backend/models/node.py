@@ -30,6 +30,8 @@ class MonitoredNode(Base):
     last_collection_at = Column(DateTime(timezone=True), nullable=True)
     # Timestamp of the newest accepted address report; older (replayed) reports are refused.
     heartbeat_ts = Column(BigInteger, nullable=True)
+    # Comma-separated owner addresses for alert email; set only by an admin, never by the host.
+    alert_emails = Column(String, nullable=True)
 
     # Relationships
     snapshots = relationship("MetricSnapshot", back_populates="node", cascade="all, delete-orphan")

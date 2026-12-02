@@ -90,6 +90,7 @@ ensure_env_secret "PALANTIR_API_ENROLL_TOKEN" "palantir-enroll"
 ensure_env_secret "AUTHENTIK_SECRET_KEY" "palantir-authentik"
 ensure_env_secret "AUTHENTIK_POSTGRES_PASSWORD" "palantir-auth-db"
 ensure_env_secret "AGENT_AUTH_TOKEN" "palantir-agent"
+ensure_env_secret "PALANTIR_SETTINGS_KEY" "palantir-settings"
 
 echo -e "${GREEN}✓ Environment configuration validated.${NC}"
 

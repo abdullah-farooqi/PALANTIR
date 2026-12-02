@@ -154,26 +154,23 @@ if [ "$DRY_RUN" != "1" ]; then
 fi
 
 # 6. Check and Pull Latest Palantir Host Collector Image
-if [ -z "${COLLECTOR_IMAGE:-}" ] && docker image inspect palantir-host-collector:local &>/dev/null; then
-  COLLECTOR_IMAGE="palantir-host-collector:local"
-  echo -e "${GREEN}✓ Using locally built collector image: ${COLLECTOR_IMAGE}${NC}"
-else
-  COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-abdullahahmadfarooqi/palantir-host-collector:latest}"
-  if [ "$DRY_RUN" != "1" ]; then
-    echo -e "${CYAN}Checking for collector image updates (${COLLECTOR_IMAGE})...${NC}"
-    if PULL_OUTPUT=$(docker pull "${COLLECTOR_IMAGE}" 2>&1); then
-      if echo "$PULL_OUTPUT" | grep -iq "Status: Image is up to date"; then
-        echo -e "${GREEN}✓ Image is already up to date. Using existing local image.${NC}"
-      else
-        echo -e "${GREEN}✓ Downloaded updated image layers for ${COLLECTOR_IMAGE}.${NC}"
-      fi
-    elif docker image inspect "${COLLECTOR_IMAGE}" &> /dev/null; then
-      echo -e "${YELLOW}WARNING: Could not pull ${COLLECTOR_IMAGE}; using the image already on this host.${NC}"
+# A locally built image is used only when asked for with COLLECTOR_IMAGE. Picking one up by its tag
+# let a six-week-old build, without packet capture, silently replace the current image.
+COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-abdullahahmadfarooqi/palantir-host-collector:latest}"
+if [ "$DRY_RUN" != "1" ]; then
+  echo -e "${CYAN}Checking for collector image updates (${COLLECTOR_IMAGE})...${NC}"
+  if PULL_OUTPUT=$(docker pull "${COLLECTOR_IMAGE}" 2>&1); then
+    if echo "$PULL_OUTPUT" | grep -iq "Status: Image is up to date"; then
+      echo -e "${GREEN}✓ Image is already up to date. Using existing local image.${NC}"
     else
-      echo -e "${RED}ERROR: Could not pull ${COLLECTOR_IMAGE} and no local copy exists:${NC}"
-      echo "$PULL_OUTPUT"
-      exit 1
+      echo -e "${GREEN}✓ Downloaded updated image layers for ${COLLECTOR_IMAGE}.${NC}"
     fi
+  elif docker image inspect "${COLLECTOR_IMAGE}" &> /dev/null; then
+    echo -e "${YELLOW}WARNING: Could not pull ${COLLECTOR_IMAGE}; using the image already on this host.${NC}"
+  else
+    echo -e "${RED}ERROR: Could not pull ${COLLECTOR_IMAGE} and no local copy exists:${NC}"
+    echo "$PULL_OUTPUT"
+    exit 1
   fi
 fi
 

@@ -188,6 +188,14 @@ export const api = {
   // ---- system settings -------------------------------------------------------
   getThresholds: () => request('/settings/thresholds'),
   updateThreshold: (id, data) => request(`/settings/thresholds/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  getNotificationStatus: () => request('/settings/notifications'),
+  setAlertSender: (sender) =>
+    request('/settings/notifications/sender', { method: 'PUT', body: JSON.stringify(sender) }),
+  setAlertRecipients: (emails) =>
+    request('/settings/notifications/recipients', { method: 'PUT', body: JSON.stringify({ emails }) }),
+  setNodeAlertEmails: (nodeId, emails) =>
+    request(`/settings/notifications/nodes/${nodeId}`, { method: 'PUT', body: JSON.stringify({ emails }) }),
+  sendTestNotification: () => request('/settings/notifications/test', { method: 'POST' }),
   // ---- process / container / vm management ----------------------------------
   killProcess: (nodeId, pid, signalType = 'SIGTERM') =>
     request(`/nodes/${nodeId}/processes/${pid}/kill${qs({ signal_type: signalType })}`, { method: 'POST' }),

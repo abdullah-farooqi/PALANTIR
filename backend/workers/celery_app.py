@@ -47,6 +47,7 @@ celery_app.conf.update(
         "workers.pcap_pipeline",
         "workers.reconcile",
         "workers.hash_reputation",
+        "services.alert_notifier",
     ),
     task_routes={
         "workers.pcap_pipeline.*": {"queue": "pcap_analysis"},
@@ -58,6 +59,7 @@ celery_app.conf.update(
         "workers.hash_reputation.*": {"queue": "default"},
         "workers.health_tasks.*": {"queue": "default"},
         "workers.investigation_tasks.*": {"queue": "default"},
+        "services.alert_notifier.*": {"queue": "default"},
     },
     # An unacknowledged task (worker killed or OOM) is redelivered after this long.
     # It must exceed the longest task time limit, or running work is delivered twice.
@@ -97,6 +99,11 @@ celery_app.conf.beat_schedule = {
     "reconcile-interrupted-work-5min": {
         "task": "workers.reconcile.reconcile_interrupted_work",
         "schedule": 300.0,
+    },
+    "process-alert-emails-60s": {
+        "task": "services.alert_notifier.process_alert_emails",
+        "schedule": 60.0,
+        "options": {"expires": 55},
     },
     "reap-stale-pcap-runs-5min": {
         "task": "workers.maintenance_tasks.reap_stale_analysis_runs",

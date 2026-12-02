@@ -39,9 +39,12 @@ const write = (k, v) => {
   }
 };
 
+// Alert emails link to /?node=ID. Read once at load, before the saved view and host.
+const linkedNode = Number(new URLSearchParams(globalThis.location?.search || '').get('node')) || null;
+
 function Dashboard() {
-  const [view, setView] = useState(() => (VIEWS.some((v) => v.key === read('palantir.view')) ? read('palantir.view') : 'fleet-overview'));
-  const [selectedId, setSelectedId] = useState(() => Number(read('palantir.node', 0)) || null);
+  const [view, setView] = useState(() => (linkedNode ? 'overview' : VIEWS.some((v) => v.key === read('palantir.view')) ? read('palantir.view') : 'fleet-overview'));
+  const [selectedId, setSelectedId] = useState(() => linkedNode || Number(read('palantir.node', 0)) || null);
   const [range, setRangeState] = useState(() => RANGES.find((r) => r.key === read('palantir.range')) || RANGES[0]);
   const [refreshMs, setRefreshMsState] = useState(() => {
     const v = Number(read('palantir.refresh', 10000));
@@ -50,7 +53,7 @@ function Dashboard() {
   const [query, setQuery] = useState('');
   const [hostFilter, setHostFilter] = useState('all');
   const [section, setSection] = useState('services');
-  const [scope, setScope] = useState(() => ['overview', 'inventory'].includes(read('palantir.view')) ? 'node' : 'fleet');
+  const [scope, setScope] = useState(() => linkedNode || ['overview', 'inventory'].includes(read('palantir.view')) ? 'node' : 'fleet');
   const [focusInv, setFocusInv] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
   const [pendingRemoveNode, setPendingRemoveNode] = useState(null);
@@ -125,6 +128,8 @@ function Dashboard() {
     if (!nodes.some((n) => n.id === selectedId)) setSelectedId(nodes[0].id);
   }, [nodes, selectedId]);
   useEffect(() => { if (selectedId) write('palantir.node', selectedId); }, [selectedId]);
+  // Drop ?node= so a reload keeps whatever the user opened next.
+  useEffect(() => { if (linkedNode) window.history.replaceState(null, '', window.location.pathname); }, []);
 
   const node = nodes.find((n) => n.id === selectedId) || null;
   const nodeDataEnabled = ['overview', 'inventory', 'settings'].includes(view) || (view === 'events' && scope === 'node');

@@ -122,6 +122,40 @@ class Settings(BaseSettings):
         description="Redis URL for broker and caching",
     )
 
+    # Critical alert email (standard SMTP; off until enabled and configured)
+    ALERT_EMAIL_ENABLED: bool = False
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = Field(default=587, ge=1, le=65535)
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = Field(default="", repr=False)
+    SMTP_USE_TLS: bool = Field(default=True, description="Upgrade the connection with STARTTLS")
+    SMTP_USE_SSL: bool = Field(default=False, description="TLS from the first byte (port 465); overrides SMTP_USE_TLS")
+    ALERT_EMAIL_FROM: str = ""
+    ALERT_EMAIL_TO: str = Field(default="", description="Comma-separated fleet admins; they get grouped summaries")
+    ALERT_EMAIL_SUSTAIN_SECONDS: int = Field(
+        default=180, ge=0, le=86400, description="How long an alert must stay critical before it is emailed"
+    )
+    ALERT_EMAIL_FLAP_COUNT: int = Field(
+        default=3, ge=2, le=100, description="Email an unstable alert once it has turned critical this many times in one incident"
+    )
+    ALERT_EMAIL_RESOLVE_SECONDS: int = Field(
+        default=300, ge=0, le=86400, description="Quiet time before an incident counts as resolved"
+    )
+    ALERT_EMAIL_REMINDER_HOURS: int = Field(
+        default=6, ge=0, le=720, description="One owner reminder for a problem still open after this long (0 disables)"
+    )
+    ALERT_EMAIL_SUMMARY_SECONDS: int = Field(
+        default=300, ge=60, le=86400, description="How long admin updates are collected into one summary"
+    )
+    ALERT_EMAIL_OWNER_MAX_PER_HOUR: int = Field(
+        default=6, ge=1, le=100, description="Emails per owner per hour; the rest are combined later"
+    )
+    PALANTIR_SETTINGS_KEY: str = Field(
+        default="", repr=False,
+        description="Encrypts the mail password saved from the dashboard; changing it means saving the password again",
+    )
+    PALANTIR_PUBLIC_URL: str = Field(default="", description="Dashboard address used for links in alert emails")
+
     # Anomaly Engine Config
     ANOMALY_THRESHOLD: float = Field(default=0.7, ge=0, le=1)
     MIN_CONTEXTS_ANOMALOUS: int = Field(default=2, ge=1)

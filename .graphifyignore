@@ -1,0 +1,5 @@
+.claude/
+*.png
+*.svg
+skills-lock.json
+.vite/
