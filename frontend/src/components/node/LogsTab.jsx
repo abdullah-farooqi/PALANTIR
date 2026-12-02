@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
+import { ChevronDown, ChevronRight, Pause, Play } from 'lucide-react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { useDebounced } from '../../hooks/useDebounced';
-import { Badge, Box, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
+import { Box, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
 import { logTone } from '../../lib/events';
 import { formatTime, formatDateTime } from '../../lib/format';
 
 const SEVERITIES = [
   { value: '', label: 'Any severity' },
+  { value: 'critical', label: 'Critical' },
   { value: 'error', label: 'Error' },
   { value: 'warning', label: 'Warning' },
   { value: 'notice', label: 'Notice' },
@@ -16,10 +18,21 @@ const SEVERITIES = [
   { value: 'debug', label: 'Debug' },
 ];
 
+const RANGES = [
+  { value: '', label: 'Any time', ms: 0 },
+  { value: '15m', label: 'Last 15 min', ms: 15 * 60_000 },
+  { value: '1h', label: 'Last hour', ms: 60 * 60_000 },
+  { value: '6h', label: 'Last 6 hours', ms: 6 * 60 * 60_000 },
+  { value: '24h', label: 'Last 24 hours', ms: 24 * 60 * 60_000 },
+  { value: '7d', label: 'Last 7 days', ms: 7 * 24 * 60 * 60_000 },
+];
+
 export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onChangeView }) {
   const [q, setQ] = useState('');
   const [service, setService] = useState('');
+  const [source, setSource] = useState('');
   const [severity, setSeverity] = useState('');
+  const [range, setRange] = useState('1h');
   const [paused, setPaused] = useState(false);
   const [more, setMore] = useState([]);
   const [moreMeta, setMoreMeta] = useState(null);
@@ -27,16 +40,20 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
   const [open, setOpen] = useState(null);
   const dq = useDebounced(q);
   const ds = useDebounced(service);
+  const rangeMs = RANGES.find((r) => r.value === range)?.ms || 0;
 
   const params = {
     node_id: scope === 'node' && node ? node.id : '',
     q: dq,
     service: ds,
+    source,
     severity,
     limit: 200,
   };
-  const key = JSON.stringify(params);
-  const first = usePolling(() => api.getLogs(params), [key], refreshMs, !paused);
+  const key = JSON.stringify({ ...params, range });
+  // The window is recomputed on every poll so "last hour" keeps rolling while the view is live.
+  const windowed = () => ({ ...params, since: rangeMs ? new Date(Date.now() - rangeMs).toISOString() : '' });
+  const first = usePolling(() => api.getLogs(windowed()), [key], refreshMs, !paused);
   useEffect(() => { setMore([]); setMoreMeta(null); setOpen(null); }, [key]);
 
   const items = first.data ? first.data.items : [];
@@ -44,11 +61,13 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
   const all = items.concat(more.filter((e) => !seen.has(e.id)));
   const cursor = moreMeta ? moreMeta.next_cursor : first.data && first.data.next_cursor;
   const hasMore = moreMeta ? moreMeta.has_more : first.data && first.data.has_more;
+  const filtered = Boolean(q || service || source || severity || range);
+  const fleet = scope === 'fleet';
 
   async function loadMore() {
     setLoadingMore(true);
     try {
-      const page = await api.getLogs({ ...params, cursor });
+      const page = await api.getLogs({ ...windowed(), cursor });
       setMore((m) => m.concat(page.items));
       setMoreMeta({ next_cursor: page.next_cursor, has_more: page.has_more });
     } catch (err) {
@@ -58,219 +77,96 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
     }
   }
 
+  const toggle = (id) => setOpen(open === id ? null : id);
+
   return (
     <>
       {scope === 'node' && node && <NodeHeaderNav node={node} currentView="logs" onViewChange={onChangeView} onBack={onBack} />}
 
-      {/* Main Logs Panel */}
       <Box
         n={4}
-        title="Structured system logs"
+        title="System logs"
         hot
         controls={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <input
-              className="in"
-              style={{
-                width: 190,
-                background: '#0A0B0D',
-                border: '1px solid #1B1F24',
-                borderRadius: 6,
-                padding: '2px 8px',
-                fontSize: 12,
-                color: '#E8EAED',
-                outline: 'none',
-                fontFamily: 'JetBrains Mono, monospace',
-              }}
-              aria-label="Search log messages"
-                placeholder="search message..."
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-            <input
-              className="in"
-              style={{
-                width: 120,
-                background: '#0A0B0D',
-                border: '1px solid #1B1F24',
-                borderRadius: 6,
-                padding: '2px 8px',
-                fontSize: 12,
-                color: '#E8EAED',
-                outline: 'none',
-                fontFamily: 'JetBrains Mono, monospace',
-              }}
-              aria-label="Filter logs by service"
-                placeholder="service..."
-              value={service}
-              onChange={(e) => setService(e.target.value)}
-            />
-            <select
-              aria-label="Filter by severity"
-              className="in"
-              style={{
-                background: '#0A0B0D',
-                border: '1px solid #1B1F24',
-                borderRadius: 6,
-                padding: '2px 8px',
-                fontSize: 12,
-                color: '#E8EAED',
-                outline: 'none',
-                fontFamily: 'JetBrains Mono, monospace',
-              }}
-              value={severity}
-              onChange={(e) => setSeverity(e.target.value)}
-            >
-              {SEVERITIES.map((s) => (
-                <option key={s.value} value={s.value}>
-                  {s.label}
-                </option>
-              ))}
+          <div className="log-toolbar">
+            <input className="log-input" style={{ width: 200 }} aria-label="Search log messages" placeholder="Search messages" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input className="log-input" style={{ width: 130 }} aria-label="Filter logs by service" placeholder="Service" value={service} onChange={(e) => setService(e.target.value)} />
+            <input className="log-input" style={{ width: 110 }} aria-label="Filter logs by source" placeholder="Source" value={source} onChange={(e) => setSource(e.target.value.trim())} />
+            <select className="log-input" aria-label="Filter by severity" value={severity} onChange={(e) => setSeverity(e.target.value)}>
+              {SEVERITIES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
             </select>
-            <Chips
-              value={scope}
-              onChange={setScope}
-              options={[...(node ? [{ value: 'node', label: 'This node' }] : []), { value: 'fleet', label: 'Fleet' }]}
-            />
-            <Chips
-              value={paused ? 'p' : 'l'}
-              onChange={(v) => setPaused(v === 'p')}
-              options={[
-                { value: 'l', label: 'Live' },
-                { value: 'p', label: 'Paused' },
-              ]}
-            />
+            <select className="log-input" aria-label="Time range" value={range} onChange={(e) => setRange(e.target.value)}>
+              {RANGES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+            </select>
+            <Chips value={scope} onChange={setScope} options={[...(node ? [{ value: 'node', label: 'This node' }] : []), { value: 'fleet', label: 'Fleet' }]} />
+            <button type="button" className="row-action" onClick={() => setPaused(!paused)} aria-pressed={paused}>
+              {paused ? <Play size={14} strokeWidth={1.5} aria-hidden="true" /> : <Pause size={14} strokeWidth={1.5} aria-hidden="true" />}
+              <span>{paused ? 'Resume' : 'Pause'}</span>
+            </button>
           </div>
         }
         right={
-          <span
-            style={{
-              background: 'rgba(20, 23, 27, 0.8)',
-              border: '1px solid #262B32',
-              borderRadius: 5,
-              padding: '2px 8px',
-              color: '#4CC38A',
-              fontWeight: 600,
-              fontSize: 12,
-              fontFamily: 'JetBrains Mono, monospace',
-            }}
-          >
-            {all.length}{hasMore ? '+' : ''} lines • keep {first.data ? first.data.retention_days : '?'}d
+          <span className="cell-mono" style={{ color: '#8B93A0' }}>
+            {paused ? 'Paused · ' : 'Live · '}{all.length}{hasMore ? '+' : ''} lines · kept {first.data ? first.data.retention_days : '?'} days
           </span>
         }
       >
         {first.error && <ErrorLine>{first.error}</ErrorLine>}
         {moreMeta && moreMeta.error && <ErrorLine>{moreMeta.error}</ErrorLine>}
         {first.loading && !first.data ? (
-          <Empty><Spinner /> streaming system journal…</Empty>
+          <Empty><Spinner /> Loading logs…</Empty>
         ) : all.length === 0 ? (
-          <div
-            style={{
-              background: 'rgba(6, 12, 8, 0.6)',
-              border: '1px solid #1D2126',
-              borderRadius: 8,
-              padding: '16px 18px',
-              color: '#8B93A0',
-              fontSize: 12,
-              lineHeight: 1.6,
-            }}
-          >
-            <div style={{ color: '#8B93A0', fontWeight: 600, marginBottom: 4 }}>
-              No log events found.
-            </div>
-            <div>
-              Logs are pulled via systemd journald and application log files by the host collector.
-            </div>
+          <div className="log-empty">
+            <strong>{filtered ? 'No log lines match these filters' : 'No log lines stored yet'}</strong>
+            <p>
+              {filtered
+                ? 'Widen the time range or clear a filter. Search matches whole words in the message.'
+                : 'The host collector reads systemd journald and allow-listed log files. If this stays empty, check the collector log source on the host.'}
+            </p>
           </div>
         ) : (
-          <div
-            className="box-scroll"
-            style={{
-              maxHeight: 'calc(100vh - 210px)',
-              border: '1px solid #1D2126',
-              borderRadius: 8,
-              background: 'rgba(6, 12, 8, 0.6)',
-              overflowY: 'auto',
-              marginTop: 4,
-            }}
-          >
-            <table className="tbl">
+          <div className="log-scroll box-scroll">
+            <table className="tbl log-table">
               <thead>
                 <tr>
-                  <th style={{ width: 100 }}>Time</th>
-                  <th style={{ width: 110 }}>{scope === 'fleet' ? 'HOST' : 'SOURCE'}</th>
-                  <th style={{ width: 90 }}>Level</th>
-                  <th style={{ width: 170 }}>SERVICE [PID]</th>
+                  <th style={{ width: 92 }}>Time</th>
+                  <th style={{ width: 92 }}>Level</th>
+                  {fleet && <th style={{ width: 130 }}>Host</th>}
+                  <th style={{ width: 200 }}>Service</th>
                   <th>Message</th>
                 </tr>
               </thead>
               <tbody>
                 {all.map((e) => {
                   const tone = logTone(e.severity);
-                  const isErr = tone === 'red';
-                  const isWarn = tone === 'yellow';
-                  const sevBg = isErr
-                    ? 'rgba(229, 72, 77, 0.15)'
-                    : isWarn
-                    ? 'rgba(245, 158, 11, 0.15)'
-                    : 'rgba(34, 211, 238, 0.12)';
-                  const sevBorder = isErr ? '#E5484D' : isWarn ? '#f59e0b' : '#E8EAED';
-                  const sevColor = isErr ? '#E5484D' : isWarn ? '#F5A524' : '#E8EAED';
-
+                  const expanded = open === e.id;
                   return (
-                    <tr
-                      key={e.id}
-                      onClick={() => setOpen(open === e.id ? null : e.id)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <td style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }} title={formatDateTime(e.event_at)}>
-                        <button type="button" className="cell-button" aria-expanded={open === e.id} aria-label={`${open === e.id ? 'Hide' : 'Show'} details of the ${e.severity || ''} log line at ${formatTime(e.event_at)}`} onClick={(ev) => { ev.stopPropagation(); setOpen(open === e.id ? null : e.id); }}>
-                          <span aria-hidden="true">{open === e.id ? '▾' : '▸'}</span>{formatTime(e.event_at)}
+                    <tr key={e.id} className={`log-row ${tone}`} onClick={() => toggle(e.id)}>
+                      <td className="cell-mono" title={formatDateTime(e.event_at)}>
+                        <button type="button" className="cell-button" aria-expanded={expanded} aria-label={`${expanded ? 'Hide' : 'Show'} details of the ${e.severity || ''} log line at ${formatTime(e.event_at)}`} onClick={(ev) => { ev.stopPropagation(); toggle(e.id); }}>
+                          {expanded ? <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" /> : <ChevronRight size={12} strokeWidth={1.5} aria-hidden="true" />}
+                          {formatTime(e.event_at)}
                         </button>
                       </td>
-                      <td style={{ color: '#8B93A0', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
-                        {scope === 'fleet' ? e.hostname : e.source}
-                      </td>
+                      <td><span className={`log-sev ${tone}`}>{e.severity || '—'}</span></td>
+                      {fleet && <td className="cell-mono">{e.hostname}</td>}
                       <td>
-                        <span
-                          style={{
-                            background: sevBg,
-                            border: `1px solid ${sevBorder}`,
-                            color: sevColor,
-                            fontWeight: 600,
-                            fontSize: 12,
-                            padding: '1px 6px',
-                            borderRadius: 4,
-                          }}
-                        >
-                          {e.severity || '—'}
-                        </span>
+                        <span className="cell-mono clip" title={e.service || ''} style={{ maxWidth: 190 }}>{e.service || '—'}{e.pid ? <span style={{ color: '#8B93A0' }}>[{e.pid}]</span> : null}</span>
+                        <span className="cell-sub">{e.source}</span>
                       </td>
-                      <td>
-                        <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
-                          {e.service || '—'}
-                          {e.pid ? <span style={{ color: '#8B93A0' }}>[{e.pid}]</span> : ''}
-                        </span>
-                      </td>
-                      <td style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', color: '#E8EAED', fontSize: 12 }}>
+                      <td className="log-msg">
                         {e.message}
-                        {open === e.id && (
-                          <div
-                            style={{
-                              marginTop: 8,
-                              marginBottom: 4,
-                              background: '#0A0B0D',
-                              border: '1px solid #262B32',
-                              borderRadius: 6,
-                              padding: '8px 12px',
-                            }}
-                          >
-                            <div style={{ color: '#4CC38A', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-                              Raw structured log payload
-                            </div>
-                            <pre className="pre" style={{ margin: 0, maxHeight: 220, fontSize: 12 }}>
-                              {JSON.stringify({ source: e.source, parser: e.parser, fields: e.fields }, null, 2)}
-                            </pre>
+                        {expanded && (
+                          <div className="log-fields" onClick={(ev) => ev.stopPropagation()}>
+                            <dl>
+                              <dt>Host</dt><dd>{e.hostname || '—'}</dd>
+                              <dt>Source</dt><dd>{e.source || '—'}</dd>
+                              <dt>Parser</dt><dd>{e.parser || '—'}</dd>
+                              <dt>Time</dt><dd>{formatDateTime(e.event_at)}</dd>
+                              {Object.entries(e.fields || {}).map(([k, v]) => (
+                                <span key={k} style={{ display: 'contents' }}><dt>{k}</dt><dd>{typeof v === 'object' ? JSON.stringify(v) : String(v)}</dd></span>
+                              ))}
+                            </dl>
                           </div>
                         )}
                       </td>
@@ -281,14 +177,9 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
             </table>
 
             {hasMore && (
-              <div style={{ padding: '10px 14px', borderTop: '1px solid #1D2126', display: 'flex', justifyContent: 'center' }}>
-                <button
-                  className="btn primary sm"
-                  onClick={loadMore}
-                  disabled={loadingMore}
-                  style={{ padding: '5px 16px', fontSize: 12 }}
-                >
-                  {loadingMore ? 'loading older log lines…' : 'Load Older Log Lines'}
+              <div className="log-more">
+                <button type="button" className="row-action" onClick={loadMore} disabled={loadingMore}>
+                  <span>{loadingMore ? 'Loading older lines…' : 'Load older lines'}</span>
                 </button>
               </div>
             )}

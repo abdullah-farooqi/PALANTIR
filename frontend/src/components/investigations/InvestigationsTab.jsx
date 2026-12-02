@@ -361,7 +361,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
               >
                 {['', 'queued', 'running', 'complete', 'failed'].map((s) => (
                   <option key={s} value={s}>
-                    {s ? s.toUpperCase() : 'ANY STATUS'}
+                    {s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ') : 'Any status'}
                   </option>
                 ))}
               </select>

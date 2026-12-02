@@ -119,3 +119,18 @@ test('host history reports what is really kept and warns when space cut it short
 test('timeline offsets read as before, after or at the alert', () => {
   assert.deepEqual([offsetLabel(-240), offsetLabel(30), offsetLabel(-2)], ['4 min before', '30 s after', 'at the alert']);
 });
+
+test('buildStages groups worker steps into operator stages and never invents progress', async () => {
+  const { buildStages } = await import('../src/lib/analysis.js');
+  const durations = { validate: 0.1, extract_flows: 0.4, reconstruct_sessions: 1.2 };
+  const running = buildStages({ evidence: { status: 'complete' }, run: { status: 'running', current_step: 'carve_artifacts' }, detail: { step_durations: durations } });
+  assert.deepEqual(running.map((s) => s.state), ['done', 'done', 'active', 'pending', 'pending']);
+  assert.equal(running[1].seconds, 0.5);
+  assert.equal(running[2].seconds, null);
+
+  const failed = buildStages({ evidence: { status: 'complete' }, run: { status: 'failed', error_step: 'extract_iocs' }, detail: { step_durations: { ...durations, carve_artifacts: 0.2 } } });
+  assert.deepEqual(failed.map((s) => s.state), ['done', 'done', 'done', 'failed', 'pending']);
+
+  const transferring = buildStages({ evidence: { status: 'uploading' }, run: null, detail: null });
+  assert.deepEqual(transferring.map((s) => s.state), ['active', 'pending', 'pending', 'pending', 'pending']);
+});

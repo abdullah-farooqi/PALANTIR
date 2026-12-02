@@ -447,7 +447,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
           n={4}
           title="Background pipeline & operational health"
           hot
-          right={<span className="tone-dim">{ops?.status?.toUpperCase() || 'HEALTH UNKNOWN'}</span>}
+          right={<span className="tone-dim">{ops?.status ? ops.status.charAt(0).toUpperCase() + ops.status.slice(1) : 'Health unknown'}</span>}
         >
           <div style={{ padding: '6px 4px' }}>
             <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 14 }}>

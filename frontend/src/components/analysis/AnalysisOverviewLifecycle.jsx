@@ -1,43 +1,9 @@
 import { useState } from 'react';
-import { CheckCircle2, Clock, Copy, Play, ShieldAlert, XCircle } from 'lucide-react';
-import { formatDateTime, formatNumber, formatRelative } from '../../lib/format';
-import { formatStepSeconds, PIPELINE_STEPS, pipelineSteps } from '../../lib/analysis';
+import { Copy, Play, ShieldAlert } from 'lucide-react';
+import { PIPELINE_STEPS } from '../../lib/analysis';
 
 const PANEL = { background: '#0D0E10', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
-
-function StepIcon({ state }) {
-  if (state === 'done') return <CheckCircle2 size={16} style={{ color: '#C6FF00' }} />;
-  if (state === 'failed') return <XCircle size={16} style={{ color: '#E5484D' }} />;
-  const active = state === 'active';
-  return <span style={{ width: 14, height: 14, margin: 1, borderRadius: '50%', border: `2px solid ${active ? '#C6FF00' : '#4A515B'}`, background: active ? '#C6FF00' : 'transparent' }} />;
-}
-
-function StepList({ steps }) {
-  return (
-    <ol style={{ ...PANEL, listStyle: 'none', margin: 0, display: 'flex', flexDirection: 'column', gap: 10 }} aria-label="Analysis pipeline steps">
-      {steps.map((step, index) => (
-        <li key={step.key} aria-current={step.state === 'active' ? 'step' : undefined} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, opacity: step.state === 'pending' ? 0.55 : 1 }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#FFFFFF' }}>
-            <StepIcon state={step.state} />
-            {index + 1}. {step.label}
-          </span>
-          <span style={{ ...MONO, fontSize: 12, color: step.state === 'active' ? '#C6FF00' : '#8B93A0' }}>
-            {step.state === 'done' ? formatStepSeconds(step.seconds) : step.state}
-          </span>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function progressText(progress) {
-  if (!progress) return 'Waiting for the first progress report from the worker.';
-  if (progress.streams_total != null) return `${formatNumber(progress.streams_processed, 0)} of ${formatNumber(progress.streams_total, 0)} TCP streams inspected`;
-  if (progress.packets_processed != null) return `${formatNumber(progress.packets_processed, 0)} packets parsed`;
-  if (progress.iocs_enriched != null) return `${formatNumber(progress.iocs_enriched, 0)} indicators enriched`;
-  return 'Step in progress.';
-}
 
 export default function AnalysisOverviewLifecycle({
   status,
@@ -53,29 +19,7 @@ export default function AnalysisOverviewLifecycle({
 }) {
   const [copiedTrace, setCopiedTrace] = useState(false);
   const failedStep = rollbackInfo?.error_step || errorStep;
-  const steps = pipelineSteps({ status, currentStep, errorStep: failedStep, durations: stepDurations });
   const shortId = runId ? runId.slice(0, 8) : '—';
-
-  if (status === 'running' || status === 'pending') {
-    const running = status === 'running';
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div role="status" style={{ ...PANEL, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-          <Clock size={18} style={{ color: '#C6FF00', flexShrink: 0 }} />
-          <div style={{ fontSize: 12, color: '#E8EAED', lineHeight: 1.5 }}>
-            <strong style={{ color: '#FFFFFF' }}>{running ? 'Running' : 'Queued, waiting for a worker'} · run {shortId}</strong>
-            <div>{running ? progressText(stepProgress) : 'If the run stays queued, check that a Celery worker is consuming the pcap_analysis queue.'}</div>
-            <div style={{ ...MONO, fontSize: 12, color: '#8B93A0' }}>
-              Started {startedAt ? formatRelative(startedAt) : '—'}
-              {stepProgress?.heartbeat_at ? ` · last worker heartbeat ${formatDateTime(stepProgress.heartbeat_at)}` : ''}
-              {' · runs with no heartbeat for 30 minutes are rolled back automatically'}
-            </div>
-          </div>
-        </div>
-        <StepList steps={steps} />
-      </div>
-    );
-  }
 
   if (status !== 'rolled_back' && status !== 'failed') return null;
 
@@ -126,7 +70,6 @@ export default function AnalysisOverviewLifecycle({
         </button>
       </div>
 
-      <StepList steps={steps} />
     </div>
   );
 }
