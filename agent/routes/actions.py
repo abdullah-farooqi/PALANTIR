@@ -105,57 +105,97 @@ def stop_container(
         raise HTTPException(status_code=500, detail=f"Failed to stop container {clean_id}: {exc}")
 
 
+_VM_STOPPED_STATES = {"shut off", "crashed", "poweroff", "saved", "aborted", "aborted-saved"}
+
+
+def _run(argv: list[str], timeout: float = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _local_hypervisor_vm(target: str) -> tuple[str, list[str], bool] | None:
+    """Which local hypervisor owns `target`: (runtime, CLI prefix, is_active), or None."""
+    virsh = shutil.which("virsh")
+    if virsh and agent_config.LIBVIRT_SOCKET.exists():
+        base = [virsh, "--connect", f"qemu+unix:///system?socket={agent_config.LIBVIRT_SOCKET}"]
+        res = _run(base + ["domstate", target], timeout=10)
+        if res.returncode == 0:
+            return "libvirt", base, res.stdout.strip().lower() not in _VM_STOPPED_STATES
+    vbox = shutil.which("VBoxManage") or shutil.which("vboxmanage")
+    if vbox:
+        res = _run([vbox, "showvminfo", target, "--machinereadable"], timeout=10)
+        if res.returncode == 0:
+            state = re.search(r'^VMState="([^"]*)"', res.stdout, re.M)
+            return "virtualbox", [vbox], (state.group(1) if state else "") not in _VM_STOPPED_STATES
+    return None
+
+
+def _proxmox_vm_action(target: str, subpath: str) -> dict[str, Any] | None:
+    if not (agent_config.PROXMOX_API_URL and agent_config.PROXMOX_API_TOKEN):
+        return None
+    headers = {"Authorization": f"PVEAPIToken={agent_config.PROXMOX_API_TOKEN}"}
+    verify: str | bool = False if agent_config.PROXMOX_INSECURE_TLS else (agent_config.PROXMOX_CA_CERT or True)
+    try:
+        nodes = httpx.get(f"{agent_config.PROXMOX_API_URL}/api2/json/nodes", headers=headers, verify=verify, timeout=5.0)
+        if nodes.status_code == 200:
+            for node_obj in nodes.json().get("data", []):
+                for r_type in ("qemu", "lxc"):
+                    r_post = httpx.post(
+                        f"{agent_config.PROXMOX_API_URL}/api2/json/nodes/{node_obj.get('node')}/{r_type}/{target}/status/{subpath}",
+                        headers=headers, verify=verify, timeout=10.0,
+                    )
+                    if r_post.status_code in {200, 204}:
+                        return {"success": True, "vm_id": target, "action": subpath, "runtime": f"proxmox-{r_type}"}
+    except httpx.TimeoutException:
+        raise
+    except Exception:
+        pass
+    return None
+
+
+def _vm_action(vm_id: str, action: str, force: bool, token: str | None) -> dict[str, Any]:
+    _guard_actions(token)
+    if not agent_config.AGENT_TOKEN and not agent_config.ALLOW_ANONYMOUS_KILL:
+        raise HTTPException(status_code=403, detail="VM control is disabled: start the collector with PALANTIR_AGENT_TOKEN set")
+    target = vm_id.strip()
+    if not target or not re.match(r"^[a-zA-Z0-9_.-]+$", target):
+        raise HTTPException(status_code=400, detail="Invalid VM identifier")
+
+    found = _local_hypervisor_vm(target)
+    if found:
+        runtime, base, active = found
+        # Already in the requested power state: report it instead of failing like `virsh start` on a running domain.
+        if (action == "start" and active) or (action == "stop" and not active):
+            return {"success": True, "vm_id": target, "action": action, "runtime": runtime,
+                    "status": "already_running" if active else "already_stopped"}
+        if action == "restart" and not active:
+            raise HTTPException(status_code=409, detail=f"VM '{target}' is not running; start it instead")
+        if runtime == "libvirt":
+            verb = {"start": "start", "stop": "destroy" if force else "shutdown", "restart": "reset" if force else "reboot"}[action]
+            args = [verb, target]
+        else:
+            verb = {"start": "start", "stop": "poweroff" if force else "acpipowerbutton", "restart": "reset" if force else "acpireboot"}[action]
+            args = ["startvm", target, "--type", "headless"] if action == "start" else ["controlvm", target, verb]
+        res = _run(base + args)
+        if res.returncode == 0:
+            return {"success": True, "vm_id": target, "action": verb, "runtime": runtime}
+        message = (res.stderr or res.stdout).strip()[:300] or f"exit code {res.returncode}"
+        agent_config.logger.warning("vm action failed", extra={"action": verb, "target": target, "runtime": runtime, "error": message})
+        raise HTTPException(status_code=500, detail=f"{runtime} {verb} failed for VM '{target}': {message}")
+
+    subpath = {"start": "start", "stop": "stop" if force else "shutdown", "restart": "reboot"}[action]
+    result = _proxmox_vm_action(target, subpath)
+    if result:
+        return result
+    raise HTTPException(status_code=404, detail=f"VM '{target}' was not found on libvirt, VirtualBox or Proxmox")
+
+
 @router.post("/api/v1/vms/{vm_id}/stop")
 def stop_vm(
     vm_id: str,
     force: bool = Query(default=False),
     x_palantir_agent_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _guard_actions(x_palantir_agent_token)
-    if not agent_config.AGENT_TOKEN and not agent_config.ALLOW_ANONYMOUS_KILL:
-        raise HTTPException(status_code=403, detail="VM control is disabled: start the collector with PALANTIR_AGENT_TOKEN set")
-
-    target = vm_id.strip()
-    if not target or not re.match(r"^[a-zA-Z0-9_.-]+$", target):
-        raise HTTPException(status_code=400, detail="Invalid VM identifier")
-
-    virsh = shutil.which("virsh")
-    if virsh and agent_config.LIBVIRT_SOCKET.exists():
-        uri = f"qemu+unix:///system?socket={agent_config.LIBVIRT_SOCKET}"
-        action = "destroy" if force else "shutdown"
-        res = subprocess.run([virsh, "--connect", uri, action, target], capture_output=True, text=True, timeout=10, check=False)
-        if res.returncode == 0:
-            return {"success": True, "vm_id": target, "action": action, "runtime": "libvirt"}
-
-    vbox_cli = shutil.which("VBoxManage") or shutil.which("vboxmanage")
-    if vbox_cli:
-        sub = "poweroff" if force else "acpipowerbutton"
-        res = subprocess.run([vbox_cli, "controlvm", target, sub], capture_output=True, text=True, timeout=10, check=False)
-        if res.returncode == 0:
-            return {"success": True, "vm_id": target, "action": sub, "runtime": "virtualbox"}
-
-    if agent_config.PROXMOX_API_URL and agent_config.PROXMOX_API_TOKEN:
-        headers = {"Authorization": f"PVEAPIToken={agent_config.PROXMOX_API_TOKEN}"}
-        verify: str | bool = False if agent_config.PROXMOX_INSECURE_TLS else (agent_config.PROXMOX_CA_CERT or True)
-        subpath = "stop" if force else "shutdown"
-        try:
-            nodes = httpx.get(f"{agent_config.PROXMOX_API_URL}/api2/json/nodes", headers=headers, verify=verify, timeout=5.0)
-            if nodes.status_code == 200:
-                for node_obj in nodes.json().get("data", []):
-                    n_name = node_obj.get("node")
-                    for r_type in ("qemu", "lxc"):
-                        r_post = httpx.post(
-                            f"{agent_config.PROXMOX_API_URL}/api2/json/nodes/{n_name}/{r_type}/{target}/status/{subpath}",
-                            headers=headers,
-                            verify=verify,
-                            timeout=10.0,
-                        )
-                        if r_post.status_code in {200, 204}:
-                            return {"success": True, "vm_id": target, "action": subpath, "runtime": f"proxmox-{r_type}"}
-        except Exception:
-            pass
-
-    raise HTTPException(status_code=404, detail=f"VM '{target}' could not be stopped (not found or hypervisor unreachable)")
+    return _vm_action(vm_id, "stop", force, x_palantir_agent_token)
 
 
 def _demux_docker_logs(raw: bytes) -> str:
@@ -301,48 +341,7 @@ def start_vm(
     vm_id: str,
     x_palantir_agent_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _guard_actions(x_palantir_agent_token)
-    if not agent_config.AGENT_TOKEN and not agent_config.ALLOW_ANONYMOUS_KILL:
-        raise HTTPException(status_code=403, detail="VM control is disabled: start the collector with PALANTIR_AGENT_TOKEN set")
-
-    target = vm_id.strip()
-    if not target or not re.match(r"^[a-zA-Z0-9_.-]+$", target):
-        raise HTTPException(status_code=400, detail="Invalid VM identifier")
-
-    virsh = shutil.which("virsh")
-    if virsh and agent_config.LIBVIRT_SOCKET.exists():
-        uri = f"qemu+unix:///system?socket={agent_config.LIBVIRT_SOCKET}"
-        res = subprocess.run([virsh, "--connect", uri, "start", target], capture_output=True, text=True, timeout=10, check=False)
-        if res.returncode == 0:
-            return {"success": True, "vm_id": target, "action": "start", "runtime": "libvirt"}
-
-    vbox_cli = shutil.which("VBoxManage") or shutil.which("vboxmanage")
-    if vbox_cli:
-        res = subprocess.run([vbox_cli, "startvm", target, "--type", "headless"], capture_output=True, text=True, timeout=15, check=False)
-        if res.returncode == 0:
-            return {"success": True, "vm_id": target, "action": "start", "runtime": "virtualbox"}
-
-    if agent_config.PROXMOX_API_URL and agent_config.PROXMOX_API_TOKEN:
-        headers = {"Authorization": f"PVEAPIToken={agent_config.PROXMOX_API_TOKEN}"}
-        verify: str | bool = False if agent_config.PROXMOX_INSECURE_TLS else (agent_config.PROXMOX_CA_CERT or True)
-        try:
-            nodes = httpx.get(f"{agent_config.PROXMOX_API_URL}/api2/json/nodes", headers=headers, verify=verify, timeout=5.0)
-            if nodes.status_code == 200:
-                for node_obj in nodes.json().get("data", []):
-                    n_name = node_obj.get("node")
-                    for r_type in ("qemu", "lxc"):
-                        r_post = httpx.post(
-                            f"{agent_config.PROXMOX_API_URL}/api2/json/nodes/{n_name}/{r_type}/{target}/status/start",
-                            headers=headers,
-                            verify=verify,
-                            timeout=10.0,
-                        )
-                        if r_post.status_code in {200, 204}:
-                            return {"success": True, "vm_id": target, "action": "start", "runtime": f"proxmox-{r_type}"}
-        except Exception:
-            pass
-
-    raise HTTPException(status_code=404, detail=f"VM '{target}' could not be started (not found or hypervisor unreachable)")
+    return _vm_action(vm_id, "start", False, x_palantir_agent_token)
 
 
 @router.post("/api/v1/vms/{vm_id}/restart")
@@ -351,50 +350,7 @@ def restart_vm(
     force: bool = Query(default=False),
     x_palantir_agent_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _guard_actions(x_palantir_agent_token)
-    if not agent_config.AGENT_TOKEN and not agent_config.ALLOW_ANONYMOUS_KILL:
-        raise HTTPException(status_code=403, detail="VM control is disabled: start the collector with PALANTIR_AGENT_TOKEN set")
-
-    target = vm_id.strip()
-    if not target or not re.match(r"^[a-zA-Z0-9_.-]+$", target):
-        raise HTTPException(status_code=400, detail="Invalid VM identifier")
-
-    virsh = shutil.which("virsh")
-    if virsh and agent_config.LIBVIRT_SOCKET.exists():
-        uri = f"qemu+unix:///system?socket={agent_config.LIBVIRT_SOCKET}"
-        action = "reset" if force else "reboot"
-        res = subprocess.run([virsh, "--connect", uri, action, target], capture_output=True, text=True, timeout=10, check=False)
-        if res.returncode == 0:
-            return {"success": True, "vm_id": target, "action": action, "runtime": "libvirt"}
-
-    vbox_cli = shutil.which("VBoxManage") or shutil.which("vboxmanage")
-    if vbox_cli:
-        sub = "reset" if force else "acpireboot"
-        res = subprocess.run([vbox_cli, "controlvm", target, sub], capture_output=True, text=True, timeout=10, check=False)
-        if res.returncode == 0:
-            return {"success": True, "vm_id": target, "action": sub, "runtime": "virtualbox"}
-
-    if agent_config.PROXMOX_API_URL and agent_config.PROXMOX_API_TOKEN:
-        headers = {"Authorization": f"PVEAPIToken={agent_config.PROXMOX_API_TOKEN}"}
-        verify: str | bool = False if agent_config.PROXMOX_INSECURE_TLS else (agent_config.PROXMOX_CA_CERT or True)
-        try:
-            nodes = httpx.get(f"{agent_config.PROXMOX_API_URL}/api2/json/nodes", headers=headers, verify=verify, timeout=5.0)
-            if nodes.status_code == 200:
-                for node_obj in nodes.json().get("data", []):
-                    n_name = node_obj.get("node")
-                    for r_type in ("qemu", "lxc"):
-                        r_post = httpx.post(
-                            f"{agent_config.PROXMOX_API_URL}/api2/json/nodes/{n_name}/{r_type}/{target}/status/reboot",
-                            headers=headers,
-                            verify=verify,
-                            timeout=10.0,
-                        )
-                        if r_post.status_code in {200, 204}:
-                            return {"success": True, "vm_id": target, "action": "reboot", "runtime": f"proxmox-{r_type}"}
-        except Exception:
-            pass
-
-    raise HTTPException(status_code=404, detail=f"VM '{target}' could not be restarted (not found or hypervisor unreachable)")
+    return _vm_action(vm_id, "restart", force, x_palantir_agent_token)
 
 
 def _canonical_action_error(exc: HTTPException) -> HTTPException:

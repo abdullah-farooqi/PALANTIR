@@ -12,6 +12,29 @@ from core.config import settings
 _PCAP_FILE_ID = re.compile(r"^capture_\d{8}T\d{6}Z_[0-9a-f]{12}\.pcap\d*$")
 
 
+class CollectorRequestError(RuntimeError):
+    """`route_missing` marks a 404 for an unknown route (an older collector), not a missing resource."""
+
+    def __init__(self, message: str, route_missing: bool = False):
+        super().__init__(message)
+        self.route_missing = route_missing
+
+
+def _status_error(exc: httpx.HTTPStatusError) -> CollectorRequestError:
+    response = exc.response
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("code")
+    return CollectorRequestError(
+        f"Host collector request failed (HTTP {response.status_code}): {str(detail or response.reason_phrase)[:300]}",
+        # FastAPI answers an unknown route with exactly {"detail": "Not Found"}.
+        route_missing=response.status_code == 404 and detail in (None, "Not Found"),
+    )
+
+
 class AgentCollectorClient:
     """Thin async client.  `timeout` applies to every request unless a call overrides it.
 
@@ -30,8 +53,7 @@ class AgentCollectorClient:
 
     @staticmethod
     def _canonical_route_missing(exc: RuntimeError) -> bool:
-        message = str(exc).lower()
-        return "http 404" in message or "404 not found" in message
+        return getattr(exc, "route_missing", False)
 
     async def _get(
         self,
@@ -47,7 +69,7 @@ class AgentCollectorClient:
                 response.raise_for_status()
                 payload = response.json()
         except httpx.HTTPStatusError as exc:
-            raise RuntimeError(f"Host collector request failed (HTTP {exc.response.status_code}): {exc}") from exc
+            raise _status_error(exc) from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise RuntimeError(f"Host collector request failed: {exc}") from exc
         if not isinstance(payload, dict):
@@ -69,7 +91,7 @@ class AgentCollectorClient:
                 response.raise_for_status()
                 payload = response.json()
         except httpx.HTTPStatusError as exc:
-            raise RuntimeError(f"Host collector request failed (HTTP {exc.response.status_code}): {exc}") from exc
+            raise _status_error(exc) from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise RuntimeError(f"Host collector request failed: {exc}") from exc
         if not isinstance(payload, dict):

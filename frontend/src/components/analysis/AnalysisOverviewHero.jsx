@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Check, Copy } from 'lucide-react';
 import { formatDuration, formatNumber } from '../../lib/format';
-import { ENGINE_NAME, fileCheckStatus, fileResult, formatStepSeconds, intelStatus, pipelineSteps, riskReason, sessionBreakdown } from '../../lib/analysis';
+import { fileCheckStatus, fileResult, intelStatus, riskReason, sessionBreakdown } from '../../lib/analysis';
 import AttentionPanel from './AttentionPanel';
 
 const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
@@ -141,32 +141,6 @@ function CaptureFacts({ detail }) {
   );
 }
 
-function Pipeline({ detail, run }) {
-  const steps = pipelineSteps({ status: run?.status, durations: detail?.step_durations });
-  const skippedIntel = !(detail?.intel_sources || []).length;
-  return (
-    <details style={PANEL}>
-      <summary style={{ cursor: 'pointer', fontSize: 13, color: '#FFFFFF', fontWeight: 600 }}>
-        Analysis steps · {(run?.status || detail?.status || '—')}
-        <span style={{ ...MUTED, fontWeight: 400 }}> · total {detail?.duration_seconds != null ? `${detail.duration_seconds}s` : '—'}</span>
-      </summary>
-      <ol style={{ ...grid(240), listStyle: 'none', padding: 0, margin: '12px 0 0' }}>
-        {steps.map((step, index) => (
-          <li key={step.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12, color: '#E8EAED' }}>
-            <span>{index + 1}. {step.label}</span>
-            <span style={{ ...MONO, color: '#8B93A0' }}>
-              {step.key === 'enrich_iocs' && skippedIntel && step.state === 'done' ? 'no source' : step.state === 'done' ? formatStepSeconds(step.seconds) : 'not recorded'}
-            </span>
-          </li>
-        ))}
-      </ol>
-      <p style={{ ...MUTED, marginBottom: 0 }}>
-        {detail?.engines?.display_string || ENGINE_NAME}{detail?.engines?.ruleset ? ` · ${detail.engines.ruleset}` : ''}
-      </p>
-    </details>
-  );
-}
-
 export default function AnalysisOverviewHero({ detail, run, onNavigateTab }) {
   if (!detail) return null;
   const metrics = detail.metrics_summary || {};
@@ -203,7 +177,6 @@ export default function AnalysisOverviewHero({ detail, run, onNavigateTab }) {
 
       <Reasons detail={detail} onOpen={open} />
       <CaptureFacts detail={detail} />
-      <Pipeline detail={detail} run={run} />
     </div>
   );
 }

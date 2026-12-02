@@ -368,3 +368,49 @@ def test_vbox_memory_parser_accepts_numbers_and_rejects_the_rest():
     assert vms._finite(None) is None
     assert vms._finite("n/a") is None
     assert vms._finite("inf") is None
+
+
+def _fake_virtualbox(monkeypatch, state):
+    """Fake a VirtualBox host whose only VM is `vm-a` in power `state`; record CLI calls."""
+    calls = []
+
+    def run(argv, timeout=30):
+        calls.append(argv[1:])
+        if argv[1] == "showvminfo":
+            known = argv[2] == "vm-a"
+            return actions.subprocess.CompletedProcess(argv, 0 if known else 1, f'VMState="{state}"\n' if known else "", "" if known else "Could not find a registered machine")
+        return actions.subprocess.CompletedProcess(argv, 1 if argv[1] == "controlvm" and state == "stuck" else 0, "", "VBOX_E_INVALID_VM_STATE")
+
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "t")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    monkeypatch.setattr(agent_config, "PROXMOX_API_URL", "")
+    monkeypatch.setattr(actions.shutil, "which", lambda name: "/usr/bin/VBoxManage" if name == "VBoxManage" else None)
+    monkeypatch.setattr(actions, "_run", run)
+    return calls
+
+
+def test_vm_actions_are_idempotent_for_the_current_power_state(monkeypatch):
+    calls = _fake_virtualbox(monkeypatch, "poweroff")
+    assert actions.stop_vm("vm-a", False, "t")["status"] == "already_stopped"
+    with pytest.raises(HTTPException) as restart_error:
+        actions.restart_vm("vm-a", False, "t")
+    assert restart_error.value.status_code == 409
+    assert actions.start_vm("vm-a", "t")["action"] == "start"
+    assert ["startvm", "vm-a", "--type", "headless"] in calls
+
+    calls = _fake_virtualbox(monkeypatch, "running")
+    assert actions.start_vm("vm-a", "t")["status"] == "already_running"
+    assert not any(call[0] == "startvm" for call in calls)
+    assert actions.stop_vm("vm-a", True, "t")["action"] == "poweroff"
+
+
+def test_vm_action_failures_surface_hypervisor_error_and_unknown_vm_is_404(monkeypatch):
+    _fake_virtualbox(monkeypatch, "stuck")
+    with pytest.raises(HTTPException) as failure:
+        actions.stop_vm("vm-a", False, "t")
+    assert failure.value.status_code == 500 and "VBOX_E_INVALID_VM_STATE" in failure.value.detail
+
+    with pytest.raises(HTTPException) as missing:
+        actions.canonical_vm_action("vm-b", {"action": "start"}, "t", None)
+    assert missing.value.status_code == 404
+    assert missing.value.detail["code"] == "not_found"

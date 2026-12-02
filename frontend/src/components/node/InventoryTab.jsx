@@ -85,7 +85,8 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
     if (!pendingVmAction || !node) return;
     setExecutingVmAction(true);
     const { action, vm } = pendingVmAction;
-    const targetId = vm.name || (vm.vmid ? String(vm.vmid) : '');
+    // Proxmox addresses guests by numeric vmid; libvirt and VirtualBox by name.
+    const targetId = String(vm.runtime?.startsWith('proxmox') && vm.vmid != null ? vm.vmid : vm.name || vm.vmid || '');
     const targetName = vm.name || targetId;
 
     try {

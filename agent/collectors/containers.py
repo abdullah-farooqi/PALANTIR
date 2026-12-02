@@ -117,7 +117,7 @@ def collect_containers() -> dict[str, Any]:
         labels = container.get("Labels") or {}
         safe_labels = {key: "[REDACTED]" if agent_config.SENSITIVE_KEY.search(key) else value for key, value in labels.items()}
         ports = [{"private": port.get("PrivatePort"), "public": port.get("PublicPort"), "type": port.get("Type"), "ip": port.get("IP")} for port in (container.get("Ports") or []) if isinstance(port, dict)]
-        rows.append({"runtime": "docker", "id": cid[:12], "name": (container.get("Names") or [""])[0].lstrip("/"), "image": container.get("Image"), "state": container.get("State"), "status": container.get("Status"), "created": container.get("Created"), "command": _redact_text(str(container.get("Command") or ""))[:300], "ports": ports, "labels": safe_labels, "metrics": metrics})
+        rows.append({"runtime": "docker", "id": cid[:12], "name": (container.get("Names") or [""])[0].lstrip("/"), "image": container.get("Image"), "state": container.get("State"), "status": container.get("Status"), "created": container.get("Created"), "command": _redact_text(str(container.get("Command") or ""))[:300], "ports": ports, "networks": sorted(((container.get("NetworkSettings") or {}).get("Networks") or {}).keys()), "labels": safe_labels, "metrics": metrics})
     sources["docker"] = {
         "status": docker_status,
         "reason": docker_reason,

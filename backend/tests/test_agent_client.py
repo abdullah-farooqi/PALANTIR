@@ -2,7 +2,9 @@ import asyncio
 
 import pytest
 
-from integrations.agent.client import AgentCollectorClient
+import httpx
+
+from integrations.agent.client import AgentCollectorClient, CollectorRequestError
 
 
 def test_client_maps_canonical_vm_category_and_stale_data():
@@ -52,7 +54,7 @@ def test_client_falls_back_to_legacy_metrics_route():
     async def fake_get(path, params=None, timeout=None):
         requested.append(path)
         if path.startswith("/v1/"):
-            raise RuntimeError("404 not found")
+            raise CollectorRequestError("Host collector request failed (HTTP 404): Not Found", route_missing=True)
         return {"category": "system", "status": "available", "data": {"cpu_pct": 2}}
 
     client._get = fake_get
@@ -114,7 +116,7 @@ def test_client_falls_back_to_legacy_pcap_files_route():
     async def fake_get(path, params=None, timeout=None):
         requested.append(path)
         if path.startswith("/v1/"):
-            raise RuntimeError("404 not found")
+            raise CollectorRequestError("Host collector request failed (HTTP 404): Not Found", route_missing=True)
         return {"schema_version": 1, "files": []}
 
     client._get = fake_get
@@ -122,3 +124,26 @@ def test_client_falls_back_to_legacy_pcap_files_route():
 
     assert requested == ["/v1/pcap/files", "/api/v1/capture/files"]
     assert result["schema_version"] == 1
+
+
+def test_client_reports_agent_error_detail_and_does_not_retry_a_real_not_found(monkeypatch):
+    requested = []
+
+    def handler(request):
+        requested.append(request.url.path)
+        if request.url.path == "/v1/containers/ghost/action":
+            return httpx.Response(404, json={"detail": {"code": "not_found", "message": "Container ghost not found"}})
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+    with pytest.raises(CollectorRequestError) as error:
+        asyncio.run(AgentCollectorClient("http://agent").start_container("ghost"))
+    with pytest.raises(CollectorRequestError) as missing_route:
+        asyncio.run(AgentCollectorClient("http://agent")._post("/v1/unknown"))
+
+    assert str(error.value) == "Host collector request failed (HTTP 404): Container ghost not found"
+    assert error.value.route_missing is False
+    assert requested[0] == "/v1/containers/ghost/action" and len(requested) == 2
+    assert missing_route.value.route_missing is True

@@ -221,3 +221,47 @@ export function offsetLabel(seconds) {
   const size = Math.abs(seconds) < 60 ? `${Math.abs(seconds)} s` : `${Math.round(Math.abs(seconds) / 60)} min`;
   return `${size} ${seconds < 0 ? 'before' : 'after'}`;
 }
+
+// The operator's five stages; each owns real worker steps (see lib/analysis.js) so nothing is guessed.
+const STAGES = [
+  { key: 'capture', label: 'Capture evidence', steps: [] },
+  { key: 'parse', label: 'Parse packets and flows', steps: ['validate', 'extract_flows'] },
+  { key: 'rebuild', label: 'Rebuild sessions and files', steps: ['reconstruct_sessions', 'carve_artifacts'] },
+  { key: 'intel', label: 'Threat intelligence and detections', steps: ['extract_iocs', 'enrich_iocs', 'match_cve'] },
+  { key: 'score', label: 'Score severity and report', steps: ['score_severity'] },
+];
+const STEP_LABEL = Object.fromEntries(PIPELINE_STEPS.map((s) => [s.key, s.label]));
+
+function captureState(evidence) {
+  const status = evidence?.status;
+  if (status === 'complete') return 'done';
+  if (['queued', 'uploading'].includes(status)) return 'active';
+  if (['failed', 'unavailable'].includes(status)) return 'failed';
+  return 'pending';
+}
+
+
+export function buildStages({ evidence, run, detail }) {
+  const status = run?.status;
+  const durations = detail?.step_durations || {};
+  const failedStep = detail?.rollback_info?.error_step || run?.error_step;
+  return STAGES.map((stage) => {
+    if (stage.key === 'capture') return { ...stage, state: captureState(evidence), seconds: null, substeps: [] };
+    const substeps = stage.steps.map((key) => {
+      const seconds = durations[key] ?? null;
+      let state = 'pending';
+      if (seconds != null) state = 'done';
+      else if (status === 'running' && run?.current_step === key) state = 'active';
+      else if (['failed', 'rolled_back'].includes(status) && failedStep === key) state = 'failed';
+      return { key, label: STEP_LABEL[key], seconds, state };
+    });
+    let state = 'pending';
+    if (substeps.some((s) => s.state === 'failed')) state = 'failed';
+    else if (substeps.every((s) => s.state === 'done')) state = 'done';
+    else if (substeps.some((s) => s.state === 'active')) state = 'active';
+    else if (status === 'running' && substeps.some((s) => s.state === 'done')) state = 'active';
+    const measured = substeps.every((s) => s.seconds != null);
+    return { ...stage, state, substeps, seconds: measured ? substeps.reduce((sum, s) => sum + s.seconds, 0) : null };
+  });
+}
+
