@@ -98,7 +98,7 @@ export default function ArtifactQuarantineModal({
           display: 'flex',
           flexDirection: 'column',
           gap: 16,
-          color: '#E3E2E5',
+          color: '#E8EAED',
           fontFamily: "'Space Grotesk', sans-serif",
         }}
       >
@@ -109,7 +109,7 @@ export default function ArtifactQuarantineModal({
               <ShieldAlert size={18} />
             </div>
             <div>
-              <div style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: '#E5484D', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+              <div style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#E5484D', }}>
                 Hazard Artifact Quarantine · Frame 02
               </div>
               <h2 id="artifact-modal-title" style={{ margin: 0, fontSize: 16, fontWeight: 600, color: '#FFFFFF' }}>
@@ -133,7 +133,7 @@ export default function ArtifactQuarantineModal({
           {/* Quarantine Warning Banner */}
           <div
             style={{
-              border: '1px solid #434933',
+              border: '1px solid #3D444F',
               background: '#0D0E10',
               borderRadius: 6,
               padding: 12,
@@ -146,7 +146,7 @@ export default function ArtifactQuarantineModal({
           >
             <AlertTriangle size={18} style={{ color: '#E5484D', flexShrink: 0, marginTop: 1 }} />
             <div>
-              <span style={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', display: 'block', marginBottom: 2, color: '#FFFFFF' }}>
+              <span style={{ fontWeight: 600, display: 'block', marginBottom: 2, color: '#FFFFFF' }}>
                 Quarantine Warning
               </span>
               This file was extracted from captured network traffic and may be malicious. Do not open it on a production machine or without sandbox isolation.
@@ -164,19 +164,19 @@ export default function ArtifactQuarantineModal({
               flexDirection: 'column',
               gap: 10,
               fontFamily: "'JetBrains Mono', monospace",
-              fontSize: 11,
+              fontSize: 12,
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>File Name</span>
+              <span style={{ color: '#8B93A0', fontSize: 12 }}>File Name</span>
               <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
-                {fileName} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 11 }}>({contentType} · {sizeFormatted})</span>
+                {fileName} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 12 }}>({contentType} · {sizeFormatted})</span>
               </span>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>Source</span>
-              <span style={{ color: '#BFC7D5', maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={sourceUri}>
+              <span style={{ color: '#8B93A0', fontSize: 12 }}>Source</span>
+              <span style={{ color: '#E8EAED', maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={sourceUri}>
                 {sourceUri}
               </span>
             </div>
@@ -184,7 +184,7 @@ export default function ArtifactQuarantineModal({
             {/* SHA-256 with copy button */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>SHA-256 Checksum</span>
+                <span style={{ color: '#8B93A0', fontSize: 12 }}>SHA-256 Checksum</span>
                 <button
                   type="button"
                   onClick={handleCopySha}
@@ -192,7 +192,7 @@ export default function ArtifactQuarantineModal({
                     background: 'transparent',
                     border: 0,
                     color: '#C6FF00',
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: 600,
                     cursor: 'pointer',
                     display: 'flex',
@@ -204,15 +204,15 @@ export default function ArtifactQuarantineModal({
                   <span>{copiedSha ? 'COPIED' : 'COPY HASH'}</span>
                 </button>
               </div>
-              <div style={{ background: '#1F2022', padding: '6px 8px', borderRadius: 4, border: '1px solid #262B32', fontSize: 11, color: '#22D3EE', wordBreak: 'break-all', userSelect: 'all' }}>
+              <div style={{ background: '#1F2022', padding: '6px 8px', borderRadius: 4, border: '1px solid #262B32', fontSize: 12, color: '#E8EAED', wordBreak: 'break-all', userSelect: 'all' }}>
                 {sha256}
               </div>
             </div>
 
             {/* MD5 */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: '#8D9479', textTransform: 'uppercase', fontSize: 11 }}>MD5</span>
-              <span style={{ color: '#BFC7D5', userSelect: 'all' }}>{md5}</span>
+              <span style={{ color: '#8B93A0', fontSize: 12 }}>MD5</span>
+              <span style={{ color: '#E8EAED', userSelect: 'all' }}>{md5}</span>
             </div>
           </div>
 
@@ -256,7 +256,7 @@ export default function ArtifactQuarantineModal({
                 borderRadius: 4,
                 border: '1px solid #343537',
                 background: '#1F2022',
-                color: '#BFC7D5',
+                color: '#E8EAED',
                 cursor: 'pointer',
                 fontSize: 12,
                 fontFamily: "'Space Grotesk', sans-serif",
@@ -274,11 +274,11 @@ export default function ArtifactQuarantineModal({
                 borderRadius: 4,
                 border: 'none',
                 background: acknowledged ? '#C6FF00' : '#272B20',
-                color: acknowledged ? '#151F00' : '#888D79',
+                color: acknowledged ? '#101215' : '#8B93A0',
                 cursor: acknowledged ? (isDownloading ? 'wait' : 'pointer') : 'not-allowed',
                 fontSize: 12,
                 fontFamily: "'Space Grotesk', sans-serif",
-                fontWeight: 700,
+                fontWeight: 600,
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,

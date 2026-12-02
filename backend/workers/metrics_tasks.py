@@ -5,7 +5,7 @@ from workers.celery_app import celery_app
 from services.metrics import MetricsService
 from core.database import get_sync_session
 from models.node import MonitoredNode
-from services.heartbeats import record_task_finish, record_task_start
+from services.task_heartbeats import record_task_finish, record_task_start
 
 logger = logging.getLogger(__name__)
 

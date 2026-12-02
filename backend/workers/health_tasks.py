@@ -1,5 +1,5 @@
 from core.database import get_sync_session
-from services.heartbeats import record_task_finish, record_task_start
+from services.task_heartbeats import record_task_finish, record_task_start
 from workers.celery_app import celery_app
 
 

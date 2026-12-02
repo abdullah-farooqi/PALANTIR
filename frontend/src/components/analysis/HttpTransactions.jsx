@@ -4,7 +4,7 @@ import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { formatBytes, formatTime } from '../../lib/format';
 import { serviceName } from '../../lib/analysis';
-import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui';
+import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
 import { LocalTrafficToggle, Pager, SearchBox } from './tableControls';
 import { rowKeys } from '../../lib/a11y';
 
@@ -14,7 +14,7 @@ const VIEWS = [
   ['unanswered', 'No response'], ['signatures', 'Attack signatures'],
 ];
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
-const DIM = { color: '#8B93A0', fontSize: 11 };
+const DIM = { color: '#8B93A0', fontSize: 12 };
 
 function statusTone(status) {
   if (status >= 500) return 'red';
@@ -37,7 +37,7 @@ function BodyCell({ exchange, onDownload }) {
     return (
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ color: part.artifact_type === 'http_file' ? '#C6FF00' : '#E3E2E5', overflowWrap: 'anywhere' }}>
+          <div style={{ color: part.artifact_type === 'http_file' ? '#C6FF00' : '#E8EAED', overflowWrap: 'anywhere' }}>
             {part.filename || (upload ? 'Uploaded request body' : 'Response body')}
           </div>
           <div style={{ ...DIM, overflowWrap: 'anywhere' }}>
@@ -66,7 +66,7 @@ function Headers({ title, part }) {
   return (
     <div style={{ minWidth: 0 }}>
       <strong>{title}{part.headers_truncated ? ' (cut off by the capture)' : ''}</strong>
-      <pre style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 11 }}>
+      <pre style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12 }}>
         {Object.entries(part.headers).map(([name, value]) => `${name}: ${value}`).join('\n') || 'No complete header line was captured.'}
         {part.sha256 ? `\n\nSHA-256: ${part.sha256}\nMD5: ${part.md5 || '—'}` : ''}
       </pre>
@@ -98,7 +98,7 @@ export default function HttpTransactions({ investigationId, runId, refreshMs, in
         <LocalTrafficToggle show={showLocal} hidden={data?.hidden_internal} noun="requests" onChange={reset(setShowLocal)} />
       </div>
       {data?.headers_cut > 0 && (
-        <p style={{ ...DIM, fontSize: 11 }}>
+        <p style={{ ...DIM, fontSize: 12 }}>
           {data.headers_cut.toLocaleString('en-US')} request(s) have headers cut off by the capture length, so their URL or host may be shortened or missing.
         </p>
       )}

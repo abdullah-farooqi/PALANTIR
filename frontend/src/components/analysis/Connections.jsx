@@ -3,12 +3,12 @@ import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { formatBytes, formatNumber, formatTime } from '../../lib/format';
 import { formatSpan, serviceName } from '../../lib/analysis';
-import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui';
+import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
 import { LocalTrafficToggle, Pager, SearchBox } from './tableControls';
 
 const LIMIT = 100;
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
-const DIM = { color: '#8B93A0', fontSize: 11 };
+const DIM = { color: '#8B93A0', fontSize: 12 };
 
 export default function Connections({ investigationId, runId, refreshMs, initialProblemsOnly = false, onPivot }) {
   const [problemsOnly, setProblemsOnly] = useState(initialProblemsOnly);
@@ -38,7 +38,7 @@ export default function Connections({ investigationId, runId, refreshMs, initial
         <LocalTrafficToggle show={showLocal} hidden={data?.hidden_internal_flows} noun="flows" onChange={reset(setShowLocal)} />
         <span className="analysis-record-count">{formatNumber(data?.total, 0)} groups</span>
       </div>
-      <p style={{ ...DIM, fontSize: 11 }}>One row per client, server and port, however many times they connected. Largest transfers first.</p>
+      <p style={{ ...DIM, fontSize: 12 }}>One row per client, server and port, however many times they connected. Largest transfers first.</p>
       {state.error && <ErrorLine>{state.error}</ErrorLine>}
       <div className="analysis-table-wrap">
         <table className="analysis-table">

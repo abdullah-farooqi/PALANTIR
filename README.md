@@ -389,7 +389,12 @@ The engine is the Palantir Native DPI & Deep Stream Reassembly Engine. It does n
 ```
 PALANTIR/
 ├── agent/                  # Standalone Linux Host Collector daemon (:20000)
-│   ├── collector.py        # Host telemetry & log scraper
+│   ├── collector.py        # `uvicorn collector:app` entrypoint (mounts app.py)
+│   ├── app.py              # FastAPI app, startup hooks, router mounting
+│   ├── agent_config.py     # Environment-driven settings (patch these in tests)
+│   ├── collectors/         # One module per telemetry category (system, storage, network, ...)
+│   ├── routes/             # HTTP routes: telemetry, capture, actions
+│   ├── canonical.py        # Per-category cache/executor behind /api/v1 snapshots
 │   ├── Dockerfile          # Agent container definition
 │   ├── requirements.txt    # Agent Python dependencies
 │   └── tests/              # Collector unit tests
@@ -399,6 +404,7 @@ PALANTIR/
 │   ├── models/             # SQLAlchemy ORM models (Nodes, Snapshots, Alerts)
 │   ├── services/           # Metric scrapers, threshold engine, investigations
 │   ├── workers/            # Celery background tasks (scrapes, pruning, health)
+│   │   └── pcap/           # PCAP pipeline modules; workers/pcap_pipeline.py re-exports them
 │   ├── Dockerfile          # Production backend multi-stage Docker build
 │   └── pyproject.toml      # Backend dependencies & tools configuration
 ├── frontend/               # React 18 / Vite Dashboard (:3000)
