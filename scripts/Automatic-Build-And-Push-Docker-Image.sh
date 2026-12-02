@@ -179,7 +179,7 @@ echo "  sudo bash scripts/Automatic-Master-Server-Setup.sh"
 echo ""
 echo "On each telemetry host (no repo clone required):"
 if [ -n "$HUB_USER" ]; then
-  echo "  curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/telemetery_immproved_ui/scripts/Automatic-Host-Setup.sh | sudo env COLLECTOR_IMAGE=${HUB_USER}/palantir-host-collector:latest bash"
+  echo "  curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | sudo env COLLECTOR_IMAGE=${HUB_USER}/palantir-host-collector:latest bash"
   echo ""
   echo "  # or with the master's AGENT_AUTH_TOKEN already set:"
   echo "  sudo PALANTIR_AGENT_TOKEN=<token> COLLECTOR_IMAGE=${HUB_USER}/palantir-host-collector:latest bash Automatic-Host-Setup.sh"

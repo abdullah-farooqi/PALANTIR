@@ -47,13 +47,13 @@ free() { PATH="$WORK/nodocker:$PATH" bash -c ". '$WORK/takeover.sh'; free_port $
 alive() { kill -0 "$PID" 2>/dev/null && [ "$(ps -o stat= -p "$PID" | cut -c1)" != Z ]; }
 
 start polite
-check "an ordinary program is asked to exit and the port is freed" 'free && ! alive'
+check "PALANTIR_FREE_PORTS=1: an ordinary program is asked to exit and the port is freed" 'PALANTIR_FREE_PORTS=1 free && ! alive'
 start stubborn
-check "a program that ignores the request is left running (no kill -9)" '! free && alive'
+check "a program that ignores the request is left running (no kill -9)" '! PALANTIR_FREE_PORTS=1 free && alive'
 start polite sshd
-check "a protected process is never signalled" '! free && alive && grep -q "protected process" "$WORK/out"'
+check "a protected process is never signalled" '! PALANTIR_FREE_PORTS=1 free && alive && grep -q "protected process" "$WORK/out"'
 start polite
-check "PALANTIR_FREE_PORTS=0 stops nothing" '! PALANTIR_FREE_PORTS=0 free && alive'
+check "by default nothing that is not PALANTIR's is stopped" '! free && alive'
 
 # ── 2. containers (stand-in Docker) ──────────────────────────────────
 mkdir -p "$WORK/bin"
@@ -97,13 +97,13 @@ occupy() { touch "$STATE/busy-$1"; [ -z "${2:-}" ] || echo "$2" > "$STATE/owner-
 stubbed_free() { PATH="$WORK/bin:$PATH" bash -c ". '$WORK/takeover.sh'; free_port $1" > "$WORK/out" 2>&1; }
 
 reset_state; occupy 5432 other-project-db
-check "another project's container is stopped, never deleted" \
-  'stubbed_free 5432 && grep -qx "docker stop id-5432" "$STATE/calls.log" && ! grep -q "rm -f id-5432" "$STATE/calls.log"'
+check "PALANTIR_FREE_PORTS=1: another project's container is stopped, never deleted" \
+  'PALANTIR_FREE_PORTS=1 stubbed_free 5432 && grep -qx "docker stop id-5432" "$STATE/calls.log" && ! grep -q "rm -f id-5432" "$STATE/calls.log"'
 reset_state; occupy 8000 palantir-old-api
 check "an old PALANTIR container is removed" 'stubbed_free 8000 && grep -qx "docker rm -f id-8000" "$STATE/calls.log"'
 reset_state; occupy 5432 other-project-db
-check "PALANTIR_FREE_PORTS=0 leaves other containers running" \
-  '! PALANTIR_FREE_PORTS=0 stubbed_free 5432 && ! grep -qE "^docker (stop|rm -f id-)" "$STATE/calls.log"'
+check "by default other containers keep running" \
+  '! stubbed_free 5432 && ! grep -qE "^docker (stop|rm -f id-)" "$STATE/calls.log"'
 
 # ── 3. the whole master script, unattended ───────────────────────────
 mkdir -p "$WORK/repo/frontend/node_modules"
@@ -119,12 +119,22 @@ run_master
 # shellcheck disable=SC2034  # read inside the eval below
 CODE=$?
 check "master: finishes with no questions" '[ "$CODE" -eq 0 ] && grep -q "SERVER INITIALIZED" "$WORK/out"'
-check "master: removes its old container, stops the other one" \
-  'grep -qx "docker rm -f id-8000" "$STATE/calls.log" && grep -qx "docker stop id-6379" "$STATE/calls.log"'
+check "master: removes its old container, leaves the other project running" \
+  'grep -qx "docker rm -f id-8000" "$STATE/calls.log" && ! grep -q "docker stop id-6379" "$STATE/calls.log"'
 check "master: moves off a port it cannot free" 'grep -qx "PALANTIR_PORT_DB=5433" "$WORK/repo/.env"'
-check "master: keeps freed ports unchanged" 'grep -qx "PALANTIR_PORT_REDIS=6379" "$WORK/repo/.env"'
+check "master: moves off a port another project uses" 'grep -qx "PALANTIR_PORT_REDIS=6380" "$WORK/repo/.env"'
+check "master: keeps the port its own old container held" 'grep -qx "PALANTIR_PORT_API=8000" "$WORK/repo/.env"'
+check "master: prints a self-registering host command from main" \
+  'grep -q "raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/.*PALANTIR_MASTER_URL=http://127.0.0.1:8000 PALANTIR_ENROLL_TOKEN=palantir-enroll-" "$WORK/out"'
 check "master: repairs a name conflict and retries" '[ "$(grep -c "compose up" "$STATE/calls.log")" -eq 2 ]'
 check "master: never uses sudo to kill" '! grep -qE "^sudo .*kill" "$STATE/calls.log"'
+mkdir -p "$WORK/root"; printf '#!/bin/sh\necho 0\n' > "$WORK/root/id"; chmod +x "$WORK/root/id"
+reset_state
+PATH="$WORK/root:$WORK/bin:$PATH" timeout 30 bash "$WORK/repo/scripts/Automatic-Master-Server-Setup.sh" < /dev/null > "$WORK/out" 2>&1
+# shellcheck disable=SC2034  # read inside the eval below
+CODE=$?
+check "master: refuses to run as root, before touching anything" \
+  '[ "$CODE" -eq 1 ] && grep -q "without sudo" "$WORK/out" && [ ! -s "$STATE/calls.log" ]'
 
 # ── host: replace the old collector, move only if the port cannot be freed ──
 host_port() {

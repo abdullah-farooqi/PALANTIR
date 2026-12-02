@@ -78,20 +78,21 @@ flowchart TD
 Run the automated master installer on your primary Ubuntu server:
 
 ```bash
-git clone -b telemetry_pipeline https://github.com/abdullah-farooqi/PALANTIR.git
+git clone https://github.com/abdullah-farooqi/PALANTIR.git
 cd PALANTIR
 
-# Run the master setup script
-sudo bash scripts/Automatic-Master-Server-Setup.sh
+# Run the master setup script as your normal user (not sudo)
+bash scripts/Automatic-Master-Server-Setup.sh
 ```
 
 ### What the Master Setup Script Does:
 1. **System & Dependency Verification**: Checks Docker engine and Node.js / npm (v18+) requirements.
 2. **Automated Secret Generation**: Generates 32-character cryptographic hex secrets in `.env` with strict permissions (`chmod 600`).
-3. **Conflict Resolution**: Removes the previous PALANTIR containers and frees ports `3000`, `8000`, `5432` and `6379` without asking. See [Automatic conflict handling](#automatic-conflict-handling).
+3. **Conflict Resolution**: Removes the previous PALANTIR containers. A port held by anything else is left alone and the next free port is used. See [Automatic conflict handling](#automatic-conflict-handling).
 4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker`, `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
 5. **Schema & Partition Migration**: Applies PostgreSQL initializations, B-tree indexes, GIN indexes, and range-partitioned tables (`sql/init.sql`).
 6. **Frontend Dashboard Launch**: Installs UI dependencies in `frontend/` and starts the React dashboard on `http://localhost:3000`.
+7. **Host command**: Prints one line to run on every host you want to monitor. It carries the tokens and the master's address, so each host registers itself and appears in the UI without typing its address. Remote hosts can only reach the master API when `PALANTIR_API_BIND_IP=0.0.0.0` is set in `.env` (every API call still needs a token).
 
 For an existing PostgreSQL volume, `init.sql` is not rerun by Docker. Apply the additive migration in `sql/migrations/` before starting a backend version that uses the expanded PCAP evidence contract.
 
@@ -99,15 +100,14 @@ For an existing PostgreSQL volume, `init.sql` is not rerun by Docker. Apply the 
 
 ## 2. Quickstart: Monitored Target Hosts (Remote / Edge / VMs)
 
-Remote hosts do not run PostgreSQL, Redis, Celery, or the central backend. To monitor any remote Linux server or VM, run the automated host setup script:
+Remote hosts do not run PostgreSQL, Redis, Celery, or the central backend. Paste the line the master setup printed; no clone is needed:
 
 ```bash
-git clone -b telemetry_pipeline https://github.com/abdullah-farooqi/PALANTIR.git
-cd PALANTIR
-
-# Run the host collector setup script
-sudo bash scripts/Automatic-Host-Setup.sh
+curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh \
+  | sudo env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=http://<master-ip>:8000 PALANTIR_ENROLL_TOKEN=<token> bash
 ```
+
+Without `PALANTIR_MASTER_URL` and `PALANTIR_ENROLL_TOKEN` the host still works; register it in the UI (Hosts → Register host) with the address the script prints.
 
 ### What the Host Setup Script Does:
 1. Verifies Docker engine installation on the target host.
@@ -115,7 +115,8 @@ sudo bash scripts/Automatic-Host-Setup.sh
 3. Opens inbound port `20000/tcp` on the local firewall (UFW) if enabled.
 4. Pulls the latest container image: `abdullahahmadfarooqi/palantir-host-collector:latest`.
 5. Deploys the collector daemon (`palantir-collector`) listening on port `20000` with read-only host mounts (`/proc`, `/sys`, `/etc`, `/var/run/docker.sock`).
-6. Detects the host's LAN IP address and prints the enrollment parameters for your Master UI.
+6. Registers the host on the master (when given `PALANTIR_MASTER_URL` and `PALANTIR_ENROLL_TOKEN`), or prints the address to register by hand.
+7. Checks that packet capture really works and says why when it does not (for example, rootless Docker cannot capture host traffic).
 
 ### Automatic conflict handling
 Both setup scripts resolve "port already in use" and "container name already in use" themselves.
@@ -123,12 +124,9 @@ Both setup scripts resolve "port already in use" and "container name already in 
 | What holds the port or name | What the script does |
 |---|---|
 | A PALANTIR container (`palantir-*`) | Deletes it. Named volumes, so your data, are kept. |
-| Another container | Stops it without deleting it. Start it again with `docker start <name>`. |
-| A system service | `systemctl stop`. It is not disabled, so it can return at the next boot. |
-| Another program | Asks it to exit (`SIGTERM`). Never `kill -9` or `fuser -k`. |
-| SSH, Docker's own processes, Kubernetes, a program that will not exit, or one the script has no permission to see or stop | Leaves it alone and uses the next free port. The master saves it in `.env`; the host script prints the new address to enter on the master. |
+| Anything else | Leaves it running and uses the next free port. The master saves it in `.env`; the host script reports the address it registered. |
 
-To stop nothing that is not PALANTIR's and only move to a free port, set `PALANTIR_FREE_PORTS=0` (for the host script: `sudo env PALANTIR_FREE_PORTS=0 bash …`). On a production server, use this unless you know what is listening.
+With `PALANTIR_FREE_PORTS=1` the scripts free the port instead: another container is stopped (not deleted; `docker start <name>` brings it back), a system service gets `systemctl stop`, another program is asked to exit (`SIGTERM`, never `kill -9`). SSH, Docker's own processes, Kubernetes and programs that will not exit are always left alone.
 
 To inspect the running collector on a target host:
 ```bash

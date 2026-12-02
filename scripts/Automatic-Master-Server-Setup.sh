@@ -7,9 +7,10 @@
 #  - Boots PostgreSQL 16, Redis 7, Celery Workers, FastAPI Backend, & Sensors
 #  - Applies PostgreSQL initializations & range-partitioned tables
 #  - Installs npm dependencies and launches the UI (PALANTIR_UI_MODE=dev, default, or static)
-#  - Fully automatic: removes old PALANTIR containers and frees its ports (never "kill -9"). Other
-#    containers and services are only stopped. A port that cannot be freed is replaced by a free one.
-#    PALANTIR_FREE_PORTS=0 stops nothing that is not PALANTIR's.
+#  - Fully automatic: removes old PALANTIR containers and reuses their ports. A port held by anything
+#    else is left alone and the next free port is used (saved to .env). PALANTIR_FREE_PORTS=1 instead
+#    stops (never deletes or "kill -9"s) whatever else holds a port.
+#  - Run as your normal user, not with sudo.
 # ─────────────────────────────────────────────────────────────────────────────
 set -e
 
@@ -22,6 +23,14 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 cd "$REPO_ROOT"
+
+# Under sudo, .env and frontend/node_modules become root-owned and every later run as the user fails.
+if [ "$(id -u)" = 0 ] && [ "${PALANTIR_ALLOW_ROOT:-0}" != "1" ]; then
+  echo -e "${RED}ERROR: run this script as your normal user, without sudo.${NC}"
+  echo -e "If your user cannot run docker yet: ${CYAN}sudo usermod -aG docker \$USER${NC}, then log out and in again."
+  echo -e "To run as root anyway (e.g. a root-only server): ${CYAN}PALANTIR_ALLOW_ROOT=1${NC}"
+  exit 1
+fi
 
 echo -e "${CYAN}=====================================================${NC}"
 echo -e "${CYAN}     PALANTIR Central Master Server Setup Script    ${NC}"
@@ -115,8 +124,9 @@ save_setting() {
 }
 
 # >>> port-takeover (identical in both setup scripts; scripts/tests/test_port_conflicts.sh checks that)
-# Frees a port without ever using "kill -9" or "fuser -k". PALANTIR's own containers are removed;
-# anything else is only stopped, so it can be started again. PALANTIR_FREE_PORTS=0 stops nothing else.
+# Frees a port without ever using "kill -9" or "fuser -k". PALANTIR's own containers are removed.
+# Anything else is left running (the caller moves to a free port) unless PALANTIR_FREE_PORTS=1:
+# then it is only stopped, so it can be started again.
 
 # The current Docker engine, plus the rootful one when the current one is a different (rootless) engine.
 engines() {
@@ -188,7 +198,7 @@ release_container() {
       echo "  Removing old PALANTIR container: ${name}"
       on_engine "$engine" rm -f "$id" >/dev/null 2>&1 ;;
     *)
-      [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+      [ "${PALANTIR_FREE_PORTS:-0}" = "1" ] || return 1
       echo "  Stopping container '${name}' (not deleted; start it again with: docker start ${name})"
       on_engine "$engine" stop "$id" >/dev/null 2>&1 ;;
   esac
@@ -211,7 +221,7 @@ release_process() {
       echo "  Leaving protected process '${name}' (pid ${pid}) running."
       return 1 ;;
   esac
-  [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+  [ "${PALANTIR_FREE_PORTS:-0}" = "1" ] || return 1
   # A system service's main process must be stopped through systemd, or systemd restarts it.
   unit=$(printf '%s\n' "$cgroup" | grep -m1 -E ':/system\.slice/.*\.service$')
   unit=${unit##*/}
@@ -360,8 +370,17 @@ if [ -d frontend ]; then
     npm install --quiet
   fi
   
-  AGENT_TOKEN_VALUE="$(grep "^AGENT_AUTH_TOKEN=" ../.env 2>/dev/null | cut -d'=' -f2- || true)"
-  [ -n "${AGENT_TOKEN_VALUE}" ] || AGENT_TOKEN_VALUE="$(grep "^AGENT_AUTH_TOKEN=" "${REPO_ROOT}/.env" 2>/dev/null | cut -d'=' -f2- || true)"
+  AGENT_TOKEN_VALUE="$(cd "$REPO_ROOT" && setting AGENT_AUTH_TOKEN "")"
+  ENROLL_TOKEN_VALUE="$(cd "$REPO_ROOT" && setting PALANTIR_API_ENROLL_TOKEN "")"
+  API_BIND_IP="$(cd "$REPO_ROOT" && setting PALANTIR_API_BIND_IP 127.0.0.1)"
+  if [ "${API_BIND_IP}" = "127.0.0.1" ] || [ "${API_BIND_IP}" = "localhost" ]; then
+    MASTER_API_HOST=127.0.0.1
+  elif [ "${API_BIND_IP}" = "0.0.0.0" ]; then
+    MASTER_API_HOST="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+  else
+    MASTER_API_HOST="${API_BIND_IP}"
+  fi
+  MASTER_API_URL="http://${MASTER_API_HOST:-127.0.0.1}:${PALANTIR_PORT_API}"
 
   echo -e "${GREEN}=====================================================${NC}"
   echo -e "${GREEN}   ✓ PALANTIR MASTER SERVER INITIALIZED SUCCESSFULLY  ${NC}"
@@ -370,9 +389,12 @@ if [ -d frontend ]; then
   echo -e "Master UI Dashboard: ${CYAN}http://localhost:${PALANTIR_PORT_UI}${NC}"
   echo -e "Backend image      : ${YELLOW}${BACKEND_IMAGE}${NC}"
   if [ -n "${AGENT_TOKEN_VALUE}" ]; then
-    echo -e "Host collector token (AGENT_AUTH_TOKEN): ${YELLOW}${AGENT_TOKEN_VALUE}${NC}"
-    echo -e "On each telemetry host, run:"
-    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/telemetery_immproved_ui/scripts/Automatic-Host-Setup.sh | sudo env PALANTIR_AGENT_TOKEN=${AGENT_TOKEN_VALUE} bash${NC}"
+    echo -e "On each host to monitor, run this one line. The host then registers itself and appears in the UI:"
+    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | sudo env PALANTIR_AGENT_TOKEN=${AGENT_TOKEN_VALUE} PALANTIR_MASTER_URL=${MASTER_API_URL} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
+    if [ "${MASTER_API_HOST}" = "127.0.0.1" ]; then
+      echo -e "${YELLOW}The API only listens on this machine, so only a collector on this machine can register itself.${NC}"
+      echo -e "${YELLOW}For other machines: set PALANTIR_API_BIND_IP=0.0.0.0 in .env and rerun (every API call still needs a token).${NC}"
+    fi
   fi
   echo -e "=====================================================\n"
   echo -e "${CYAN}Starting PALANTIR Terminal UI (Admin Mode)...${NC}\n"

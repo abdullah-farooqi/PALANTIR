@@ -66,6 +66,17 @@ validate_vbox_vm() {
   fi
 }
 
+# A forward to a host port that is already taken fails silently when the VM boots
+# (VirtualBox only logs "failed to set up redirection"), so take the next free port instead.
+first_free_host_port() {
+  local port=$1
+  while ss -H -ltn "sport = :${port}" 2>/dev/null | grep -q .; do
+    port=$((port + 1))
+    [ "$port" -le 65535 ] || return 1
+  done
+  echo "$port"
+}
+
 vbox_vm_is_running() {
   vboxmanage showvminfo "$1" --machinereadable 2>/dev/null | grep -Fxq 'VMState="running"'
 }
@@ -121,12 +132,14 @@ auto_configure_virtualbox() {
 
   if [ "$vm_state" = "running" ]; then
     vboxmanage controlvm "$vm_name" "natpf${nat_index}" delete palantir 2>/dev/null || true
+    host_port="$(first_free_host_port "$host_port")" || { echo -e "${RED}ERROR: no free host port.${NC}"; return 1; }
     if ! vboxmanage controlvm "$vm_name" "natpf${nat_index}" "palantir,tcp,,${host_port},,${guest_port}"; then
       echo -e "${RED}ERROR: Could not apply the live VirtualBox forwarding rule.${NC}"
       return 1
     fi
   elif [ "$vm_state" = "poweroff" ]; then
     vboxmanage modifyvm "$vm_name" "--natpf${nat_index}" delete palantir 2>/dev/null || true
+    host_port="$(first_free_host_port "$host_port")" || { echo -e "${RED}ERROR: no free host port.${NC}"; return 1; }
     if ! vboxmanage modifyvm "$vm_name" "--natpf${nat_index}" "palantir,tcp,,${host_port},,${guest_port}"; then
       echo -e "${RED}ERROR: Could not save the VirtualBox forwarding rule.${NC}"
       return 1
@@ -253,6 +266,11 @@ if [ "$CHOICE" = "1" ]; then
 
       vboxmanage controlvm "$VM_NAME" natpf1 delete palantir 2>/dev/null || true
       vboxmanage modifyvm "$VM_NAME" --natpf1 delete palantir 2>/dev/null || true
+      FREE_PORT="$(first_free_host_port "$HOST_PORT")" || { echo -e "${RED}ERROR: no free host port.${NC}"; exit 1; }
+      if [ "$FREE_PORT" != "$HOST_PORT" ]; then
+        echo -e "${YELLOW}Host port ${HOST_PORT} is already in use; using ${FREE_PORT} instead.${NC}"
+        HOST_PORT="$FREE_PORT"
+      fi
 
       if vbox_vm_is_running "$VM_NAME"; then
         echo -e "\n[INFO] VM '$VM_NAME' is running. Applying live rule..."
