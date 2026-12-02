@@ -11,6 +11,10 @@
 #
 # Optional environment variables:
 #   PALANTIR_AGENT_TOKEN   skip the access question and use this token (master's AGENT_AUTH_TOKEN)
+#   PALANTIR_MASTER_URL    the master API (e.g. http://192.168.1.10:8000): turns on the address heartbeat
+#   PALANTIR_ENROLL_TOKEN  with PALANTIR_MASTER_URL: register this host on the master automatically
+#                          (the master's PALANTIR_API_ENROLL_TOKEN; it can only add hosts)
+#   PALANTIR_ADVERTISE_URL the address the master should use for this collector (NAT / port forwards)
 #   COLLECTOR_IMAGE        use another image (e.g. a locally built one)
 #   PROXMOX_API_URL / PROXMOX_API_TOKEN / PROXMOX_INSECURE_TLS=1   Proxmox API (full VM metrics)
 #   KUBERNETES_API_URL / KUBERNETES_TOKEN                          Kubernetes pod metrics
@@ -18,9 +22,9 @@
 #   PCAP_INTERFACE / PCAP_SNAPLEN / PCAP_*                          Packet capture settings
 #   DRY_RUN=1              only print the docker command
 #
-# One-liner from any host (pulls published collector image):
-#   curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/telemetery_immproved_ui/scripts/Automatic-Host-Setup.sh \
-#     | sudo env PALANTIR_AGENT_TOKEN=<master-AGENT_AUTH_TOKEN> bash
+# One-liner from any host (the master setup prints it with every value filled in):
+#   curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh \
+#     | sudo env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=<url> PALANTIR_ENROLL_TOKEN=<token> bash
 # ─────────────────────────────────────────────────────────────────────────────
 set -e
 
@@ -74,6 +78,7 @@ fi
 PALANTIR_MASTER_URL="${PALANTIR_MASTER_URL:-}"
 PALANTIR_MASTER_CA="${PALANTIR_MASTER_CA:-}"
 PALANTIR_ADVERTISE_URL="${PALANTIR_ADVERTISE_URL:-}"
+PALANTIR_ENROLL_TOKEN="${PALANTIR_ENROLL_TOKEN:-}"
 PCAP_FILTER_EXCLUDE="${PCAP_FILTER_EXCLUDE:-port ${PALANTIR_COLLECTOR_PORT} or port 8000}"
 PCAP_STORAGE_DIR="${PCAP_AGENT_STORAGE_DIR:-${PCAP_STORAGE_DIR:-/var/lib/palantir-agent/pcap}}"
 PCAP_COMPRESSION="${PCAP_COMPRESSION:-zstd}"
@@ -154,12 +159,11 @@ if [ "$DRY_RUN" != "1" ]; then
 fi
 
 # 6. Check and Pull Latest Palantir Host Collector Image
-if [ -z "${COLLECTOR_IMAGE:-}" ] && docker image inspect palantir-host-collector:local &>/dev/null; then
-  COLLECTOR_IMAGE="palantir-host-collector:local"
-  echo -e "${GREEN}✓ Using locally built collector image: ${COLLECTOR_IMAGE}${NC}"
-else
-  COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-abdullahahmadfarooqi/palantir-host-collector:latest}"
-  if [ "$DRY_RUN" != "1" ]; then
+# A locally built image is used only when asked for (COLLECTOR_IMAGE=palantir-host-collector:local),
+# so a forgotten old build never replaces the published one.
+COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-abdullahahmadfarooqi/palantir-host-collector:latest}"
+if [ "$DRY_RUN" != "1" ]; then
+  if ! docker image inspect "${COLLECTOR_IMAGE}" &>/dev/null || [[ "${COLLECTOR_IMAGE}" == */* ]]; then
     echo -e "${CYAN}Checking for collector image updates (${COLLECTOR_IMAGE})...${NC}"
     if PULL_OUTPUT=$(docker pull "${COLLECTOR_IMAGE}" 2>&1); then
       if echo "$PULL_OUTPUT" | grep -iq "Status: Image is up to date"; then
@@ -174,6 +178,8 @@ else
       echo "$PULL_OUTPUT"
       exit 1
     fi
+  else
+    echo -e "${GREEN}✓ Using local collector image: ${COLLECTOR_IMAGE}${NC}"
   fi
 fi
 
@@ -221,8 +227,9 @@ configure_access() {
 configure_access
 
 # >>> port-takeover (identical in both setup scripts; scripts/tests/test_port_conflicts.sh checks that)
-# Frees a port without ever using "kill -9" or "fuser -k". PALANTIR's own containers are removed;
-# anything else is only stopped, so it can be started again. PALANTIR_FREE_PORTS=0 stops nothing else.
+# Frees a port without ever using "kill -9" or "fuser -k". PALANTIR's own containers are removed.
+# Anything else is left running (the caller moves to a free port) unless PALANTIR_FREE_PORTS=1:
+# then it is only stopped, so it can be started again.
 
 # The current Docker engine, plus the rootful one when the current one is a different (rootless) engine.
 engines() {
@@ -294,7 +301,7 @@ release_container() {
       echo "  Removing old PALANTIR container: ${name}"
       on_engine "$engine" rm -f "$id" >/dev/null 2>&1 ;;
     *)
-      [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+      [ "${PALANTIR_FREE_PORTS:-0}" = "1" ] || return 1
       echo "  Stopping container '${name}' (not deleted; start it again with: docker start ${name})"
       on_engine "$engine" stop "$id" >/dev/null 2>&1 ;;
   esac
@@ -317,7 +324,7 @@ release_process() {
       echo "  Leaving protected process '${name}' (pid ${pid}) running."
       return 1 ;;
   esac
-  [ "${PALANTIR_FREE_PORTS:-1}" = "1" ] || return 1
+  [ "${PALANTIR_FREE_PORTS:-0}" = "1" ] || return 1
   # A system service's main process must be stopped through systemd, or systemd restarts it.
   unit=$(printf '%s\n' "$cgroup" | grep -m1 -E ':/system\.slice/.*\.service$')
   unit=${unit##*/}
@@ -530,6 +537,59 @@ GET_IP() {
 HOST_IP=$(GET_IP)
 IFACE=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
 
+# 11. The address the master should use: the one this host uses to reach the master, if it is known.
+COLLECTOR_URL="http://${HOST_IP}:${PALANTIR_COLLECTOR_PORT}"
+if [ -n "$PALANTIR_ADVERTISE_URL" ]; then
+  COLLECTOR_URL="${PALANTIR_ADVERTISE_URL%/}"
+elif [ -n "$PALANTIR_MASTER_URL" ]; then
+  MASTER_HOST=$(printf '%s' "$PALANTIR_MASTER_URL" | sed -E 's#^[a-zA-Z]+://([^/:]+).*#\1#')
+  MASTER_IP=$(getent ahostsv4 "$MASTER_HOST" 2>/dev/null | awk 'NR == 1 { print $1 }')
+  SRC_IP=$([ -z "$MASTER_IP" ] || ip route get "$MASTER_IP" 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
+  [ -z "$SRC_IP" ] || COLLECTOR_URL="http://${SRC_IP}:${PALANTIR_COLLECTOR_PORT}"
+fi
+
+# 12. Register on the master, so nobody has to type this host's address into the UI.
+#     201/200 = registered, 409 = already registered (the heartbeat keeps its address current).
+NODE_NAME=$(hostname | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-253)
+ENROLL_RESULT=""
+if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENROLL_TOKEN" ]; then
+  if [ "$IS_VM" = "1" ] && [ -z "$PALANTIR_ADVERTISE_URL" ] && [[ "$COLLECTOR_URL" =~ //10\.0\.2\. ]]; then
+    ENROLL_RESULT="nat: this VM sits behind VirtualBox NAT (${COLLECTOR_URL} is not reachable from outside). Forward a port with Automatic-VM-Setup-For-NAT.sh and rerun with PALANTIR_ADVERTISE_URL=http://<host-ip>:<port>"
+  else
+    ENROLL_BODY=$(mktemp)
+    ENROLL_CODE=$(curl -sS --max-time 30 -o "$ENROLL_BODY" -w '%{http_code}' -X POST \
+      -H "Authorization: Bearer ${PALANTIR_ENROLL_TOKEN}" -H 'Content-Type: application/json' \
+      -d "{\"hostname\":\"${NODE_NAME}\",\"collector_url\":\"${COLLECTOR_URL}\",\"os_type\":\"linux\"}" \
+      "${PALANTIR_MASTER_URL%/}/api/v1/nodes" 2>/dev/null) || ENROLL_CODE="000"
+    case "$ENROLL_CODE" in
+      200|201) ENROLL_RESULT="registered" ;;
+      409) ENROLL_RESULT="already registered" ;;
+      000) ENROLL_RESULT="failed: the master at ${PALANTIR_MASTER_URL} did not answer (is PALANTIR_API_BIND_IP=0.0.0.0 set on the master?)" ;;
+      *) ENROLL_RESULT="failed (HTTP ${ENROLL_CODE}): $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
+    esac
+    rm -f "$ENROLL_BODY"
+  fi
+fi
+
+# 13. Packet capture can fail after a "successful" start (e.g. rootless Docker cannot open host interfaces).
+CAPTURE_PROBLEM=""
+if [ "$HEALTHY" = "1" ] && [ "$PCAP_ENABLED" = "1" ]; then
+  TOKEN_HEADER=()
+  [ -z "$AGENT_TOKEN" ] || TOKEN_HEADER=(-H "X-Palantir-Agent-Token: ${AGENT_TOKEN}")
+  for _ in $(seq 1 10); do
+    CAPTURE=$(curl -fsS --max-time 5 "${TOKEN_HEADER[@]}" "http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/v1/capabilities" 2>/dev/null \
+      | grep -o '"name": *"packet_capture"[^}]*}' | head -n1)
+    CAPTURE_STATE=$(printf '%s' "$CAPTURE" | grep -o '"status": *"[a-z_]*"' | head -n1 | sed -E 's/.*"([a-z_]+)"$/\1/')
+    if [ "$CAPTURE_STATE" = "available" ]; then break; fi
+    if [ "$CAPTURE_STATE" = "unavailable" ]; then
+      CAPTURE_PROBLEM=$(printf '%s' "$CAPTURE" | grep -o '"last_error": *"[^"]*"' | sed -E 's/^"last_error": *"//; s/"$//')
+      CAPTURE_PROBLEM="${CAPTURE_PROBLEM:-unknown error}"
+      break
+    fi
+    sleep 1
+  done
+fi
+
 echo -e "\n${GREEN}=====================================================${NC}"
 if [ "$HEALTHY" = "1" ]; then
   echo -e "${GREEN}      ✓ PALANTIR HOST SETUP COMPLETED SUCCESSFULLY   ${NC}"
@@ -562,11 +622,23 @@ case "$ACCESS_MODE" in
 esac
 echo ""
 
-echo -e "Use these details in your PALANTIR Master UI (${YELLOW}http://localhost:3000${NC}):"
-echo -e "  • ${CYAN}Hostname / Label${NC}: ${YELLOW}server-01${NC} (or your machine name)"
-echo -e "  • ${CYAN}Host IP Address ${NC}: ${YELLOW}${HOST_IP}${NC}"
-if [ -n "$PORT_MOVED_FROM" ]; then
-  echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was not available: enter ${HOST_IP}:${PALANTIR_COLLECTOR_PORT} as this host's address on the master.${NC}"
+if [ -n "$CAPTURE_PROBLEM" ]; then
+  echo -e "${YELLOW}Packet capture is NOT working: ${CAPTURE_PROBLEM}${NC}"
+  if [ -S "$ROOTLESS_DOCKER_SOCKET" ]; then
+    echo -e "${YELLOW}  Rootless Docker cannot capture host traffic. Use rootful Docker, or the native service:${NC}"
+    echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
+  fi
+  echo -e "  Metrics, logs and controls still work."
 fi
+[ -z "$PORT_MOVED_FROM" ] || echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was busy, so the collector listens on ${PALANTIR_COLLECTOR_PORT}.${NC}"
+case "$ENROLL_RESULT" in
+  registered) echo -e "${GREEN}✓ Registered on the master as '${NODE_NAME}' (${COLLECTOR_URL}). It appears in the UI within a minute.${NC}" ;;
+  "already registered") echo -e "${GREEN}✓ '${NODE_NAME}' was already registered on the master; its address is kept current by the heartbeat.${NC}" ;;
+  "") echo -e "Register this host on the master (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}"
+      echo -e "  To skip this step next time, run with PALANTIR_MASTER_URL and PALANTIR_ENROLL_TOKEN (the master setup prints the full line)." ;;
+  nat:*) echo -e "${YELLOW}Not registered on the master: ${ENROLL_RESULT#nat: }${NC}" ;;
+  *)  echo -e "${YELLOW}Could not register on the master automatically: ${ENROLL_RESULT}${NC}"
+      echo -e "  Register it by hand (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}" ;;
+esac
 echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 echo -e "=====================================================\n"

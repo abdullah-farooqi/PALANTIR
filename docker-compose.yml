@@ -104,7 +104,8 @@ services:
       PCAP_ALLOWLIST_IPS: ${PCAP_ALLOWLIST_IPS:-}
       PCAP_ALLOWLIST_DOMAINS: ${PCAP_ALLOWLIST_DOMAINS:-}
     ports:
-      - "127.0.0.1:${PALANTIR_PORT_API:-8000}:8000"
+      # 127.0.0.1 by default. 0.0.0.0 lets hosts on the network register themselves and send heartbeats.
+      - "${PALANTIR_API_BIND_IP:-127.0.0.1}:${PALANTIR_PORT_API:-8000}:8000"
 
   # Static UI that survives reboots (build first: cd frontend && npm run build).
   # Enable with: docker compose --profile ui up -d ui
