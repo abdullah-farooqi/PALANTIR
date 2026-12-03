@@ -1096,3 +1096,76 @@ def test_resiliency_rollback_purges_staging(tmp_path, monkeypatch):
 
 
 
+
+
+# ── Stage 2 regressions: packet decoding and TCP reassembly ────────────────
+
+def _seg(seq, payload=b"", **flags):
+    return {"timestamp": datetime(2024, 1, 1, tzinfo=timezone.utc), "seq": seq, "payload": payload, "flags": flags}
+
+
+def test_pcapng_packet_with_impossible_timestamp_is_skipped(tmp_path):
+    from workers.pcap.capture import iter_capture_packets
+
+    def block(kind, body):
+        body += b"\0" * (-len(body) % 4)
+        return struct.pack("<II", kind, len(body) + 12) + body + struct.pack("<I", len(body) + 12)
+
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40, 1, 0, 64, 6, 0, socket.inet_aton("1.1.1.1"), socket.inet_aton("2.2.2.2"))
+    frame = b"\0" * 12 + b"\x08\x00" + ip + struct.pack("!HHIIBBHHH", 1000, 80, 1, 0, 0x50, 2, 100, 0, 0)
+
+    def packet(ts):
+        return block(6, struct.pack("<IIIII", 0, ts >> 32, ts & 0xFFFFFFFF, len(frame), len(frame)) + frame)
+
+    path = tmp_path / "bad_ts.pcapng"
+    path.write_bytes(
+        block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1)) + block(1, struct.pack("<HHI", 1, 0, 65535))
+        + packet(1_700_000_000 * 10**6) + packet(0xFFFFFFFFFFFFFFFF) + packet(1_700_000_001 * 10**6)
+    )
+    assert len(list(iter_capture_packets(path))) == 2
+
+
+def test_retransmitted_syn_ack_does_not_rewind_the_server_stream():
+    from workers.pcap.flows import TCPStreamReassembler
+
+    r = TCPStreamReassembler()
+    r.add_packet(_seg(1000, SYN=1), True)
+    r.add_packet(_seg(5000, SYN=1, ACK=1), False)
+    r.add_packet(_seg(1001, ACK=1), True)
+    r.add_packet(_seg(5001, b"AAAA", ACK=1), False)
+    r.add_packet(_seg(5000, SYN=1, ACK=1), False)  # the SYN-ACK arrives a second time
+    r.add_packet(_seg(5005, b"BBBB", ACK=1), False)
+    r.finalize()
+    assert bytes(r.server_stream) == b"AAAABBBB" and r.state == "established" and r.missing_bytes == 0
+
+
+def test_retransmitted_syn_does_not_rewind_the_client_stream():
+    from workers.pcap.flows import TCPStreamReassembler
+
+    r = TCPStreamReassembler()
+    r.add_packet(_seg(1000, SYN=1), True)
+    r.add_packet(_seg(1001, b"xx", ACK=1), True)
+    r.add_packet(_seg(1000, SYN=1), True)
+    r.add_packet(_seg(1003, b"yy", ACK=1), True)
+    r.finalize()
+    assert bytes(r.client_stream) == b"xxyy" and r.syn_time == _seg(0)["timestamp"]
+
+
+def test_syn_payload_keeps_its_first_byte():
+    from workers.pcap.flows import TCPStreamReassembler
+
+    r = TCPStreamReassembler()
+    r.add_packet(_seg(1000, b"hi", SYN=1), True)  # TCP Fast Open: data rides on the SYN
+    assert bytes(r.client_stream) == b"hi"
+
+
+def test_retransmissions_do_not_lower_reassembly_quality():
+    from workers.pcap.flows import TCPStreamReassembler, _session_row
+
+    r = TCPStreamReassembler()
+    r.add_packet(_seg(1000, b"abcd", ACK=1), True)
+    r.add_packet(_seg(1000, b"abcd", ACK=1), True)
+    now = _seg(0)["timestamp"]
+    entry = {"reassembler": r, "client_ip": "1.1.1.1", "server_ip": "2.2.2.2", "client_port": 1, "server_port": 80,
+             "first_seen": now, "last_seen": now, "truncated": False}
+    assert _session_row("r", 1, None, entry, 65535).reassembly_quality == 1.0

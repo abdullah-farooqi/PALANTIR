@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import logging
 import re
@@ -588,27 +589,28 @@ async def list_investigation_analysis_runs(
         .order_by(PcapAnalysisRuns.started_at.desc(), PcapAnalysisRuns.id.desc())
     )).scalars().all()
 
+    run_ids = [r.run_id for r in runs]
+    scores = {row.run_id: row for row in (await session.execute(
+        select(PcapSeverityScores).where(PcapSeverityScores.run_id.in_(run_ids))
+    )).scalars()} if run_ids else {}
+
+    async def counts(model: Any) -> dict[str, int]:
+        return dict((await session.execute(
+            select(model.run_id, func.count(model.id)).where(model.run_id.in_(run_ids)).group_by(model.run_id)
+        )).all()) if run_ids else {}
+
+    flow_counts, session_counts, artifact_counts, ioc_counts, cve_counts = [
+        await counts(model) for model in (PcapFlows, TcpSessions, PcapArtifacts, PcapIocs, PcapCveMatches)
+    ]
+
     items = []
     for r in runs:
-        score_row = (await session.execute(
-            select(PcapSeverityScores).where(PcapSeverityScores.run_id == r.run_id)
-        )).scalar_one_or_none()
-
-        flow_count = (await session.execute(
-            select(func.count(PcapFlows.id)).where(PcapFlows.run_id == r.run_id)
-        )).scalar() or 0
-        session_count = (await session.execute(
-            select(func.count(TcpSessions.id)).where(TcpSessions.run_id == r.run_id)
-        )).scalar() or 0
-        artifact_count = (await session.execute(
-            select(func.count(PcapArtifacts.id)).where(PcapArtifacts.run_id == r.run_id)
-        )).scalar() or 0
-        ioc_count = (await session.execute(
-            select(func.count(PcapIocs.id)).where(PcapIocs.run_id == r.run_id)
-        )).scalar() or 0
-        cve_count = (await session.execute(
-            select(func.count(PcapCveMatches.id)).where(PcapCveMatches.run_id == r.run_id)
-        )).scalar() or 0
+        score_row = scores.get(r.run_id)
+        flow_count = flow_counts.get(r.run_id, 0)
+        session_count = session_counts.get(r.run_id, 0)
+        artifact_count = artifact_counts.get(r.run_id, 0)
+        ioc_count = ioc_counts.get(r.run_id, 0)
+        cve_count = cve_counts.get(r.run_id, 0)
 
         items.append({
             "run_id": r.run_id,
@@ -1189,7 +1191,12 @@ async def trigger_pcap_analysis_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    result = start_pcap_analysis(ev.id, force=force)
+    try:  # sync DB work and Celery dispatch: keep them off the event loop
+        result = await asyncio.to_thread(start_pcap_analysis, ev.id, force=force)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     return {
         "status": result.get("status") or "pending",
         "run_id": result["run_id"],
@@ -1410,6 +1417,10 @@ async def get_investigation(
     return _serialize(inv)
 
 
+def _stix_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
 def _defang(val: str) -> str:
     s = str(val).strip()
     s = s.replace(".", "[.]").replace("http://", "hxxp://").replace("https://", "hxxps://")
@@ -1598,10 +1609,12 @@ async def export_investigation_report(
     )).scalars().all()
 
     run_ids = [r.run_id for r in runs]
-    flows = (await session.execute(select(PcapFlows).where(PcapFlows.run_id.in_(run_ids)))).scalars().all() if run_ids else []
+    flows_count = (await session.execute(
+        select(func.count(PcapFlows.id)).where(PcapFlows.run_id.in_(run_ids))
+    )).scalar_one() if run_ids else 0
     iocs = (await session.execute(select(PcapIocs).where(PcapIocs.run_id.in_(run_ids)))).scalars().all() if run_ids else []
     cves = (await session.execute(select(PcapCveMatches).where(PcapCveMatches.run_id.in_(run_ids)))).scalars().all() if run_ids else []
-    artifacts = (await session.execute(select(PcapArtifacts).where(PcapArtifacts.run_id.in_(run_ids)))).scalars().all() if run_ids else []
+    artifacts = (await session.execute(select(PcapArtifacts).where(PcapArtifacts.run_id.in_(run_ids), PcapArtifacts.sha256.is_not(None)))).scalars().all() if run_ids else []
     score_row = None
     if run_ids:
         score_row = (await session.execute(
@@ -1637,7 +1650,7 @@ async def export_investigation_report(
                 "type": "indicator",
                 "spec_version": "2.1",
                 "id": f"indicator--{ioc.id}",
-                "pattern": f"[{ioc.ioc_type}:value = '{ioc.ioc_value}']",
+                "pattern": f"[{ioc.ioc_type}:value = '{_stix_literal(ioc.ioc_value)}']",
                 "pattern_type": "stix",
                 "valid_from": now_iso,
             })
@@ -1669,7 +1682,7 @@ async def export_investigation_report(
             "summary": inv.summary,
         },
         "evidence_count": len(evidence),
-        "flows_count": len(flows),
+        "flows_count": flows_count,
         "iocs_count": len(iocs),
         "cves_count": len(cves),
         "severity": {
@@ -1685,7 +1698,6 @@ async def export_investigation_report(
         "artifacts": [
             {"type": a.artifact_type, "sha256": a.sha256, "size_bytes": a.size_bytes}
             for a in artifacts
-            if a.sha256
         ],
     }
 

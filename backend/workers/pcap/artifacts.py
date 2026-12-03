@@ -103,6 +103,11 @@ def _parse_headers(block: bytes) -> dict[str, str]:
     return headers
 
 
+def _is_length(value: str) -> bool:
+    """ASCII digits only (latin-1 '²' passes isdigit but not int) and short enough for int()."""
+    return value.isascii() and value.isdigit() and len(value) < 19
+
+
 def _read_chunked(stream: bytes, pos: int, limit: int) -> tuple[bytes, int, int, bool, dict[str, str]]:
     """Decode a chunked body. Returns (kept_body, wire_body_size, end_pos, complete, trailers)."""
     body = bytearray()
@@ -175,7 +180,7 @@ def parse_http_head(data: bytes) -> dict[str, Any] | None:
         "headers": headers,
         "trailers": {},
         "content_type": headers.get("content-type"),
-        "content_length": int(headers["content-length"]) if headers.get("content-length", "").isdigit() else None,
+        "content_length": int(headers["content-length"]) if _is_length(headers.get("content-length", "")) else None,
         "decoded_content_encoding": None,
         "headers_truncated": end < 0,
         "complete": False,
@@ -256,7 +261,7 @@ def parse_http_messages(
         elif "chunked" in headers.get("transfer-encoding", "").lower():
             body, total, end, complete, trailers = _read_chunked(stream, body_start, limit)
         elif raw_length is not None:
-            if raw_length.isascii() and raw_length.isdigit():
+            if _is_length(raw_length):
                 declared = int(raw_length)
                 total = min(declared, len(stream) - body_start)
                 complete = total == declared
@@ -396,6 +401,9 @@ def parse_dns_packet(payload: bytes) -> dict[str, Any] | None:
             offset += 2
         else:
             while offset < len(payload) and payload[offset] != 0:
+                if payload[offset] & 0xC0 == 0xC0:  # labels may end in a pointer
+                    offset += 1
+                    break
                 offset += 1 + payload[offset]
             offset += 1
         if offset + 10 <= len(payload):
@@ -481,7 +489,7 @@ def parse_tls_client_hello(payload: bytes) -> dict[str, Any] | None:
         elif etype == 10:  # Supported groups / Elliptic Curves
             if len(edata) >= 2:
                 g_len = struct.unpack("!H", edata[:2])[0]
-                for j in range(2, min(len(edata), 2 + g_len), 2):
+                for j in range(2, min(len(edata), 2 + g_len) - 1, 2):
                     g = struct.unpack("!H", edata[j:j + 2])[0]
                     if (g & 0x0F0F) != 0x0A0A:
                         curves.append(g)

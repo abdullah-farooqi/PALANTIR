@@ -198,6 +198,8 @@ class Trimmer:
             self._seen[key] = (stamp, {point})
             if len(self._seen) > 50_000:
                 self._seen = {k: v for k, v in self._seen.items() if stamp - v[0] < 1.0}
+                if len(self._seen) > 50_000:  # a burst: forget it all rather than rebuild on every packet
+                    self._seen.clear()
         return copy
 
     def _keep(self, link: int, seconds: int, original: int, data: bytes, touched: list) -> bool:

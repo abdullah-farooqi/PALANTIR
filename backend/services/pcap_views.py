@@ -96,7 +96,7 @@ async def connections(
     total = (await session.execute(select(func.count()).select_from(grouped.subquery()))).scalar_one()
     rows = (await session.execute(
         grouped.order_by(
-            func.sum(PcapFlows.byte_count + PcapFlows.reverse_byte_count).desc(), PcapFlows.dst_port, PcapFlows.src_ip
+            func.sum(PcapFlows.byte_count + PcapFlows.reverse_byte_count).desc(), PcapFlows.dst_port, PcapFlows.src_ip, PcapFlows.dst_ip, PcapFlows.protocol,
         ).limit(limit).offset(offset)
     )).all()
     hidden = 0 if include_internal else (await session.execute(

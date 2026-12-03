@@ -72,7 +72,7 @@ def _pipeline_step(run_id: str, step: str, *, final: bool = False) -> Generator[
         if run is None:
             raise ValueError(f"Analysis run {run_id} not found in database")
         # A reaped or rolled back run must not be revived by a redelivered task.
-        if run.status in ("failed", "rolled_back"):
+        if run.status in ("complete", "failed", "rolled_back"):
             raise RuntimeError(f"Analysis run {run_id} is {run.status}; refusing to run {step}")
         now = datetime.now(timezone.utc).isoformat()
         run.status = "running"
@@ -90,7 +90,7 @@ def _pipeline_step(run_id: str, step: str, *, final: bool = False) -> Generator[
             if run is not None and run.status == "running":
                 run.status = "failed"
                 run.error_step = step
-                run.error_message = str(exc)[:1000]
+                run.error_message = (str(exc) or type(exc).__name__)[:1000]  # MemoryError() has no text
                 run.completed_at = datetime.now(timezone.utc)
                 session.commit()
         raise

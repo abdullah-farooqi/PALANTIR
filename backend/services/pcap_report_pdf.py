@@ -32,19 +32,19 @@ def build_investigation_pdf(payload: dict[str, Any]) -> bytes:
                 lines.append(f"  - [{factor.get('severity')}] {factor.get('title')} (+{factor.get('points')})")
     lines.append("")
     lines.append("Top IOCs:")
-    for ioc in (payload.get("iocs") or [])[:15]:
+    for ioc in (payload.get("iocs") or [])[:10]:
         lines.append(
             f"  - {ioc.get('type')}: {ioc.get('value')} allowlisted={ioc.get('allowlisted')}"
         )
     lines.append("")
     lines.append("CVE matches:")
-    for cve in (payload.get("cve_matches") or [])[:15]:
+    for cve in (payload.get("cve_matches") or [])[:10]:
         lines.append(
             f"  - {cve.get('cve_id')} cvss={cve.get('cvss')} severity={cve.get('severity')}"
         )
     lines.append("")
     lines.append("Artifact hashes:")
-    for art in (payload.get("artifacts") or [])[:15]:
+    for art in (payload.get("artifacts") or [])[:10]:
         lines.append(f"  - {art.get('type')}: {art.get('sha256')}")
 
     content_lines = ["BT", "/F1 10 Tf", "50 780 Td", "14 TL"]

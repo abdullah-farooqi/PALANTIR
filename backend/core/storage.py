@@ -7,6 +7,7 @@ import hashlib
 import logging
 import os
 import shutil
+import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -102,7 +103,7 @@ class LocalFilesystemBackend(StorageBackend):
             raise ValueError("Artifact storage path traversal attempt detected") from exc
 
         destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temp_partial = destination.with_suffix(destination.suffix + ".partial")
+        temp_partial = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}.partial")
 
         try:
             temp_partial.write_bytes(content)
@@ -135,6 +136,8 @@ class LocalFilesystemBackend(StorageBackend):
         except ValueError as exc:
             raise ValueError("Path traversal attempt in purge prefix") from exc
 
+        if target_dir == self.root:
+            return 0
         if not target_dir.exists():
             return 0
 
@@ -205,7 +208,10 @@ class MinIOBackend(StorageBackend):
     def purge_prefix(self, prefix: str) -> int:
         client = self._get_client()
         clean_prefix = prefix.strip("/")
-        objects = client.list_objects(self.bucket, prefix=clean_prefix, recursive=True)
+        if not clean_prefix:
+            return 0
+        # trailing slash: "analysis-1" must not also match "analysis-10"
+        objects = client.list_objects(self.bucket, prefix=clean_prefix + "/", recursive=True)
         count = 0
         from minio.deleteobjects import DeleteObject
         delete_list = []

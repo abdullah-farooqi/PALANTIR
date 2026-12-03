@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select
 
 from core.database import get_sync_session
 from models.node import MonitoredNode
@@ -32,9 +32,8 @@ def _sample(values: list[str], count: int = 3) -> str:
 _MIN_FAILED_ATTEMPTS = 5
 
 
-def _failed_attempts(sessions: list[Any]) -> int:
-    """SYNs that never completed. Sessions joined mid-stream ("incomplete") are not failures."""
-    return sum(1 for s in sessions if s.state == "half_open" or (s.state == "open" and s.client_isn is not None))
+# SYNs that never completed. Sessions joined mid-stream ("incomplete") are not failures.
+_FAILED_ATTEMPT = or_(TcpSessions.state == "half_open", and_(TcpSessions.state == "open", TcpSessions.client_isn.is_not(None)))
 
 
 def _share_points(total: int, weights: list[float]) -> list[int]:
@@ -53,7 +52,7 @@ _KNOWN_MALWARE_SCORE = 7.0
 
 
 def _risk_factors(overall_score: float, cve_matches: list[Any], intel_hits: list[Any], susp_ports: list[Any],
-                  public_ips: list[Any], susp_domains: list[Any], sessions: list[Any], flows: list[Any], *,
+                  public_ips: list[Any], susp_domains: list[Any], tcp: dict[str, Any], fragmented: int, *,
                   weights: dict[str, float], ioc_parts: dict[str, float],
                   anomaly_parts: dict[str, float]) -> list[dict[str, Any]]:
     """Describe what was observed. Points add up to the 0-100 score; context carries none."""
@@ -85,14 +84,11 @@ def _risk_factors(overall_score: float, cve_matches: list[Any], intel_hits: list
             f"{len(susp_ports)} watch-listed port(s) in use: {_sample([i.ioc_value for i in susp_ports])}", "iocs")
 
     anomaly_total = sum(anomaly_parts.values()) or 1
-    half_open = _failed_attempts(sessions)
-    total_bytes = sum(s.total_bytes for s in sessions)
     texts = {
-        "half_open": (f"{half_open} of {len(sessions)} TCP sessions are connection attempts that never completed", "sessions", "medium"),
-        "retransmits": (f"{sum(s.retransmit_bytes for s in sessions) / (total_bytes or 1):.0%} of TCP payload bytes "
+        "half_open": (f"{tcp['failed']} of {tcp['count']} TCP sessions are connection attempts that never completed", "sessions", "medium"),
+        "retransmits": (f"{tcp['retransmit_bytes'] / (tcp['bytes'] or 1):.0%} of TCP payload bytes "
                         "were retransmitted", "sessions", "low"),
-        "fragments": (f"IP fragmentation observed in {sum(1 for f in flows if f.fragment_count > 0)} flow(s)",
-                      "connections", "low"),
+        "fragments": (f"IP fragmentation observed in {fragmented} flow(s)", "connections", "low"),
     }
     for name, part in anomaly_parts.items():
         if part:
@@ -100,10 +96,9 @@ def _risk_factors(overall_score: float, cve_matches: list[Any], intel_hits: list
             add(weights["anomalies"] * part / anomaly_total, severity, title, tab)
 
     # Context an analyst may want, which is not evidence of anything by itself.
-    truncated = [s for s in sessions if s.payload_truncated]
-    if truncated:
-        add(0, "info", f"Capture truncation (snaplen {min(s.snaplen for s in truncated)}) affects "
-                       f"{len(truncated)} TCP session(s)", "sessions")
+    if tcp["truncated"]:
+        add(0, "info", f"Capture truncation (snaplen {tcp['min_snaplen']}) affects "
+                       f"{tcp['truncated']} TCP session(s)", "sessions")
     if public_ips:
         add(0, "info", f"{len(public_ips)} public IP address(es) contacted: "
                        f"{_sample([i.ioc_value for i in public_ips])}", "iocs")
@@ -149,15 +144,21 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
         ).scalars().all()
 
         own_traffic = collector_endpoints(session.execute(select(MonitoredNode.collector_url)).scalars())
-        sessions = session.execute(
-            select(TcpSessions).where(
-                TcpSessions.run_id == run_id, ~internal_traffic(TcpSessions, own_traffic)
-            )
-        ).scalars().all()
-
-        flows = session.execute(
-            select(PcapFlows).where(PcapFlows.run_id == run_id, ~internal_traffic(PcapFlows, own_traffic))
-        ).scalars().all()
+        # Aggregated in SQL: a large capture holds hundreds of thousands of rows.
+        count, failed, total_bytes, retransmit_bytes, truncated, min_snaplen = session.execute(
+            select(
+                func.count(), func.count().filter(_FAILED_ATTEMPT),
+                func.coalesce(func.sum(TcpSessions.total_bytes), 0), func.coalesce(func.sum(TcpSessions.retransmit_bytes), 0),
+                func.count().filter(TcpSessions.payload_truncated),
+                func.min(TcpSessions.snaplen).filter(TcpSessions.payload_truncated),
+            ).where(TcpSessions.run_id == run_id, ~internal_traffic(TcpSessions, own_traffic))
+        ).one()
+        tcp = {"count": count, "failed": failed, "bytes": int(total_bytes), "retransmit_bytes": int(retransmit_bytes),
+               "truncated": truncated, "min_snaplen": min_snaplen}
+        fragmented = session.execute(
+            select(func.count()).where(
+                PcapFlows.run_id == run_id, PcapFlows.fragment_count > 0, ~internal_traffic(PcapFlows, own_traffic))
+        ).scalar_one()
 
     # 1. CVSS Base Max
     cvss_scores = [float(c.cvss_score) for c in cve_matches if c.cvss_score is not None]
@@ -173,12 +174,9 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
     ioc_risk_score = min(10.0, round(sum(ioc_parts.values()), 1))
 
     # 3. Anomaly score, ignoring PALANTIR's own polling. Capture truncation is not an anomaly.
-    half_open_count = _failed_attempts(sessions)
-    retrans_total = sum(s.retransmit_bytes for s in sessions)
-    bytes_total = sum(s.total_bytes for s in sessions)
-    fragmented = sum(1 for f in flows if f.fragment_count > 0)
+    half_open_count, retrans_total, bytes_total = tcp["failed"], tcp["retransmit_bytes"], tcp["bytes"]
     anomaly_parts = {
-        "half_open": 3.0 if half_open_count >= _MIN_FAILED_ATTEMPTS and half_open_count / len(sessions) > 0.3 else 0.0,
+        "half_open": 3.0 if half_open_count >= _MIN_FAILED_ATTEMPTS and half_open_count / tcp["count"] > 0.3 else 0.0,
         "retransmits": 3.0 if bytes_total and retrans_total / bytes_total > 0.15 else 0.0,
         "fragments": 1.5 if fragmented else 0.0,
     }
@@ -217,11 +215,11 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
         "anomaly_score": anomaly_score,
         "retransmit_bytes": retrans_total,
         "half_open_sessions": half_open_count,
-        "truncation_observed": any(s.payload_truncated for s in sessions),
+        "truncation_observed": tcp["truncated"] > 0,
     }
 
     top_risk_factors = _risk_factors(
-        measured_score, cve_matches, intel_hits, susp_ports, public_ips, susp_domains, sessions, flows,
+        measured_score, cve_matches, intel_hits, susp_ports, public_ips, susp_domains, tcp, fragmented,
         weights={"cvss": cvss_base_max * 4.5, "iocs": ioc_risk_score * 3.5, "anomalies": anomaly_score * 2.0},
         ioc_parts=ioc_parts, anomaly_parts=anomaly_parts,
     )

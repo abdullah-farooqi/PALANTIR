@@ -365,6 +365,18 @@ def test_capped_results_are_recorded_instead_of_looking_complete(tmp_path, monke
     assert run.result_limits["artifacts_dropped"] >= 1
 
 
+def test_connection_flood_is_capped_and_recorded(tmp_path, monkeypatch):
+    packets = _conversation(50400, 80, b"GET /a HTTP/1.1\r\n\r\n", b"HTTP/1.1 204 No Content\r\n\r\n") \
+        + _conversation(50401, 80, b"GET /b HTTP/1.1\r\n\r\n", b"HTTP/1.1 204 No Content\r\n\r\n")
+    ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap(packets))
+    monkeypatch.setattr(limits, "_MAX_FLOWS_PER_RUN", 1)
+    result = pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    with get_sync_session() as session:
+        run = session.execute(select(PcapAnalysisRuns).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+    assert result["flow_count"] == 1 and result["session_count"] == 1
+    assert run.result_limits["packets_over_connection_cap"] > 0
+
+
 def test_waiting_runs_are_told_apart_from_executing_ones():
     waiting = maintenance_tasks._is_waiting_for_worker
     assert waiting(PcapAnalysisRuns(status="pending"))

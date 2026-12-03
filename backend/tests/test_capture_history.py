@@ -193,6 +193,51 @@ def test_snapshot_is_not_released_while_a_failed_transfer_can_be_retried(case, m
     assert len(pcap_tasks._TRANSFER_RETRY_SECONDS) == pcap_tasks.transfer_pcap_artifact.max_retries
 
 
+def test_transfers_in_flight_count_against_the_storage_limit(case, monkeypatch):
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def release_pcap_snapshot(self, snapshot_id):
+            return {}
+
+        async def get_pcap_files(self, snapshot_id=None):
+            raise ValueError("the quota check should have stopped this transfer")
+
+    monkeypatch.setattr(pcap_tasks, "AgentCollectorClient", Client)
+    monkeypatch.setattr(settings, "PCAP_EVIDENCE_STORAGE_LIMIT_GB", 1)
+    with get_sync_session() as session:
+        rows = [InvestigationEvidence(node_id=case[0], investigation_id=case[1], status=status,
+                                      collector_file_id=f"capture_20261201T00000{n}Z_0123456789ab.pcap",
+                                      collector_size_bytes=size, upload_started_at=datetime.now(timezone.utc))
+                for n, (status, size) in enumerate((("uploading", 900 * 1024**2), ("queued", 300 * 1024**2)))]
+        session.add_all(rows)
+        session.commit()
+        queued_id = rows[1].id
+
+    assert pcap_tasks.transfer_pcap_artifact(queued_id)["reason"] == "storage_limit"
+
+
+def test_transfers_that_cannot_be_queued_keep_the_host_copy_for_retry(case, monkeypatch):
+    released = []
+
+    class Client(FakeCollector):
+        async def release_pcap_snapshot(self, snapshot_id):
+            released.append(snapshot_id)
+
+    async def broker_down(evidence_id):
+        return False
+
+    monkeypatch.setattr(service, "AgentCollectorClient", Client)
+    monkeypatch.setattr(service, "_enqueue_pcap_transfer", broker_down)
+    FakeCollector.answers = [manifest("alert")]
+
+    assert capture(case) == 0
+
+    [row] = evidence(case)
+    assert row.status == "failed" and row.collector_file_id and released == []
+
+
 def test_delayed_retries_count_as_live_work(monkeypatch):
     class Inspector:
         def active(self):

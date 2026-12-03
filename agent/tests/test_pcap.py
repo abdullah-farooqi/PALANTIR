@@ -3,6 +3,7 @@ import io
 import os
 import struct
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -149,13 +150,13 @@ def manager_for(path: Path, **overrides) -> PCapManager:
     return manager
 
 
-def add_segment(manager, age_seconds, packets=None, index=0):
+def add_segment(manager, age_seconds, packets=None, index=0, link=101):
     """A closed one-minute segment that ended ``age_seconds`` ago."""
     finished = time.time() - age_seconds
     started = finished - 60
     name = f"capture_{datetime.fromtimestamp(started, timezone.utc):%Y%m%dT%H%M%SZ}_{index:012x}.pcap"
     prefix = manager.ring_dir / name
-    prefix.write_bytes(pcap_bytes(packets or [(started + 1, tcp(b"data", seq=1 + index, sport=41000 + index))]))
+    prefix.write_bytes(pcap_bytes(packets or [(started + 1, tcp(b"data", seq=1 + index, sport=41000 + index))], link))
     manager._register_closed_files(prefix, datetime.fromtimestamp(started, timezone.utc),
                                    finished_at=datetime.fromtimestamp(finished, timezone.utc))
     return name
@@ -390,3 +391,74 @@ def test_unknown_snapshot_does_not_return_the_entire_file_list(tmp_path):
     add_segment(manager, 10)
     snapshot_of(manager)
     assert manager.files("f" * 32) == []
+
+
+def test_copy_detection_memory_stays_bounded_when_every_packet_is_recent():
+    def cooked(n):
+        packet = tcp(b"x", seq=n, sport=1024 + n % 60000, src=(10, n >> 16 & 255, n >> 8 & 255, n & 255))
+        return struct.pack("!HHIHBB8s", 0x0800, 0, 2, 1, 0, 6, b"\0" * 8) + packet
+
+    packets = [cooked(n) for n in range(60_000)]
+    capture = pcap_bytes([], link=276) + b"".join(
+        struct.pack("<IIII", int(NOW), 0, len(p), len(p)) + p for p in packets)  # pcap_bytes is quadratic
+    trimmer = Trimmer()
+    started = time.monotonic()
+    trimmer.trim(io.BytesIO(capture), io.BytesIO())
+
+    assert len(trimmer._seen) <= 50_000
+    assert time.monotonic() - started < 20  # rebuilding a full table on every packet took minutes
+
+
+def test_snapshot_survives_history_recorded_on_another_interface(tmp_path):
+    manager = manager_for(tmp_path)
+    add_segment(manager, 100, index=1)
+    manager.interface = "eth0"  # restarted with a different PCAP_INTERFACE; the old history is still retained
+    add_segment(manager, 40, index=2, link=1)
+
+    assert [f["interface"] for f in snapshot_of(manager)] == ["any", "eth0"]
+
+
+def test_snapshot_survives_segments_trimmed_by_an_older_collector(tmp_path):
+    manager = manager_for(tmp_path)
+    old = add_segment(manager, 600, index=1)
+    manager.maintain()
+    del manager._segments[old]["trim"]["copies_removed"]
+
+    [item] = snapshot_of(manager)
+
+    assert item["trim"]["copies_removed"] == 0
+
+
+def test_a_failed_alert_restart_still_returns_to_the_normal_snap_length(tmp_path):
+    manager = manager_for(tmp_path, alert_snaplen=2048, snaplen=128)
+
+    class Recorder:
+        pid = 1
+
+        def poll(self):
+            return None
+
+        def send_signal(self, _signal):
+            pass
+
+        def wait(self, timeout=None):
+            pass
+
+    spawned = []
+
+    def spawn():  # the first recorder starts; every later start fails
+        if spawned:
+            return None
+        spawned.append(1)
+        return Recorder(), tmp_path / "x", datetime.now(timezone.utc), manager.snaplen
+
+    reasons = iter(["alert_start"])
+    manager._spawn = spawn
+    manager._next_reason = lambda current: next(reasons, None) or (manager._stop_event.wait(5) and "stop")
+    thread = threading.Thread(target=manager._run, daemon=True)
+    thread.start()
+    time.sleep(0.5)
+    manager._stop_event.set()
+    thread.join(5)
+
+    assert manager._alert_until is not None

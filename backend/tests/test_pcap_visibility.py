@@ -154,3 +154,35 @@ async def test_http_and_connection_views_group_filter_and_hide_local_noise(tmp_p
             "unanswered_connections": 0, "internal_flows": 15,
         }
         assert (await client.get(f"/api/v1/investigations/{inv_id + 1}/analysis/{run_id}/http")).status_code == 404
+
+
+# ── Artifact carving edge cases ─────────────────────────────────────────────
+
+def test_hostile_content_length_never_raises():
+    for value in ("²", "9" * 5000):
+        head = parse_http_head(b"HTTP/1.1 200 OK\r\nContent-Length: " + value.encode("latin-1") + b"\r\n\r\n")
+        assert head["content_length"] is None
+        stream = b"HTTP/1.1 200 OK\r\nContent-Length: " + value.encode("latin-1") + b"\r\n\r\nxx"
+        assert parse_http_messages(stream)[0]["body"] == b""
+
+
+def test_dns_answer_name_ending_in_a_pointer_is_skipped_correctly():
+    from workers.pcap.artifacts import parse_dns_packet
+
+    question = b"\x01a\x04test\x00\x00\x01\x00\x01"
+    answer = b"\x03www\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x01\x02\x03\x04"
+    packet = struct.pack("!HHHHHH", 7, 0x8180, 1, 1, 0, 0) + question + answer
+    assert parse_dns_packet(packet)["answers"][0]["rdata"] == "1.2.3.4"
+
+
+def test_cut_supported_groups_keep_the_sni_and_ja3():
+    from workers.pcap.artifacts import parse_tls_client_hello
+
+    name = b"evil.test"
+    sni = struct.pack("!HHHBH", 0, len(name) + 5, len(name) + 3, 0, len(name)) + name
+    groups = struct.pack("!HH", 10, 5) + b"\x00\x04\x00\x1d\x00"  # odd: the packet ended mid-group
+    exts = sni + groups
+    body = b"\x03\x03" + b"\x00" * 32 + b"\x00" + b"\x00\x02\x13\x01" + b"\x01\x00" + struct.pack("!H", len(exts)) + exts
+    hello = b"\x01" + len(body).to_bytes(3, "big") + body
+    info = parse_tls_client_hello(b"\x16\x03\x01" + struct.pack("!H", len(hello)) + hello)
+    assert info["sni"] == "evil.test" and info["ja3_hash"]

@@ -154,3 +154,9 @@ async def test_metrics_need_a_token_and_use_prometheus_format(monkeypatch):
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/plain")
     assert "# TYPE palantir_pcap_runs gauge" in response.text
     assert "palantir_database_up 1" in response.text
+
+
+def test_a_wide_listed_range_still_matches_after_a_nested_entry():
+    index = FeedIndex(parse_feed("5.0.0.0/8\n5.1.0.0/16\n" + "".join(f"46.{n}.0.0/16\n" for n in range(30))))
+    assert index.lookup("5.2.0.1") == ("5.0.0.0/8", "")
+    assert index.lookup("5.1.9.9") == ("5.0.0.0/8", "")

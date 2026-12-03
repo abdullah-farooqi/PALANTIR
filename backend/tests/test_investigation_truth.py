@@ -1,16 +1,19 @@
 """Regressions found in investigation #1029: wrong reuse, wrong points, our own polling shown as a problem."""
 
+import threading
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
-from core.database import get_sync_session
+from core.config import settings
+from core.database import async_engine, get_sync_session
 from models.investigation import AgentInvestigation
 from models.investigation_evidence import InvestigationEvidence
 from models.metric import MetricSnapshot
 from models.node import MonitoredNode
-from models.pcap_analysis import PcapAnalysisRuns, PcapIocs, PcapSeverityScores
+from models.pcap_analysis import PcapAnalysisRuns, PcapFlows, PcapIocs, PcapSeverityScores
 from services.pcap_views import collector_endpoints
 from tests.test_pcap_forensics import _client, _read_auth, _seed_run
 from tests.test_pcap_pipeline import build_custom_tcp_packet, make_custom_pcap
@@ -118,3 +121,80 @@ async def test_a_deactivated_host_is_not_contacted(tmp_path, monkeypatch):
     async with _client(**_read_auth(monkeypatch)) as client:
         response = await client.get(f"/api/v1/nodes/{node_id}/capture/status")
     assert response.status_code == 409 and "deactivated" in response.json()["detail"]
+
+
+def _add_ioc(run_id, evidence_id, ioc_type, value):
+    with get_sync_session() as session:
+        session.add(PcapIocs(run_id=run_id, evidence_id=evidence_id, ioc_type=ioc_type, ioc_value=value, context={}))
+        session.commit()
+
+
+@pytest.mark.asyncio
+async def test_stix_pattern_escapes_quotes_in_indicator_values(tmp_path, monkeypatch):
+    ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    _add_ioc(run_id, ev_id, "user_agent", "o'brien\\x'] OR [a:b = 'c")
+    async with _client(**_read_auth(monkeypatch)) as client:
+        bundle = (await client.get(f"/api/v1/investigations/{inv_id}/export", params={"format": "stix"})).json()
+    pattern = next(o["pattern"] for o in bundle["objects"] if o["type"] == "indicator")
+    assert pattern == "[user_agent:value = 'o\\'brien\\\\x\\'] OR [a:b = \\'c']"
+
+
+@pytest.mark.asyncio
+async def test_run_list_query_count_does_not_grow_with_runs(tmp_path, monkeypatch):
+    ev_id, inv_id, _run = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    statements = []
+    listener = lambda conn, cursor, statement, *a: statements.append(statement)
+    event.listen(async_engine.sync_engine, "before_cursor_execute", listener)
+    try:
+        async with _client(**_read_auth(monkeypatch)) as client:
+            await client.get(f"/api/v1/investigations/{inv_id}/analysis")
+            few = len(statements)
+            with get_sync_session() as session:
+                node_id = session.get(AgentInvestigation, inv_id).node_id
+                for _ in range(4):
+                    session.add(PcapAnalysisRuns(run_id=uuid4().hex, evidence_id=ev_id, investigation_id=inv_id,
+                                                 node_id=node_id, status="complete"))
+                session.commit()
+            statements.clear()
+            body = (await client.get(f"/api/v1/investigations/{inv_id}/analysis")).json()
+    finally:
+        event.remove(async_engine.sync_engine, "before_cursor_execute", listener)
+    assert body["total_runs"] == 5 and len(statements) == few
+
+
+@pytest.mark.asyncio
+async def test_trigger_runs_off_the_event_loop_and_reports_dispatch_failure(tmp_path, monkeypatch):
+    ev_id, inv_id, _run = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    monkeypatch.setattr(settings, "PALANTIR_API_ADMIN_TOKEN", "a" * 40)
+    seen = []
+
+    def fake_start(evidence_id, force=False):
+        seen.append(threading.current_thread() is threading.main_thread())
+        raise RuntimeError("PCAP analysis could not be submitted to the worker queue")
+
+    monkeypatch.setattr("api.v1.investigations.start_pcap_analysis", fake_start)
+    async with _client(Authorization="Bearer " + "a" * 40) as client:
+        response = await client.post(f"/api/v1/investigations/{inv_id}/analysis/trigger", params={"evidence_id": ev_id})
+    assert seen == [False]
+    assert response.status_code == 503 and "worker queue" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_connection_pages_never_repeat_tied_groups(tmp_path, monkeypatch):
+    ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    now = datetime.now(timezone.utc)
+    with get_sync_session() as session:
+        for n in range(6):  # same client, port and byte totals: only the server address differs
+            session.add(PcapFlows(
+                run_id=run_id, evidence_id=ev_id, src_ip="8.8.8.8", dst_ip=f"93.184.216.{n + 1}", src_port=4000 + n,
+                dst_port=443, protocol="tcp", flow_key=f"k{n}", packet_count=1, byte_count=10,
+                first_seen=now, last_seen=now, reverse_packet_count=1, reverse_byte_count=10,
+            ))
+        session.commit()
+    async with _client(**_read_auth(monkeypatch)) as client:
+        servers = []
+        for offset in range(6):
+            page = (await client.get(f"/api/v1/investigations/{inv_id}/analysis/{run_id}/connections",
+                                     params={"limit": 1, "offset": offset})).json()
+            servers += [row["server_ip"] for row in page["items"]]
+    assert servers == sorted(servers) and len(set(servers)) == 6

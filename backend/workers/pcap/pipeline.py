@@ -104,6 +104,7 @@ def pcap_analysis_parse_capture(
     retired: list[tuple[str, dict[str, Any]]] = []
     udp_dns: list[tuple[str, bytes]] = []
     udp_dns_dropped = 0
+    packets_over_connection_cap = 0
     budget = _ByteBudget(limits._STREAM_BUDGET_BYTES)
     copies = _CopyFilter()
     head_count = 0
@@ -139,6 +140,9 @@ def pcap_analysis_parse_capture(
                 ts = pkt["timestamp"]
                 flow = flows.get(flow_key)
                 if flow is None:
+                    if len(flows) >= limits._MAX_FLOWS_PER_RUN:
+                        packets_over_connection_cap += 1
+                        continue
                     flow = flows[flow_key] = _new_flow(pkt, flow_key, _sender_is_initiator(pkt))
                 elif pkt["flags"].get("SYN") and not pkt["flags"].get("ACK") and not flow["syn_oriented"] \
                         and (pkt["src_ip"], pkt["src_port"]) != (flow["src_ip"], flow["src_port"]):
@@ -176,6 +180,9 @@ def pcap_analysis_parse_capture(
                     retired.append((flow_key, sessions.pop(flow_key)))
                     entry = None
                 if entry is None:
+                    if len(sessions) + len(retired) >= limits._MAX_FLOWS_PER_RUN:
+                        packets_over_connection_cap += 1
+                        continue
                     client, server = (src, dst) if _sender_is_initiator(pkt) else (dst, src)
                     entry = sessions[flow_key] = {
                         "client_ip": client[0], "client_port": client[1],
@@ -277,13 +284,14 @@ def pcap_analysis_parse_capture(
             name: count
             for name, count in (
                 ("artifacts_dropped", collector.dropped + udp_dns_dropped),
+                ("packets_over_connection_cap", packets_over_connection_cap),
                 ("capped_streams", sum(r.client_capped or r.server_capped for r in reassemblers)),
                 ("ooo_dropped_bytes", sum(r.ooo_dropped_bytes for r in reassemblers)),
             )
             if count
         }
         if partial:
-            logger.warning("Run %s results are partial: %s", run_id, limits)
+            logger.warning("Run %s results are partial: %s", run_id, partial)
         with get_sync_session() as session:
             _add_in_batches(session, collector.rows)
             _select_run(session, run_id).result_limits = partial or None
@@ -356,7 +364,7 @@ def rollback_run(run_id: str, message: str, exit_code: str | None = None) -> Non
         run = _select_run(session, run_id)
         # Redis redelivers a killed task about an hour later. Its failure must not rewrite
         # why the run was rolled back, because the automatic re-run limit counts that.
-        if run is not None and run.status == "rolled_back":
+        if run is not None and run.status in ("rolled_back", "complete"):
             return
     started = datetime.now(timezone.utc)
     deleted = get_storage_backend().purge_prefix(f"analysis-{run_id}")
@@ -373,7 +381,7 @@ def rollback_run(run_id: str, message: str, exit_code: str | None = None) -> Non
             run.error_step = run.error_step or run.current_step
             if exit_code is None:
                 text = message.lower()
-                oom = "memory" in text or "137" in text or re.search(r"\boom\b", text)
+                oom = re.search(r"memory|\boom\b|\b137\b|sigkill", text)
                 exit_code = "137 (SIGKILL / OOM)" if oom else "1 (PIPELINE_ERROR)"
             run.status = "rolled_back"
             run.rollback_started_at = started

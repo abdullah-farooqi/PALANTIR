@@ -187,3 +187,37 @@ def test_two_runs_caching_the_same_hash_do_not_collide():
     with get_sync_session() as session:
         rows = session.query(PcapThreatIntelCache).filter_by(ioc_value=value).all()
     assert [r.payload["status"] for r in rows] == ["match"]
+
+
+def test_a_minute_limited_virustotal_check_does_not_burn_the_daily_quota(monkeypatch):
+    counts = {}
+
+    class FakeRedis:
+        @classmethod
+        def from_url(cls, *a, **k):
+            return cls()
+
+        def incr(self, name):
+            counts[name] = counts.get(name, 0) + 1
+            return counts[name]
+
+        def expire(self, *a):
+            pass
+
+    import redis
+    monkeypatch.setattr(redis, "Redis", FakeRedis)
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    assert [rep._virustotal_slot(now) for _ in range(7)] == ["ok"] * 4 + ["minute"] * 3
+    assert counts["palantir:virustotal:20260101"] == 4  # only real calls count
+
+
+def test_one_bazaar_throttle_pauses_it_without_failing_every_file(tmp_path, monkeypatch, sent):
+    _keys(monkeypatch, virustotal="")
+    run_id, _ = _run_with_files(tmp_path, monkeypatch, [("application/zip", "application/zip", True)] * 8)
+    with respx.mock as mock:
+        route = mock.post(rep.BAZAAR_URL).mock(return_value=httpx.Response(429))
+        assert _check(run_id) == 61
+        assert route.call_count == 1
+    state, _, _ = _state(run_id)
+    assert state["state"] == "pending"
+    assert {r["results"]["MalwareBazaar"]["status"] for r in state["files"].values()} == {"pending"}

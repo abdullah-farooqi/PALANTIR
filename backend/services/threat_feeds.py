@@ -80,10 +80,13 @@ class FeedIndex:
     def __init__(self, entries: list[tuple[Any, str]]) -> None:
         self.tables: dict[int, tuple[list[int], list[tuple[int, str, str]]]] = {}
         for version in (4, 6):
-            rows = sorted(
-                (int(n.network_address), int(n.broadcast_address), str(n), ref)
+            rows = []
+            for start, end, network, ref in sorted(
+                (int(n.network_address), -int(n.broadcast_address), str(n), ref)
                 for n, ref in entries if n.version == version
-            )
+            ):
+                if not rows or -end > rows[-1][1]:  # a nested range is already covered by its parent
+                    rows.append((start, -end, network, ref))
             self.tables[version] = ([r[0] for r in rows], [r[1:] for r in rows])
         self.size = len(entries)
 

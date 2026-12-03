@@ -76,7 +76,7 @@ export default function PipelineTracker({ evidence, run, detail, canWrite, onReR
 
       {failed && run && (
         <div className="pipe-error" role="alert">
-          <p>{rollback?.error_message || (failed.key === 'capture' ? evidence?.error_message : null) || 'No error message was recorded for this stage.'}</p>
+          <p>{rollback?.error_message || run.error_message || (failed.key === 'capture' ? evidence?.error_message : null) || 'No error message was recorded for this stage.'}</p>
           {canWrite && failed.key !== 'capture' && (
             <button type="button" className="row-action" onClick={onReRun}><Play size={14} strokeWidth={1.5} aria-hidden="true" /><span>Retry analysis</span></button>
           )}
