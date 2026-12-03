@@ -63,6 +63,17 @@ def test_virtualbox_process_merge_preserves_configured_limits():
     assert result[0]["max_memory"] == 4 * 1024 ** 3
     assert result[0]["used_memory"] == 512 * 1024 ** 2
     assert result[0]["cpu_pct"] == 2.0
+    assert "controllable" not in result[0]
+
+
+def test_virtualbox_vm_seen_only_as_a_process_is_marked_read_only():
+    # The collector's VBoxManage does not list the VM (other user, or not installed), so it cannot control it.
+    process_vm = {"runtime": "virtualbox", "name": "other-users-vm", "uuid": None, "state": "running", "pid": 99}
+
+    result = vms._merge_virtualbox_vms([], [process_vm])
+
+    assert result[0]["controllable"] is False
+    assert "VBoxManage" in result[0]["control_reason"]
 
 
 def test_capabilities_handles_denied_host_namespace(monkeypatch):

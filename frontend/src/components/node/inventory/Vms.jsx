@@ -60,7 +60,9 @@ export function Vms({ latest, filter, onActionVm }) {
       key: 'actions', label: 'Actions', search: false,
       render: (r) => (
         <div className="row-actions">
-          {isRunning(r) ? (
+          {r.controllable === false ? (
+            <span className="cell-sub">{r.control_reason || 'Read-only'}</span>
+          ) : isRunning(r) ? (
             <>
               <ActionButton icon={Power} label="Shut down" tone="danger" onClick={() => onActionVm?.({ action: 'stop', vm: r })} />
               <ActionButton icon={RotateCw} label="Restart" onClick={() => onActionVm?.({ action: 'restart', vm: r })} />
