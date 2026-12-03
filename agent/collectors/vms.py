@@ -289,7 +289,9 @@ def _merge_virtualbox_vms(
         process_uuid = str(process_vm.get("uuid") or process_vm.get("name") or "").lower()
         manager_vm = by_uuid.get(process_uuid) or by_name.get(str(process_vm.get("name")))
         if manager_vm is None:
-            merged.append(process_vm)
+            # VBoxManage cannot address a VM it does not list (another user's VM, or no VBoxManage here).
+            merged.append({**process_vm, "controllable": False,
+                           "control_reason": "Read-only: the collector's VBoxManage cannot reach this VM"})
             continue
         manager_name = manager_vm.get("name")
         manager_uuid = manager_vm.get("uuid")
@@ -324,6 +326,7 @@ def collect_vms() -> dict[str, Any]:
             "name": guest["name"], "vmid": guest.get("vmid"), "state": "running", "cpu_count": guest.get("cpu_count"),
             "max_memory": guest.get("max_memory"), "used_memory": guest.get("rss_bytes"),
             "cpu_pct": guest.get("cpu_pct"), "rss_bytes": guest.get("rss_bytes"), "pid": guest.get("pid"), "uuid": guest.get("uuid"),
+            "controllable": False, "control_reason": "Read-only: seen as a QEMU process, with no libvirt or Proxmox API access",
         })
 
     sources = {
