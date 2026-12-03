@@ -267,7 +267,16 @@ async def _snapshot_evidence(
 ) -> tuple[int, str | None]:
     """Return (files queued, error). An error means the collector could not be asked and may answer later."""
     node = (await _execute(session, select(MonitoredNode).where(MonitoredNode.id == node_id))).scalar_one_or_none()
+    features = (node.capabilities or {}).get("features") if node is not None and isinstance(node.capabilities, dict) else None
+    capture = next((f for f in features or [] if isinstance(f, dict) and f.get("name") == "packet_capture"), {})
+    reason = None
     if node is None or not node.collector_url:
+        reason = "The affected node has no active collector URL."
+    elif capture.get("status") == "unavailable":
+        # Asking, and retrying for half an hour, cannot succeed until the host records again.
+        problem = (capture.get("details") or {}).get("last_error") or capture.get("reason")
+        reason = "Packet capture is not running on this host" + (f": {str(problem)[:200]}" if problem else ".")
+    if reason:
         session.add(InvestigationEvidence(
             investigation_id=investigation_id,
             alert_event_id=alert_event_id,
@@ -276,7 +285,7 @@ async def _snapshot_evidence(
             capture_trigger_type=trigger_type,
             captured_at=datetime.now(timezone.utc),
             status="unavailable",
-            error_message="The affected node has no active collector URL.",
+            error_message=reason,
         ))
         await _maybe_await(session.commit())
         return 0, None
@@ -375,6 +384,25 @@ async def capture_trigger_evidence(
     return queued
 
 
+async def repeated_alert(session, event: AlertEvent) -> AlertEvent | None:
+    """The same alert raised at the same level on this host within the cooldown, if any.
+
+    Clear events in between do not count: a value hovering at a threshold would otherwise
+    start a new investigation and capture every time it crossed.
+    """
+    if settings.PCAP_ALERT_COOLDOWN_SECONDS <= 0 or event.received_at is None:
+        return None
+    return (await _execute(session, select(AlertEvent).where(
+        AlertEvent.node_id == event.node_id,
+        AlertEvent.alert_name == event.alert_name,
+        AlertEvent.chart == event.chart,
+        AlertEvent.status == event.status,
+        AlertEvent.id != event.id,
+        AlertEvent.received_at <= event.received_at,
+        AlertEvent.received_at > event.received_at - timedelta(seconds=settings.PCAP_ALERT_COOLDOWN_SECONDS),
+    ).order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc()).limit(1))).scalar_one_or_none()
+
+
 async def request_pcap_evidence_for_alert(
     session,
     event_id: int,
@@ -389,32 +417,19 @@ async def request_pcap_evidence_for_alert(
     if event is None or event.status not in {"WARNING", "CRITICAL"}:
         return 0
 
-    if settings.PCAP_ALERT_COOLDOWN_SECONDS > 0:
-        previous = (await _execute(session, select(AlertEvent).where(
-            AlertEvent.node_id == node_id,
-            AlertEvent.alert_name == event.alert_name,
-            AlertEvent.chart == event.chart,
-            AlertEvent.id < event.id,
-        ).order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc()).limit(1))).scalar_one_or_none()
-        if (
-            previous is not None
-            and previous.status == event.status
-            and previous.received_at is not None
-            and event.received_at is not None
-            and event.received_at - previous.received_at < timedelta(seconds=settings.PCAP_ALERT_COOLDOWN_SECONDS)
-        ):
-            session.add(InvestigationEvidence(
-                investigation_id=investigation_id,
-                alert_event_id=event_id,
-                node_id=node_id,
-                evidence_type="pcap_collection",
-                capture_trigger_type="alert",
-                captured_at=datetime.now(timezone.utc),
-                status="unavailable",
-                error_message="Capture skipped by the per-alert cooldown; this alert repeated within the active episode.",
-            ))
-            await _maybe_await(session.commit())
-            return 0
+    if await repeated_alert(session, event) is not None:
+        session.add(InvestigationEvidence(
+            investigation_id=investigation_id,
+            alert_event_id=event_id,
+            node_id=node_id,
+            evidence_type="pcap_collection",
+            capture_trigger_type="alert",
+            captured_at=datetime.now(timezone.utc),
+            status="unavailable",
+            error_message="Capture skipped by the per-alert cooldown; this alert repeated within the active episode.",
+        ))
+        await _maybe_await(session.commit())
+        return 0
 
     return await capture_trigger_evidence(
         session,

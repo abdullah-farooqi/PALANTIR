@@ -12,7 +12,7 @@ import psutil, shutil, signal  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from app import app  # noqa: E402
 import auth, canonical, common, samplers  # noqa: E402
-from collectors import connections, vms  # noqa: E402
+from collectors import connections, network, vms  # noqa: E402
 from collectors import logs as logs_collector  # noqa: E402
 from routes import actions, capture, telemetry  # noqa: E402
 
@@ -219,6 +219,7 @@ def test_connections_keep_total_count_when_socket_rows_are_capped(monkeypatch):
     assert result["data"]["count"] == 2
     assert result["data"]["truncated"] is True
     assert len(result["data"]["sockets"]) == 1
+    assert result["data"]["states"] == {"LISTEN": 2}  # counted past the row limit
 
 
 def test_canonical_logs_disclose_redaction(monkeypatch):
@@ -425,3 +426,20 @@ def test_vm_action_failures_surface_hypervisor_error_and_unknown_vm_is_404(monke
         actions.canonical_vm_action("vm-b", {"action": "start"}, "t", None)
     assert missing.value.status_code == 404
     assert missing.value.detail["code"] == "not_found"
+
+
+def test_firewall_rules_are_read_without_nsenter_when_already_in_the_host_network(monkeypatch, tmp_path):
+    (tmp_path / "1/ns").mkdir(parents=True)
+    (tmp_path / "1/ns/net").symlink_to("/proc/self/ns/net")  # --net=host: the same namespace
+    monkeypatch.setattr(agent_config, "HOST_PROC", tmp_path)
+    monkeypatch.setattr(network.shutil, "which", lambda name: f"/usr/sbin/{name}")
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        return type("Done", (), {"returncode": 0, "stdout": '{"nftables": []}', "stderr": ""})()
+
+    monkeypatch.setattr(network.subprocess, "run", run)
+
+    assert network._firewall_state_uncached()["status"] == "available"
+    assert commands == [["/usr/sbin/nft", "-j", "list", "ruleset"]]

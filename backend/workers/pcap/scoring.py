@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import delete, func, select
 
 from core.database import get_sync_session
 from models.node import MonitoredNode
 from models.pcap_analysis import (
     PcapCveMatches,
+    PcapDetections,
     PcapFlows,
     PcapIocs,
     PcapSeverityScores,
@@ -16,6 +17,7 @@ from models.pcap_analysis import (
 from services.pcap_views import collector_endpoints, internal_traffic
 from workers.celery_app import celery_app
 from workers.pcap.common import _select_run, _task_ids, _tracked_step
+from workers.pcap.heuristics import FAILED_ATTEMPT, find_detections, floor, risk_factor
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +34,6 @@ def _sample(values: list[str], count: int = 3) -> str:
 _MIN_FAILED_ATTEMPTS = 5
 
 
-# SYNs that never completed. Sessions joined mid-stream ("incomplete") are not failures.
-_FAILED_ATTEMPT = or_(TcpSessions.state == "half_open", and_(TcpSessions.state == "open", TcpSessions.client_isn.is_not(None)))
-
-
 def _share_points(total: int, weights: list[float]) -> list[int]:
     """Split whole points in proportion to weights so the parts add up exactly."""
     whole = sum(weights)
@@ -46,9 +44,6 @@ def _share_points(total: int, weights: list[float]) -> list[int]:
     for index in sorted(range(len(exact)), key=lambda k: exact[k] - points[k], reverse=True)[:total - sum(points)]:
         points[index] += 1
     return points
-
-
-_KNOWN_MALWARE_SCORE = 7.0
 
 
 def _risk_factors(overall_score: float, cve_matches: list[Any], intel_hits: list[Any], susp_ports: list[Any],
@@ -147,7 +142,7 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
         # Aggregated in SQL: a large capture holds hundreds of thousands of rows.
         count, failed, total_bytes, retransmit_bytes, truncated, min_snaplen = session.execute(
             select(
-                func.count(), func.count().filter(_FAILED_ATTEMPT),
+                func.count(), func.count().filter(FAILED_ATTEMPT),
                 func.coalesce(func.sum(TcpSessions.total_bytes), 0), func.coalesce(func.sum(TcpSessions.retransmit_bytes), 0),
                 func.count().filter(TcpSessions.payload_truncated),
                 func.min(TcpSessions.snaplen).filter(TcpSessions.payload_truncated),
@@ -159,6 +154,8 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
             select(func.count()).where(
                 PcapFlows.run_id == run_id, PcapFlows.fragment_count > 0, ~internal_traffic(PcapFlows, own_traffic))
         ).scalar_one()
+        intel_hits = [i for i in iocs if not i.is_allowlisted and (i.threat_intel_match or {}).get("providers")]
+        detections = find_detections(session, run_id, evidence_id, own_traffic, intel_hits)
 
     # 1. CVSS Base Max
     cvss_scores = [float(c.cvss_score) for c in cve_matches if c.cvss_score is not None]
@@ -168,7 +165,6 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
     public_ips = [i for i in iocs if i.ioc_type in ("ipv4", "ipv6") and not i.is_allowlisted]
     susp_ports = [i for i in iocs if i.ioc_type == "port" and not i.is_allowlisted]
     susp_domains = [i for i in iocs if i.ioc_type == "domain" and not i.is_allowlisted]
-    intel_hits = [i for i in iocs if not i.is_allowlisted and (i.threat_intel_match or {}).get("providers")]
 
     ioc_parts = {"intel": len(intel_hits) * 7.0, "ports": len(susp_ports) * 3.0}
     ioc_risk_score = min(10.0, round(sum(ioc_parts.values()), 1))
@@ -188,12 +184,9 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
         1,
     )
 
-    # A file known to be malware is high risk whatever else the capture shows.
-    known_malware = [i for i in intel_hits if any(
-        m.get("strong") for m in (i.threat_intel_match or {}).get("providers", []))]
+    # A flood, a disguised program or known malware is that serious whatever else the capture shows.
     measured_score = overall_score
-    if known_malware:
-        overall_score = max(overall_score, _KNOWN_MALWARE_SCORE)
+    overall_score = max(overall_score, floor(detections[0].severity) if detections else 0.0)
 
     if overall_score >= 9.0:
         overall_severity = "critical"
@@ -216,6 +209,7 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
         "retransmit_bytes": retrans_total,
         "half_open_sessions": half_open_count,
         "truncation_observed": tcp["truncated"] > 0,
+        "detection_count": len(detections),
     }
 
     top_risk_factors = _risk_factors(
@@ -224,12 +218,9 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
         ioc_parts=ioc_parts, anomaly_parts=anomaly_parts,
     )
 
-    if overall_score > measured_score:
-        top_risk_factors.insert(0, {
-            "severity": "high", "target_tab": "iocs",
-            "points": round(overall_score * 10) - round(measured_score * 10),
-            "title": f"Known malware file: {known_malware[0].threat_intel_match['description']}",
-        })
+    # The worst finding carries the points the floor added; the measured factors keep theirs.
+    lift = round(overall_score * 10) - round(measured_score * 10)
+    top_risk_factors[:0] = [risk_factor(d, lift if n == 0 else 0) for n, d in enumerate(detections[:5])]
 
     composite_weights = {
         "cvss": {"weight_pct": 45, "points": round(cvss_base_max * 4.5, 1)},
@@ -239,6 +230,8 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
 
     with get_sync_session() as session:
         session.execute(delete(PcapSeverityScores).where(PcapSeverityScores.run_id == run_id))
+        session.execute(delete(PcapDetections).where(PcapDetections.run_id == run_id, PcapDetections.source == "heuristic"))
+        session.add_all(detections)
         session.add(
             PcapSeverityScores(
                 run_id=run_id,

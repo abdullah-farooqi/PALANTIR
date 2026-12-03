@@ -69,14 +69,14 @@ async def test_system_snapshot_keeps_distro_in_json_without_changing_os_family(m
     async def no_cpu_samples(_node_id, _session):
         return []
 
-    async def no_alerts(_node_id, _session, _typed):
+    async def no_alerts(_node_id, _session, _values):
         return None
 
     async def no_status(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr(service, "_cpu_sample_rows", no_cpu_samples)
-    monkeypatch.setattr(service, "_evaluate_system_alerts", no_alerts)
+    monkeypatch.setattr(service, "_evaluate_alerts", no_alerts)
     monkeypatch.setattr(service, "_record_category_status", no_status)
 
     await service._persist_category(
@@ -157,3 +157,19 @@ async def test_collect_batch_limits_parallel_node_sessions(monkeypatch):
 
     assert failures == 0
     assert peak == metrics_tasks.MAX_CONCURRENT_NODE_COLLECTIONS
+
+
+def test_network_alert_values_take_the_busiest_real_interface_and_counted_half_open_sockets():
+    from services.metrics import alert_values
+
+    network = {"interfaces": {
+        "lo": {"is_loopback": True, "rx_packets_per_sec": 90000.0, "rx_bytes_per_sec": 9e9},
+        "eth0": {"is_loopback": False, "rx_packets_per_sec": 30000.0, "rx_bytes_per_sec": 75e6},
+        "docker0": {"is_loopback": False, "rx_packets_per_sec": 10.0, "rx_bytes_per_sec": None},
+    }}
+
+    assert alert_values("network", network, {}) == {"packets": 30000.0, "bandwidth": 600.0}
+    assert alert_values("connections", {"states": {"SYN_RECV": 240, "LISTEN": 3}}, {}) == {"half_open": 240.0}
+    assert alert_values("connections", {"sockets": []}, {}) == {}  # an older collector: no rule, not a zero
+    assert alert_values("storage", {"filesystems": [{"mountpoint": "/boot", "percent": 99},
+                                                    {"mountpoint": "/", "percent": 46.3}]}, {}) == {"disk": 46.3}

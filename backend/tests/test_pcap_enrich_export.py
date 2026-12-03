@@ -282,3 +282,24 @@ def test_dns_answer_that_is_not_an_address_is_not_an_ioc(tmp_path, monkeypatch):
     with get_sync_session() as session:
         rows = {(r.ioc_type, r.ioc_value) for r in session.execute(select(PcapIocs).where(PcapIocs.run_id == run_id)).scalars()}
     assert rows == {("domain", "evil.example.com"), ("ipv4", "93.184.216.34")}
+
+
+def test_only_the_service_port_of_a_connection_is_watch_listed(tmp_path, monkeypatch):
+    ev_id, inv_id, node_id = _seed_evidence(tmp_path, monkeypatch)
+    run_id = uuid4().hex
+    now = datetime.now(timezone.utc)
+    with get_sync_session() as session:
+        session.add(PcapAnalysisRuns(run_id=run_id, evidence_id=ev_id, investigation_id=inv_id, node_id=node_id,
+                                     status="running", current_step="parse_capture"))
+        session.flush()
+        for sport, dport in ((4444, 443), (51000, 1337)):  # a client that happened to pick 4444; a service on 1337
+            session.add(PcapFlows(run_id=run_id, evidence_id=ev_id, src_ip="10.0.0.5", dst_ip="93.184.216.34",
+                                  src_port=sport, dst_port=dport, protocol="tcp",
+                                  flow_key=f"tcp:10.0.0.5:{sport}-93.184.216.34:{dport}", packet_count=1,
+                                  byte_count=60, first_seen=now, last_seen=now))
+        session.commit()
+    pcap_analysis_extract_iocs({"evidence_id": ev_id, "run_id": run_id}, run_id=run_id)
+    with get_sync_session() as session:
+        ports = set(session.execute(select(PcapIocs.ioc_value).where(
+            PcapIocs.run_id == run_id, PcapIocs.ioc_type == "port")).scalars())
+    assert ports == {"1337"}

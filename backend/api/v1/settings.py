@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.api_auth import require_read, require_admin
 from core.database import get_session
 from models.threshold import SystemAlertThreshold
+from services.metrics import ALERT_RULES
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
 
@@ -26,12 +27,12 @@ class ThresholdItem(BaseModel):
     evaluated: bool = False
 
 
-EVALUATED_THRESHOLDS = {"cpu", "ram"}
+EVALUATED_THRESHOLDS = set(ALERT_RULES)
 
 
 class ThresholdUpdateRequest(BaseModel):
-    warning_val: float = Field(..., ge=0.0, le=1000.0)
-    critical_val: float = Field(..., ge=0.0, le=1000.0)
+    warning_val: float = Field(..., ge=0.0, le=10_000_000.0)  # packets per second reach the millions
+    critical_val: float = Field(..., ge=0.0, le=10_000_000.0)
 
 
 @router.get("/thresholds", response_model=List[ThresholdItem])
@@ -71,6 +72,8 @@ async def update_alert_threshold(
     threshold = (await session.execute(stmt)).scalar_one_or_none()
     if not threshold:
         raise HTTPException(status_code=404, detail="Alert threshold not found")
+    if threshold.units == "%" and payload.critical_val > 100:
+        raise HTTPException(status_code=422, detail="A percentage level cannot be above 100")
 
     threshold.warning_val = payload.warning_val
     threshold.critical_val = payload.critical_val
