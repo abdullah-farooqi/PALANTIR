@@ -32,10 +32,12 @@ def build_investigation_pdf(payload: dict[str, Any]) -> bytes:
                 lines.append(f"  - [{factor.get('severity')}] {factor.get('title')} (+{factor.get('points')})")
     lines.append("")
     lines.append("Top IOCs:")
-    for ioc in (payload.get("iocs") or [])[:10]:
-        lines.append(
-            f"  - {ioc.get('type')}: {ioc.get('value')} allowlisted={ioc.get('allowlisted')}"
-        )
+    # Threat-list hits first; allowlisted private and loopback addresses say nothing.
+    listed = [i for i in payload.get("iocs") or [] if not i.get("allowlisted")]
+    listed.sort(key=lambda i: not (i.get("threat_intel_match") or {}).get("providers"))
+    for ioc in listed[:10]:
+        match = (ioc.get("threat_intel_match") or {}).get("description")
+        lines.append(f"  - {ioc.get('type')}: {ioc.get('value')}" + (f"  [{match}]" if match else ""))
     lines.append("")
     lines.append("CVE matches:")
     for cve in (payload.get("cve_matches") or [])[:10]:

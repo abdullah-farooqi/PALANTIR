@@ -316,13 +316,17 @@ def _parse_packet_bytes(data: bytes, linktype: int, timestamp: datetime, orig_le
 
 
 class _CopyFilter:
-    """Drop the extra copies "-i any" records as a packet crosses veth, bridge and NIC.
+    """Drop the extra copies of one packet: "-i any" records it as it crosses veth, bridge and
+    NIC, and the agent's two recorders both record it while they overlap at each rotation.
 
     A copy must be identical AND seen at a different capture point within a few
-    milliseconds, so real retransmissions (same interface) are never removed.
+    milliseconds, or at the same point within OVERLAP_SECONDS: the recorders' copies were
+    3-8 us apart on a real host, while retransmissions and flood packets from one socket
+    are further apart, so they stay.
     """
 
     WINDOW_SECONDS = 0.005
+    OVERLAP_SECONDS = 0.0001
 
     def __init__(self) -> None:
         self.recent: dict[tuple, tuple[float, Any]] = {}
@@ -331,8 +335,6 @@ class _CopyFilter:
 
     def is_copy(self, pkt: dict[str, Any]) -> bool:
         point = pkt.get("capture_point")
-        if point is None:
-            return False
         key = (
             pkt["src_ip"], pkt["dst_ip"], pkt["src_port"], pkt["dst_port"], pkt["protocol"], pkt["ip_id"],
             pkt["seq"], pkt["ack"], tuple(pkt["flags"].values()), pkt["wire_payload_len"], pkt["payload"][:32],
@@ -343,7 +345,8 @@ class _CopyFilter:
         self._seen += 1
         if self._seen % 50_000 == 0:
             self.recent = {k: v for k, v in self.recent.items() if now - v[0] < 1.0}
-        if previous and abs(now - previous[0]) < self.WINDOW_SECONDS and point not in previous[1]:
+        gap = abs(now - previous[0]) if previous else None
+        if gap is not None and gap < self.WINDOW_SECONDS and (point not in previous[1] or gap < self.OVERLAP_SECONDS):
             self.removed += 1
             return True
         return False

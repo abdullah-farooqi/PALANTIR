@@ -79,7 +79,8 @@ PALANTIR_MASTER_URL="${PALANTIR_MASTER_URL:-}"
 PALANTIR_MASTER_CA="${PALANTIR_MASTER_CA:-}"
 PALANTIR_ADVERTISE_URL="${PALANTIR_ADVERTISE_URL:-}"
 PALANTIR_ENROLL_TOKEN="${PALANTIR_ENROLL_TOKEN:-}"
-PCAP_FILTER_EXCLUDE="${PCAP_FILTER_EXCLUDE:-port ${PALANTIR_COLLECTOR_PORT} or port 8000}"
+# Empty: the collector leaves out its own port and its calls to PALANTIR_MASTER_URL by itself.
+PCAP_FILTER_EXCLUDE="${PCAP_FILTER_EXCLUDE:-}"
 PCAP_STORAGE_DIR="${PCAP_AGENT_STORAGE_DIR:-${PCAP_STORAGE_DIR:-/var/lib/palantir-agent/pcap}}"
 PCAP_COMPRESSION="${PCAP_COMPRESSION:-zstd}"
 PCAP_SNAPSHOT_TTL_SECONDS="${PCAP_SNAPSHOT_TTL_SECONDS:-21600}"
@@ -376,8 +377,6 @@ prepare_collector_port() {
   moved=$(next_free_port "$wanted") || { echo -e "${RED}ERROR: no free port above ${wanted}.${NC}"; exit 1; }
   PALANTIR_COLLECTOR_PORT=$moved
   PORT_MOVED_FROM=$wanted
-  # The default capture filter leaves out the collector's own port.
-  [ "$PCAP_FILTER_EXCLUDE" != "port ${wanted} or port 8000" ] || PCAP_FILTER_EXCLUDE="port ${moved} or port 8000"
   echo -e "${YELLOW}Port ${wanted} could not be freed, so the collector uses ${moved}.${NC}"
 }
 
@@ -554,7 +553,13 @@ NODE_NAME=$(hostname | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-253)
 ENROLL_RESULT=""
 if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENROLL_TOKEN" ]; then
   if [ "$IS_VM" = "1" ] && [ -z "$PALANTIR_ADVERTISE_URL" ] && [[ "$COLLECTOR_URL" =~ //10\.0\.2\. ]]; then
-    ENROLL_RESULT="nat: this VM sits behind VirtualBox NAT (${COLLECTOR_URL} is not reachable from outside). Forward a port with Automatic-VM-Setup-For-NAT.sh and rerun with PALANTIR_ADVERTISE_URL=http://<host-ip>:<port>"
+    # A second adapter (host-only or bridged) is usually how the master reaches a VM; name it rather than say "forward a port".
+    OTHER_IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(docker|br-|veth|virbr|cni|flannel)/ { sub(/\/.*/, "", $4); print $4 }' | grep -v '^10\.0\.2\.' | head -n1)
+    if [ -n "$OTHER_IP" ]; then
+      ENROLL_RESULT="nat: the route to the master leaves through VirtualBox NAT (${COLLECTOR_URL}), which the master cannot reach. This VM also has ${OTHER_IP}: if the master can reach it, rerun with PALANTIR_ADVERTISE_URL=http://${OTHER_IP}:${PALANTIR_COLLECTOR_PORT}"
+    else
+      ENROLL_RESULT="nat: this VM sits behind VirtualBox NAT (${COLLECTOR_URL} is not reachable from outside). Forward a port with Automatic-VM-Setup-For-NAT.sh and rerun with PALANTIR_ADVERTISE_URL=http://<host-ip>:<port>"
+    fi
   else
     ENROLL_BODY=$(mktemp)
     ENROLL_CODE=$(curl -sS --max-time 30 -o "$ENROLL_BODY" -w '%{http_code}' -X POST \
@@ -640,5 +645,9 @@ case "$ENROLL_RESULT" in
   *)  echo -e "${YELLOW}Could not register on the master automatically: ${ENROLL_RESULT}${NC}"
       echo -e "  Register it by hand (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}" ;;
 esac
-echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
+if [ -n "$AGENT_TOKEN" ]; then  # reads the token from the container, so it never lands in the terminal history
+  echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(sudo docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
+else
+  echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
+fi
 echo -e "=====================================================\n"

@@ -99,17 +99,21 @@ def _firewall_state_uncached() -> dict[str, Any]:
     # Report rules only when the host's nft binary and network namespace are usable.
     nft = shutil.which("nft")
     nsenter = shutil.which("nsenter")
+    host_net = agent_config.HOST_PROC / "1/ns/net"
     try:
-        host_net_namespace_available = (agent_config.HOST_PROC / "1/ns/net").exists()
+        host_net_namespace_available = host_net.exists()
+        # Under --net=host nft can read the rules directly; nsenter would need CAP_SYS_ADMIN.
+        inside_host_net = os.stat("/proc/self/ns/net").st_ino == os.stat(host_net).st_ino
     except OSError:
         # Container proc mounts can hide namespace links or deny stat access.
         # Capability discovery should report that limitation instead of failing.
-        host_net_namespace_available = False
-    if not nft or not nsenter or not host_net_namespace_available:
+        host_net_namespace_available = inside_host_net = False
+    if not nft or not host_net_namespace_available or not (inside_host_net or nsenter):
         return {"status": "unavailable", "reason": "nftables or host network namespace is unavailable or inaccessible"}
+    command = [nft, "-j", "list", "ruleset"]
     try:
         result = subprocess.run(
-            [nsenter, f"--net={agent_config.HOST_PROC / '1/ns/net'}", nft, "-j", "list", "ruleset"],
+            command if inside_host_net else [nsenter, f"--net={host_net}", *command],
             capture_output=True, text=True, timeout=3, check=False,
         )
         if result.returncode:

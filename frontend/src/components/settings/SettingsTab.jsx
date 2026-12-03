@@ -66,7 +66,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
     try {
       const updated = await api.updateThreshold(id, { warning_val: warn, critical_val: crit });
       setThresholds((prev) => prev.map((t) => (t.id === id ? updated : t)));
-      onToast && onToast(`Updated ${updated.id.toUpperCase()} threshold (Warning: ${warn}%, Critical: ${crit}%)`);
+      onToast && onToast(`Updated ${updated.name} (warning ${warn} ${updated.units}, critical ${crit} ${updated.units})`);
     } catch (err) {
       onToast && onToast(err.message || 'Failed to save threshold', true);
     } finally {

@@ -141,16 +141,16 @@ host_port() {
   { echo 'RED=; NC=; YELLOW=; GREEN=; CYAN='
     cat "$WORK/takeover.sh"
     sed -n '/^prepare_collector_port() {/,/^}/p' "$HOST"
-    echo 'PALANTIR_COLLECTOR_PORT=20000; PCAP_FILTER_EXCLUDE="port 20000 or port 8000"; PORT_MOVED_FROM=""'
-    echo 'prepare_collector_port; echo "RESULT $PALANTIR_COLLECTOR_PORT|$PCAP_FILTER_EXCLUDE"'
+    echo 'PALANTIR_COLLECTOR_PORT=20000; PORT_MOVED_FROM=""'
+    echo 'prepare_collector_port; echo "RESULT $PALANTIR_COLLECTOR_PORT"'
   } > "$WORK/host.sh"
   PATH="$WORK/bin:$PATH" bash "$WORK/host.sh" > "$WORK/out" 2>&1
 }
 reset_state; occupy 20000 palantir-collector
 check "host: replaces the old collector and keeps its port" \
-  'host_port && grep -q "RESULT 20000|port 20000 or port 8000" "$WORK/out" && grep -qx "docker rm -f palantir-collector" "$STATE/calls.log"'
+  'host_port && grep -qx "RESULT 20000" "$WORK/out" && grep -qx "docker rm -f palantir-collector" "$STATE/calls.log"'
 reset_state; occupy 20000
-check "host: moves port and updates the capture filter" 'host_port && grep -q "RESULT 20001|port 20001 or port 8000" "$WORK/out"'
+check "host: moves the port when it cannot be freed" 'host_port && grep -qx "RESULT 20001" "$WORK/out"'
 check "host: touches the old collector only after the access question" \
   '[ "$(grep -n "^configure_access$" "$HOST" | cut -d: -f1)" -lt "$(grep -n "^  prepare_collector_port$" "$HOST" | cut -d: -f1)" ] && [ "$(grep -c "remove_containers palantir-collector" "$HOST")" -eq 1 ]'
 

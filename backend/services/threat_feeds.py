@@ -12,6 +12,7 @@ runs normally and reports that nothing was checked.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import ipaddress
 import json
 import logging
@@ -197,6 +198,19 @@ def match_address(value: str, feeds: list[tuple[Feed, dict[str, Any], FeedIndex]
                 "credit": feed.credit,
             })
     return matches
+
+
+_EICAR = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+# The harmless anti-virus test file, served bare or with a line ending. Checked offline, with no key.
+TEST_FILES = {hashlib.sha256(_EICAR + ending).hexdigest(): "EICAR anti-virus test file"
+              for ending in (b"", b"\n", b"\r\n")}
+BUILT_IN = "Built-in signatures"
+
+
+def match_file(sha256: str) -> list[dict[str, Any]]:
+    name = TEST_FILES.get(sha256.lower())
+    return [{"provider": BUILT_IN, "description": f"{BUILT_IN}: {name} (harmless; anti-virus treats it as malware)",
+             "score": 1, "strong": True}] if name else []
 
 
 def source_records(feeds: list[tuple[Feed, dict[str, Any], FeedIndex]]) -> list[dict[str, Any]]:

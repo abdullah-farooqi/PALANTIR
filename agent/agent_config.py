@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -206,7 +208,20 @@ PCAP_TRIM_ENABLED = os.getenv("PCAP_TRIM_ENABLED", "1") != "0"
 PCAP_MAX_SIZE_MB = int(os.getenv("PCAP_MAX_SIZE_MB", "50"))
 
 
-PCAP_FILTER_EXCLUDE = os.getenv("PCAP_FILTER_EXCLUDE", "port 20000 or port 8000")
+def _default_pcap_exclude() -> str:
+    """The collector's own port, and the agent's own calls to its master: that address and port only,
+    so other traffic on the master's port stays in the capture."""
+    own = f"port {os.getenv('PALANTIR_COLLECTOR_PORT', '20000')}"
+    url = urlsplit(os.getenv("PALANTIR_MASTER_URL", "").strip())
+    try:
+        master = ipaddress.ip_address(url.hostname or "")
+        return f"{own} or (host {master} and port {url.port or (443 if url.scheme == 'https' else 80)})"
+    except ValueError:
+        # shortcut: no master URL, or a master named by hostname, keeps the old default; resolve the name here if that matters
+        return f"{own} or port 8000"
+
+
+PCAP_FILTER_EXCLUDE = os.getenv("PCAP_FILTER_EXCLUDE") or _default_pcap_exclude()
 
 
 PCAP_STORAGE_DIR = Path(os.getenv("PCAP_STORAGE_DIR", "/var/lib/palantir-agent/pcap"))

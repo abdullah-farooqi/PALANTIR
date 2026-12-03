@@ -1,7 +1,7 @@
 import logging
 import math
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -13,7 +13,7 @@ from models.log_event import LogEvent
 from models.metric import MetricSnapshot
 from models.node import MonitoredNode
 from models.threshold import SystemAlertThreshold
-from services.investigations import enqueue_investigation_async, request_pcap_evidence_for_alert
+from services.investigations import enqueue_investigation_async, repeated_alert, request_pcap_evidence_for_alert
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,57 @@ def system_typed_values(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
         "load_avg": load1,
         "swap_used_mb": _mb(swap.get("used_bytes")) if swap_total else None,
     }
+
+
+class AlertRule(NamedTuple):
+    name: str  # with chart, the identity of the alert's events
+    chart: str
+    units: str
+    title: str
+    warning: float  # used when no level is stored in system_alert_thresholds
+    critical: float
+
+
+# Thresholds checked on every collection, by system_alert_thresholds id.
+ALERT_RULES = {
+    "cpu": AlertRule("high_cpu_utilization", "system.cpu", "%", "Host CPU use", 80.0, 95.0),
+    "ram": AlertRule("ram_in_use", "system.ram", "%", "Host memory use", 85.0, 95.0),
+    "disk": AlertRule("root_disk_space", "system.disk", "%", "Root disk use", 80.0, 90.0),
+    "packets": AlertRule("inbound_packet_rate", "net.packets", "packets/s", "Inbound packets", 20000.0, 50000.0),
+    "bandwidth": AlertRule("inbound_bandwidth", "net.bandwidth", "Mbit/s", "Inbound traffic", 400.0, 800.0),
+    "half_open": AlertRule("half_open_connections", "net.tcp_half_open", "connections",
+                           "Half-open TCP connections", 50.0, 100.0),
+}
+# A raised alert clears only once its value is this far below the level, so a value hovering at it does not flap.
+CLEAR_MARGIN = 0.9
+
+
+def alert_level(value: float, warning: float, critical: float, last: str) -> str:
+    raised = last in {"WARNING", "CRITICAL"}
+    if value >= critical * (CLEAR_MARGIN if last == "CRITICAL" else 1.0):
+        return "CRITICAL"
+    if value >= warning * (CLEAR_MARGIN if raised else 1.0):
+        return "WARNING"
+    return "CLEAR"
+
+
+def alert_values(category: str, data: Dict[str, Any], typed: Dict[str, Optional[float]]) -> Dict[str, Optional[float]]:
+    """The thresholded values one collected category carries (None = not reported)."""
+    if category == "system":
+        used, total = typed.get("ram_used_mb"), typed.get("ram_total_mb")
+        return {"cpu": typed.get("cpu_pct"), "ram": used / total * 100.0 if used is not None and total else None}
+    if category == "storage":
+        root = next((f for f in data.get("filesystems") or [] if isinstance(f, dict) and f.get("mountpoint") == "/"), {})
+        return {"disk": _finite(root.get("percent"))}
+    if category == "network":
+        # The busiest interface: traffic bridged to containers is counted again on docker0 and each veth.
+        interfaces = [i for i in (data.get("interfaces") or {}).values() if isinstance(i, dict) and not i.get("is_loopback")]
+        packets = [v for v in (_finite(i.get("rx_packets_per_sec")) for i in interfaces) if v is not None]
+        rates = [v for v in (_finite(i.get("rx_bytes_per_sec")) for i in interfaces) if v is not None]
+        return {"packets": max(packets, default=None), "bandwidth": max(rates) * 8 / 1e6 if rates else None}
+    if category == "connections" and isinstance(data.get("states"), dict):  # older collectors do not count states
+        return {"half_open": _finite(data["states"].get("SYN_RECV", 0))}
+    return {}
 
 
 def top_processes_from_payload(data: Dict[str, Any], limit: int = 25) -> Optional[List[Dict[str, Any]]]:
@@ -319,8 +370,7 @@ class MetricsService:
                 swap_used_mb=typed.get("swap_used_mb"),
                 top_processes=top_processes,
             ))
-            if category == "system":
-                await self._evaluate_system_alerts(node_id, session, typed)
+            await self._evaluate_alerts(node_id, session, alert_values(category, payload_data, typed))
             await self._record_category_status(
                 session, node_id, category, SOURCE, "available",
                 attempted_at=attempted_at, succeeded_at=datetime.now(timezone.utc),
@@ -420,106 +470,52 @@ class MetricsService:
         except Exception as exc:
             logger.info("Host log collection unavailable for node %s: %s", node_id, exc)
 
-    async def _evaluate_system_alerts(self, node_id: int, session, typed: Dict[str, Optional[float]]) -> None:
-        """
-        Evaluate native threshold alerts from collector system metrics.
-        Loads configured thresholds dynamically from the database.
-        """
-        cpu_pct = typed.get("cpu_pct")
-        ram_used = typed.get("ram_used_mb")
-        ram_total = typed.get("ram_total_mb")
-        ram_pct = ((ram_used / ram_total) * 100.0) if (ram_used is not None and ram_total and ram_total > 0) else None
-
-        # Fetch configured thresholds
-        db_thresholds = {}
+    async def _evaluate_alerts(self, node_id: int, session, values: Dict[str, Optional[float]]) -> None:
+        """Compare collected values with the stored thresholds and record one event per change of level."""
+        if not any(v is not None for v in values.values()):
+            return
+        stored = {}
         try:
-            t_rows = (await _maybe_await(session.execute(select(SystemAlertThreshold)))).scalars().all()
-            db_thresholds = {t.id: t for t in t_rows}
+            stored = {t.id: t for t in (await _maybe_await(session.execute(select(SystemAlertThreshold)))).scalars().all()}
         except Exception as exc:
             logger.debug("Could not query dynamic alert thresholds, using defaults: %s", exc)
 
-        cpu_conf = db_thresholds.get("cpu")
-        ram_conf = db_thresholds.get("ram")
-
-        rules = [
-            {
-                "alert_name": "high_cpu_utilization",
-                "chart": "system.cpu",
-                "val": cpu_pct,
-                "units": "%",
-                "warn": cpu_conf.warning_val if cpu_conf else 5.0,
-                "crit": cpu_conf.critical_val if cpu_conf else 80.0,
-            },
-            {
-                "alert_name": "ram_in_use",
-                "chart": "system.ram",
-                "val": ram_pct,
-                "units": "%",
-                "warn": ram_conf.warning_val if ram_conf else 50.0,
-                "crit": ram_conf.critical_val if ram_conf else 85.0,
-            },
-        ]
-
-        for rule in rules:
-            val = rule["val"]
+        for key, val in values.items():
             if val is None or not math.isfinite(val):
                 continue
-
-            alert_name = rule["alert_name"]
-            chart = rule["chart"]
-            units = rule["units"]
-
-            # Compute current status
-            if val >= rule["crit"]:
-                new_status = "CRITICAL"
-            elif val >= rule["warn"]:
-                new_status = "WARNING"
-            else:
-                new_status = "CLEAR"
-
-            # Query the most recent recorded status for this alert identity on this node
+            rule, conf = ALERT_RULES[key], stored.get(key)
             stmt = (
                 select(AlertEvent)
-                .where(
-                    AlertEvent.node_id == node_id,
-                    AlertEvent.alert_name == alert_name,
-                    AlertEvent.chart == chart,
-                )
+                .where(AlertEvent.node_id == node_id, AlertEvent.alert_name == rule.name, AlertEvent.chart == rule.chart)
                 .order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc())
                 .limit(1)
             )
             last_event = (await _maybe_await(session.execute(stmt))).scalar_one_or_none()
             last_status = last_event.status if last_event else "CLEAR"
-
-            # Record a new event transition when status changes
-            if new_status != last_status:
-                event = AlertEvent(
-                    node_id=node_id,
-                    alert_name=alert_name,
-                    chart=chart,
-                    status=new_status,
-                    value=round(val, 2),
-                    units=units,
-                    triggered_agent=False,
+            new_status = alert_level(val, conf.warning_val if conf else rule.warning,
+                                     conf.critical_val if conf else rule.critical, last_status)
+            if new_status == last_status:
+                continue
+            event = AlertEvent(node_id=node_id, alert_name=rule.name, chart=rule.chart, status=new_status,
+                               value=round(val, 2), units=rule.units, triggered_agent=False,
+                               received_at=datetime.now(timezone.utc))
+            session.add(event)
+            await _maybe_await(session.flush())
+            if new_status not in {"WARNING", "CRITICAL"}:
+                continue
+            try:
+                earlier = await repeated_alert(session, event)
+                if earlier is not None:
+                    # The same episode: the open investigation and its capture already cover it.
+                    event.investigation_id = earlier.investigation_id
+                    continue
+                investigation, dispatched = await enqueue_investigation_async(
+                    session, node_id=node_id, trigger_type="alert", trigger_id=event.id,
                 )
-                session.add(event)
-                await _maybe_await(session.flush())
-
-                if new_status in {"WARNING", "CRITICAL"}:
-                    try:
-                        investigation, dispatched = await enqueue_investigation_async(
-                            session,
-                            node_id=node_id,
-                            trigger_type="alert",
-                            trigger_id=event.id,
-                        )
-                        if dispatched:
-                            await request_pcap_evidence_for_alert(
-                                session,
-                                event_id=event.id,
-                                node_id=node_id,
-                                investigation_id=investigation.id,
-                            )
-                    except Exception as inv_exc:
-                        logger.warning("Could not auto-enqueue investigation for native alert %s: %s", event.id, inv_exc)
+                if dispatched:
+                    await request_pcap_evidence_for_alert(
+                        session, event_id=event.id, node_id=node_id, investigation_id=investigation.id,
+                    )
+            except Exception as inv_exc:
+                logger.warning("Could not auto-enqueue investigation for native alert %s: %s", event.id, inv_exc)
 

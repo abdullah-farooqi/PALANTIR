@@ -1605,10 +1605,15 @@ async def export_investigation_report(
     )).scalars().all()
 
     runs = (await session.execute(
-        select(PcapAnalysisRuns).where(PcapAnalysisRuns.investigation_id == investigation_id)
+        select(PcapAnalysisRuns)
+        .where(PcapAnalysisRuns.investigation_id == investigation_id, PcapAnalysisRuns.status == "complete")
+        .order_by(PcapAnalysisRuns.started_at.desc(), PcapAnalysisRuns.id.desc())
     )).scalars().all()
+    latest_runs: dict[int, PcapAnalysisRuns] = {}
+    for run in runs:
+        latest_runs.setdefault(run.evidence_id, run)  # a rerun replaces the file's earlier results
 
-    run_ids = [r.run_id for r in runs]
+    run_ids = [r.run_id for r in latest_runs.values()]
     flows_count = (await session.execute(
         select(func.count(PcapFlows.id)).where(PcapFlows.run_id.in_(run_ids))
     )).scalar_one() if run_ids else 0
@@ -1620,7 +1625,7 @@ async def export_investigation_report(
         score_row = (await session.execute(
             select(PcapSeverityScores)
             .where(PcapSeverityScores.run_id.in_(run_ids))
-            .order_by(PcapSeverityScores.calculated_at.desc().nullslast(), PcapSeverityScores.id.desc())
+            .order_by(PcapSeverityScores.overall_score.desc(), PcapSeverityScores.id.desc())  # the worst capture file
             .limit(1)
         )).scalar_one_or_none()
 
@@ -1690,7 +1695,8 @@ async def export_investigation_report(
             "overall_severity": score_row.overall_severity if score_row else None,
             "top_risk_factors": getattr(score_row, "top_risk_factors", None) or [] if score_row else [],
         } if score_row else None,
-        "iocs": [{"type": i.ioc_type, "value": i.ioc_value, "allowlisted": i.is_allowlisted} for i in iocs],
+        "iocs": [{"type": i.ioc_type, "value": i.ioc_value, "allowlisted": i.is_allowlisted,
+                  "threat_intel_match": i.threat_intel_match} for i in iocs],
         "cve_matches": [
             {"cve_id": c.cve_id, "cvss": float(c.cvss_score) if c.cvss_score is not None else None, "severity": c.severity}
             for c in cves

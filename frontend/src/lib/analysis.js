@@ -136,7 +136,7 @@ export function intelStatus(detail) {
     checked: true,
     value: hits ? `${hits} match${hits === 1 ? '' : 'es'}` : 'No matches',
     short: `${sources.map((s) => s.name).join(', ')}${onlyAddresses ? ' (IP addresses only)' : ''}`,
-    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only, not domains or files' : ''}.${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
+    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only. Domains and files are not checked, apart from the harmless EICAR test file' : ''}.${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
   };
 }
 

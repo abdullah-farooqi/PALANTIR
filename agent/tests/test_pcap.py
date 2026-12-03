@@ -295,6 +295,26 @@ def test_large_snapshots_are_split_and_overlapping_packets_written_once(tmp_path
     assert [f["packet_count"] for f in snapshot_of(manager)] == [3]
 
 
+def test_recorder_overlap_copies_stamped_microseconds_apart_are_written_once(tmp_path):
+    manager = manager_for(tmp_path)
+    packet = tcp(b"seen by both recorders", seq=7)
+    add_segment(manager, 78, [(NOW - 79, packet)], index=1)
+    add_segment(manager, 20, [(NOW - 79 + 0.000005, packet),  # the second recorder's copy
+                              (NOW - 78.9, packet),  # a real retransmission of the same bytes
+                              (NOW - 60, tcp(b"two", seq=40))], index=2)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [3]
+
+
+def test_history_adopted_without_an_interface_joins_the_same_file(tmp_path):
+    manager = manager_for(tmp_path)
+    old = add_segment(manager, 100, index=1)
+    del manager._segments[old]["interface"]  # recovered after a reinstall
+    add_segment(manager, 40, index=2)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [2]
+
+
 def test_release_deletes_evidence_files_but_keeps_history(tmp_path):
     manager = manager_for(tmp_path)
     add_segment(manager, 10)
@@ -462,3 +482,20 @@ def test_a_failed_alert_restart_still_returns_to_the_normal_snap_length(tmp_path
     thread.join(5)
 
     assert manager._alert_until is not None
+
+
+@pytest.mark.parametrize("master_url, expected", [
+    # Only the agent's own calls to its master are left out; the rest of port 8001/80 stays visible.
+    ("http://192.168.56.1:8001", "port 20000 or (host 192.168.56.1 and port 8001)"),
+    ("https://[fd00::1]", "port 20000 or (host fd00::1 and port 443)"),
+    ("", "port 20000 or port 8000"),
+    ("https://master.lan:8443", "port 20000 or port 8000"),
+    ("http://10.0.0.1:notaport", "port 20000 or port 8000"),
+])
+def test_default_capture_filter_leaves_out_only_the_agents_own_traffic(monkeypatch, master_url, expected):
+    import agent_config
+
+    monkeypatch.setenv("PALANTIR_MASTER_URL", master_url)
+    monkeypatch.delenv("PALANTIR_COLLECTOR_PORT", raising=False)
+    assert agent_config._default_pcap_exclude() == expected
+    assert build_bpf_filter(expected) == f"not ({expected})"
