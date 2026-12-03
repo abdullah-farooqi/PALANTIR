@@ -53,8 +53,9 @@ async def test_rules_are_the_ones_really_evaluated_and_follow_the_stored_thresho
 
     ids = {rule["id"] for rule in rules}
     assert next(r for r in rules if r["id"] == "threshold-cpu-critical")["condition"] == expected
-    assert not any("disk" in i or "ebpf" in i.lower() or "c2" in i for i in ids)
-    assert {r["category"] for r in rules} == {"system", "anomaly", "capture"}
+    assert not any("ebpf" in i.lower() or "c2" in i for i in ids)
+    assert {"threshold-disk-warning", "threshold-packets-critical", "threshold-half_open-warning"} <= ids
+    assert {r["category"] for r in rules} == {"system", "network", "anomaly", "capture"}
 
 
 async def test_acknowledge_is_stored_counts_only_real_alerts_and_needs_admin(api, alert):
@@ -74,10 +75,11 @@ async def test_acknowledge_is_stored_counts_only_real_alerts_and_needs_admin(api
 
 async def test_thresholds_need_admin_reject_inverted_levels_and_say_which_are_checked(api):
     rows = {r["id"]: r for r in (await api.get("/api/v1/settings/thresholds")).json()}
-    assert rows["cpu"]["evaluated"] and rows["ram"]["evaluated"] and not rows["disk"]["evaluated"]
+    assert all(row["evaluated"] for row in rows.values())
     body = {"warning_val": rows["cpu"]["warning_val"], "critical_val": rows["cpu"]["critical_val"]}
 
     assert (await api.put("/api/v1/settings/thresholds/cpu", json={"warning_val": 90, "critical_val": 10})).status_code == 422
+    assert (await api.put("/api/v1/settings/thresholds/cpu", json={"warning_val": 90, "critical_val": 150})).status_code == 422
     api.role["value"] = "read"
     assert (await api.put("/api/v1/settings/thresholds/cpu", json=body)).status_code == 403
     assert (await api.get("/api/v1/settings/thresholds")).status_code == 200

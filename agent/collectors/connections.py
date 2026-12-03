@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 import socket
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,7 @@ def collect_connections() -> dict[str, Any]:
     # Read the HOST's socket tables (not this container's) and resolve owners in a single pass.
     parsed: list[dict[str, Any]] = []
     total_count = 0
+    states: Counter[str] = Counter()  # every TCP socket, so a SYN flood shows past the row limit
     for table, kind, ipv6 in (("tcp", "tcp", False), ("tcp6", "tcp", True), ("udp", "udp", False), ("udp6", "udp", True)):
         for line in _host_net_file(table).splitlines()[1:]:
             fields = line.split()
@@ -77,10 +79,12 @@ def collect_connections() -> dict[str, Any]:
                 "inode": fields[9],
             }
             total_count += 1
+            if kind == "tcp":
+                states[item["state"]] += 1
             if len(parsed) < _MAX_SOCKETS:
                 parsed.append(item)
     if not parsed:
-        return _status_data({"count": total_count, "truncated": total_count > 0, "sockets": []}, "partial")
+        return _status_data({"count": total_count, "truncated": total_count > 0, "sockets": [], "states": dict(states)}, "partial")
 
     owners = _socket_inode_owners({row["inode"] for row in parsed if row["inode"] != "0"})
     names: dict[int, str | None] = {}
@@ -107,4 +111,4 @@ def collect_connections() -> dict[str, Any]:
             "remote_port": row["remote"][1] if row["remote"] else None,
             "state": row["state"],
         })
-    return _status_data({"count": total_count, "truncated": total_count > len(rows), "sockets": rows})
+    return _status_data({"count": total_count, "truncated": total_count > len(rows), "sockets": rows, "states": dict(states)})

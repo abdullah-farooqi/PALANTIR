@@ -27,6 +27,7 @@ _FILE_ID = re.compile(r"^capture_\d{8}T\d{6}Z_[0-9a-f]{12}\.pcap\d*$")
 # The kernel hands packets to tcpdump in blocks, up to a second late, and a stopped tcpdump
 # discards the block it has not read. The old recorder must outlive that delay.
 _OVERLAP_SECONDS = 1.5
+_TWIN_SECONDS = 0.0001  # the two recorders stamp one packet 3-8 µs apart
 _COMPRESSION_ALIASES = {"none": "none", "gz": "gzip", "gzip": "gzip", "zst": "zstd", "zstd": "zstd"}
 
 
@@ -331,7 +332,7 @@ class PCapManager:
             # and one file can only hold one snap length and one link type (the interface decides it).
             if (previous is None or size + segment["raw_bytes"] > self.bundle_bytes
                     or previous["trimmed"] != segment["trimmed"] or previous["snaplen"] != segment["snaplen"]
-                    or previous.get("interface") != segment.get("interface")):
+                    or (previous.get("interface") or self.interface) != (segment.get("interface") or self.interface)):
                 groups.append([])
                 size = 0
             groups[-1].append(segment)
@@ -355,7 +356,7 @@ class PCapManager:
         packets = raw_bytes = 0
         first: float | None = None
         last: float | None = None
-        recent: set[tuple] = set()
+        recent: dict[int, list[float]] = {}
         link: int | None = None
         with self._compressed_writer(temporary) as target:
             for position, segment in enumerate(group):
@@ -368,15 +369,20 @@ class PCapManager:
                         raw_bytes += len(header)
                     elif link != segment_link:
                         raise PCapError("capture segments use different link types")
-                    overlap_until, repeated, recent = last, recent, set()
+                    overlap_until, repeated, recent = last, recent, {}
                     for seconds, fraction, _original, head, data in iter_records(source, endian):
                         stamp = seconds + fraction / scale
-                        key = (seconds, fraction, hash(data))
-                        # Both tcpdumps record the packets seen while one replaces the other.
-                        if overlap_until is not None and stamp <= overlap_until and key in repeated:
-                            continue
+                        digest = hash(data)
+                        # Both tcpdumps record the packets seen while one replaces the other, stamped
+                        # microseconds apart; a retransmission of the same bytes comes much later.
+                        if overlap_until is not None and stamp <= overlap_until + _TWIN_SECONDS:
+                            twins = repeated.get(digest, [])
+                            twin = next((t for t in twins if abs(t - stamp) < _TWIN_SECONDS), None)
+                            if twin is not None:
+                                twins.remove(twin)
+                                continue
                         if following is not None and stamp >= following - 1:
-                            recent.add(key)
+                            recent.setdefault(digest, []).append(stamp)
                         target.write(head)
                         target.write(data)
                         packets += 1

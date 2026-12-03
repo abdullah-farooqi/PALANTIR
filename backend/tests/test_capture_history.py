@@ -392,3 +392,38 @@ async def test_timeline_api_redacts_command_lines_and_needs_a_token(case):
     await async_engine.dispose()
     assert response.status_code == 200, response.text
     assert "hunter2" not in response.text and "Process started: job" in response.text
+
+
+def test_capture_is_not_requested_from_a_host_whose_capture_is_down(case, collector):
+    scheduled, _transfers = collector
+    with get_sync_session() as session:
+        session.get(MonitoredNode, case[0]).capabilities = {"features": [{
+            "name": "packet_capture", "status": "unavailable",
+            "details": {"last_error": "tcpdump exited unexpectedly with status 1"}}]}
+        session.commit()
+
+    assert capture(case) == 0
+
+    assert FakeCollector.calls == [] and scheduled == []  # no request, and no half hour of retries
+    [row] = evidence(case)
+    assert row.status == "unavailable" and "tcpdump exited unexpectedly" in row.error_message
+
+
+def test_an_alert_hovering_at_its_level_starts_one_investigation_and_one_capture(case, collector, monkeypatch):
+    from services.metrics import MetricsService
+
+    monkeypatch.setattr(service, "_enqueue", lambda *_args: None)
+    FakeCollector.answers = [manifest("alert")]
+    metrics = MetricsService()
+    with get_sync_session() as session:
+        for cpu in (85.0, 75.0, 70.0, 85.0):  # raised, held by the clear margin, cleared, raised again
+            asyncio.run(metrics._evaluate_alerts(case[0], session, {"cpu": cpu}))
+            session.commit()
+        events = session.execute(select(AlertEvent).where(AlertEvent.node_id == case[0])
+                                 .order_by(AlertEvent.id)).scalars().all()
+        alert_investigations = session.execute(select(AgentInvestigation.id).where(
+            AgentInvestigation.node_id == case[0], AgentInvestigation.trigger_type == "alert")).scalars().all()
+
+    assert [e.status for e in events] == ["WARNING", "CLEAR", "WARNING"]
+    assert len(alert_investigations) == 1 and len(FakeCollector.calls) == 1
+    assert events[2].investigation_id == events[0].investigation_id == alert_investigations[0]

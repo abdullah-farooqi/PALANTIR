@@ -1154,3 +1154,37 @@ async def test_fixture_pcap_runs_through_analysis_and_ui_response(
     assert download.status_code == 200
     assert download.content == capture
 
+
+
+@pytest.mark.asyncio
+async def test_export_reports_each_files_latest_run_and_the_worst_score(client, existing_node):
+    created = await client.post("/api/v1/investigations", json={"node_id": existing_node.id, "trigger_type": "manual"})
+    investigation_id = created.json()["id"]
+    match = {"providers": [{"provider": "Spamhaus DROP"}], "description": "Listed by Spamhaus DROP"}
+    t0 = datetime.now(timezone.utc)
+    async with AsyncSessionLocal() as session:
+        first, second = (InvestigationEvidence(investigation_id=investigation_id, node_id=existing_node.id,
+                                               evidence_type="pcap_collection", status="complete") for _ in range(2))
+        session.add_all([first, second])
+        await session.flush()
+        # (file, minutes after t0, score, IOC): the first file was analysed twice; the rerun replaces its results.
+        for evidence, minutes, score, ioc in ((first, 0, 6.0, ("port", "4444", None)),
+                                              (first, 5, 2.0, ("ipv4", "1.10.16.10", match)),
+                                              (second, 1, 5.0, None)):
+            run_id = uuid4().hex
+            session.add(PcapAnalysisRuns(run_id=run_id, evidence_id=evidence.id, investigation_id=investigation_id,
+                                         node_id=existing_node.id, status="complete", current_step="score_severity",
+                                         started_at=t0 + timedelta(minutes=minutes)))
+            await session.flush()
+            session.add(PcapSeverityScores(run_id=run_id, evidence_id=evidence.id, investigation_id=investigation_id,
+                                           overall_score=score, overall_severity="medium", cvss_base_max=0.0,
+                                           ioc_risk_score=0.0, anomaly_score=0.0, factors={}))
+            if ioc:
+                session.add(PcapIocs(run_id=run_id, evidence_id=evidence.id, ioc_type=ioc[0], ioc_value=ioc[1],
+                                     context={}, is_allowlisted=False, threat_intel_match=ioc[2]))
+        await session.commit()
+
+    report = (await client.get(f"/api/v1/investigations/{investigation_id}/export")).json()
+
+    assert report["iocs"] == [{"type": "ipv4", "value": "1.10.16.10", "allowlisted": False, "threat_intel_match": match}]
+    assert report["severity"]["overall_score"] == 5.0

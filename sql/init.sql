@@ -434,9 +434,12 @@ CREATE TABLE IF NOT EXISTS system_alert_thresholds (
 
 INSERT INTO system_alert_thresholds (id, name, chart, metric_key, units, warning_val, critical_val, description)
 VALUES 
-  ('cpu', 'high_cpu_utilization', 'system.cpu', 'cpu_pct', '%', 5.0, 80.0, 'Host CPU utilization threshold'),
-  ('ram', 'ram_in_use', 'system.ram', 'ram_pct', '%', 50.0, 85.0, 'Host memory utilization threshold'),
-  ('disk', 'root_disk_space', 'system.disk', 'root_used_pct', '%', 80.0, 90.0, 'Root disk partition used percentage')
+  ('cpu', 'high_cpu_utilization', 'system.cpu', 'cpu_pct', '%', 80.0, 95.0, 'Host CPU utilization threshold'),
+  ('ram', 'ram_in_use', 'system.ram', 'ram_pct', '%', 85.0, 95.0, 'Host memory utilization threshold'),
+  ('disk', 'root_disk_space', 'system.disk', 'root_used_pct', '%', 80.0, 90.0, 'Root disk partition used percentage'),
+  ('packets', 'inbound_packet_rate', 'net.packets', 'rx_packets_per_sec', 'packets/s', 20000.0, 50000.0, 'Packets received per second on the busiest interface'),
+  ('bandwidth', 'inbound_bandwidth', 'net.bandwidth', 'rx_mbit_per_sec', 'Mbit/s', 400.0, 800.0, 'Traffic received on the busiest interface'),
+  ('half_open', 'half_open_connections', 'net.tcp_half_open', 'syn_recv', 'connections', 50.0, 100.0, 'TCP connections waiting for the client to finish the handshake (SYN flood)')
 ON CONFLICT (id) DO NOTHING;
 
 -- ─────────────────────────────────────────────────────────────────────

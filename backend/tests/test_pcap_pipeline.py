@@ -1169,3 +1169,20 @@ def test_retransmissions_do_not_lower_reassembly_quality():
     entry = {"reassembler": r, "client_ip": "1.1.1.1", "server_ip": "2.2.2.2", "client_port": 1, "server_port": 80,
              "first_seen": now, "last_seen": now, "truncated": False}
     assert _session_row("r", 1, None, entry, 65535).reassembly_quality == 1.0
+
+
+def test_copy_filter_drops_recorder_overlap_twins_but_keeps_retransmissions():
+    from workers.pcap.capture import _CopyFilter
+
+    def pkt(at, point=(b"\x00\x00\x00\x02", 4)):
+        return {"src_ip": "10.0.2.15", "dst_ip": "93.184.216.34", "src_port": 40000, "dst_port": 80,
+                "protocol": "tcp", "ip_id": 7, "seq": 1, "ack": 0, "flags": {"SYN": 1}, "wire_payload_len": 0,
+                "payload": b"", "timestamp": datetime.fromtimestamp(at, timezone.utc), "capture_point": point}
+
+    # The old recorder's copy, the new recorder's twin 5 us earlier (file order), a real retransmission 1 s later.
+    copies = _CopyFilter()
+    assert [copies.is_copy(pkt(t)) for t in (100.000005, 100.0, 101.0)] == [False, True, False]
+    # A single-interface capture has no capture point; its overlap twins go too.
+    copies = _CopyFilter()
+    assert [copies.is_copy(pkt(t, None)) for t in (100.000005, 100.0, 101.0)] == [False, True, False]
+    assert copies.removed == 1

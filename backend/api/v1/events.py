@@ -18,6 +18,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from models.threshold import SystemAlertThreshold
 from services.anomaly import CONTEXT_RULES
+from services.metrics import ALERT_RULES
 from workers.pcap_pipeline import CVE_SIGNATURES
 
 router = APIRouter(prefix="/events", tags=["Fleet events"])
@@ -162,15 +163,18 @@ async def list_fleet_events(
 async def _detection_rules(session: AsyncSession) -> list[dict[str, Any]]:
     stored = {row.id: row for row in (await session.execute(select(SystemAlertThreshold))).scalars()}
     rules: list[dict[str, Any]] = []
-    for key, (category, title) in {"cpu": ("system", "Host CPU use"), "ram": ("system", "Host memory use")}.items():
+    for key, rule in ALERT_RULES.items():
         row = stored.get(key)
         if row is None:
             continue
         for severity, value in (("WARNING", row.warning_val), ("CRITICAL", row.critical_val)):
             rules.append({
-                "id": f"threshold-{key}-{severity.lower()}", "name": f"{title} {severity.lower()}", "category": category,
-                "chart": row.chart, "severity": severity, "condition": f">= {value:g}{row.units}",
-                "description": "Checked against each collected system sample. A change of level records one alert event.",
+                "id": f"threshold-{key}-{severity.lower()}", "name": f"{rule.title} {severity.lower()}",
+                "category": "network" if rule.chart.startswith("net.") else "system",
+                "chart": rule.chart, "severity": severity,
+                "condition": f">= {value:g}{'' if row.units == '%' else ' '}{row.units}",
+                "description": "Checked on each collection. A change of level records one alert event; "
+                               "a raised alert clears once the value is 10% below the level.",
             })
     for context, (_noise, minimum) in CONTEXT_RULES.items():
         rules.append({

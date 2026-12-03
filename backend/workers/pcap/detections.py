@@ -27,7 +27,7 @@ from models.pcap_analysis import (
     PcapIocs,
     PcapThreatIntelCache,
 )
-from services.threat_feeds import load_feeds, match_address, source_records
+from services.threat_feeds import load_feeds, match_address, match_file, source_records
 from workers.celery_app import celery_app
 from workers.pcap.artifacts import _clean
 from workers.pcap.common import _heartbeat, _select_run, _task_ids, _tracked_step
@@ -204,9 +204,9 @@ def pcap_analysis_extract_iocs(
             ip_str = str(fl.dst_ip)
             itype = "ipv6" if ":" in ip_str else "ipv4"
             add_ioc(itype, ip_str, {"source": "flow", "protocol": fl.protocol, "role": "dst"}, flow_id=fl.id)
-        for p in (fl.src_port, fl.dst_port):
-            if p and p in SUSPICIOUS_PORTS:
-                add_ioc("port", str(p), {"source": "flow", "protocol": fl.protocol, "flow_key": fl.flow_key}, flow_id=fl.id)
+        # The service port only: a client's random source port says nothing, and a scan or flood hits them all.
+        if fl.dst_port and fl.dst_port in SUSPICIOUS_PORTS:
+            add_ioc("port", str(fl.dst_port), {"source": "flow", "protocol": fl.protocol, "flow_key": fl.flow_key}, flow_id=fl.id)
 
     # 2. Artifact domains, URLs, JA3, Hashes
     for art in artifacts:
@@ -303,19 +303,17 @@ def _is_adverse(match: dict[str, Any]) -> bool:
 
 
 def _match_blocklists(run_id: str, feeds: list[Any]) -> int:
-    if not feeds:
-        return 0
     with get_sync_session() as session:
         rows = session.execute(
             select(PcapIocs).where(
                 PcapIocs.run_id == run_id,
                 PcapIocs.is_allowlisted.is_(False),
-                PcapIocs.ioc_type.in_(("ipv4", "ipv6")),
+                PcapIocs.ioc_type.in_(("ipv4", "ipv6", "sha256")),
             )
         ).scalars().all()
         listed = 0
         for ioc in rows:
-            matches = match_address(ioc.ioc_value, feeds)
+            matches = match_file(ioc.ioc_value) if ioc.ioc_type == "sha256" else match_address(ioc.ioc_value, feeds)
             if matches:
                 ioc.threat_intel_match = {
                     "providers": matches,
