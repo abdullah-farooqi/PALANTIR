@@ -10,3 +10,10 @@ htmlcov/
 *.log
 .git
 .gitignore
+.env
+.env.*
+tests/
+celerybeat-schedule*
+Dockerfile
+.dockerignore
+requirements-dev.txt
