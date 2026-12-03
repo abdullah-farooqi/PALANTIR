@@ -611,9 +611,10 @@ fi
 if [ -n "$IFACE" ]; then
   echo -e "Network Interface Detected: ${YELLOW}${IFACE}${NC}"
 fi
-echo -e "Target Host IP Address    : ${CYAN}${HOST_IP}${NC}"
-if [ "$IS_VM" = "1" ] && [[ "$HOST_IP" =~ ^(192\.168\.122\.|10\.0\.2\.) ]]; then
-  echo -e "${YELLOW}Note: This VM is using internal NAT subnet (${HOST_IP}).${NC}"
+# The address the master uses: the default route may leave through NAT while the master is on another adapter.
+echo -e "Collector address         : ${CYAN}${COLLECTOR_URL}${NC}"
+if [ "$IS_VM" = "1" ] && [[ "$COLLECTOR_URL" =~ //(192\.168\.122\.|10\.0\.2\.) ]] && [[ "$ENROLL_RESULT" != nat:* ]]; then
+  echo -e "${YELLOW}Note: this VM is reachable only through its internal NAT address (${COLLECTOR_URL}).${NC}"
   echo -e "If Master Server is on a separate PC, simply run on Master Server:"
   echo -e "  ${CYAN}sudo bash scripts/Automatic-VM-Setup-For-NAT.sh${NC}"
 fi
