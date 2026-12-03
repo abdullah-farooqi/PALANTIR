@@ -241,6 +241,8 @@ jobs:
 
       - name: Run Full Pytest Suite in Live Stack
         run: |
+          # Ping the worker before dev requirements are installed: it proves the runtime image alone can run Celery.
+          docker compose exec -T celery_worker celery -A workers.celery_app.celery_app inspect ping -t 10
           docker compose exec -T backend sh -c 'pip install -q -r requirements-dev.txt && pytest tests/ -v'
 
       - name: Save smoke-tested images for delivery

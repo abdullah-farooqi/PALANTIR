@@ -9,6 +9,7 @@ asyncpg>=0.29.0
 psycopg[binary]>=3.1.18
 celery>=5.3.6
 redis>=5.0.3
+packaging>=23.0  # kombu's redis transport imports it but does not declare it
 
 # PCAP Analysis
 scapy>=2.5.0,<3.0.0
