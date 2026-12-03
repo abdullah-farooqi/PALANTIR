@@ -169,8 +169,9 @@ export default function InvestigationAnalysis({ investigation, refreshMs, onToas
     setTriggering(true);
     try {
       const result = await api.triggerInvestigationAnalysis(investigation.id, targetEvidence, true);
-      onToast?.(`PCAP analysis ${result.run_id} queued`);
-      addToast('Analysis queued', `Run ${result.run_id.slice(0, 10)} submitted to worker pool`, 'success');
+      const text = result.reused ? `Run ${result.run_id.slice(0, 10)} is already ${result.status}` : `Run ${result.run_id.slice(0, 10)} submitted to worker pool`;
+      onToast?.(`PCAP analysis ${result.run_id} ${result.reused ? result.status : 'queued'}`);
+      addToast(result.reused ? 'Analysis already exists' : 'Analysis queued', text, 'success');
       setReRunModalOpen(false);
       setSelectedRunId(result.run_id);
       setCollection('overview');

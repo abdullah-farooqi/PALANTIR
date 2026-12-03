@@ -110,7 +110,7 @@ def _virustotal_slot(now: datetime) -> str:
 
     try:
         client = Redis.from_url(settings.REDIS_URL, socket_timeout=2)
-        for window, limit, ttl in (("day", VT_PER_DAY, 90_000), ("minute", VT_PER_MINUTE, 120)):
+        for window, limit, ttl in (("minute", VT_PER_MINUTE, 120), ("day", VT_PER_DAY, 90_000)):
             stamp = now.strftime("%Y%m%d" if window == "day" else "%Y%m%d%H%M")
             name = f"palantir:virustotal:{stamp}"
             used = client.incr(name)
@@ -223,6 +223,7 @@ def run_round(run_id: str) -> int | None:
         errors = dict(state.get("errors") or {})
         stopped: dict[str, str] = {}
         waiting_for_quota, calls, matched = False, 0, False
+        throttled_now: set[str] = set()
 
         for sha256, entry in state["files"].items():
             for name, result in list(entry["results"].items()):
@@ -238,7 +239,7 @@ def run_round(run_id: str) -> int | None:
                     if name in stopped:
                         entry["results"][name] = {"status": "failed", "reason": stopped[name]}
                         continue
-                    if calls >= LOOKUPS_PER_ROUND or (name == "VirusTotal" and waiting_for_quota):
+                    if calls >= LOOKUPS_PER_ROUND or name in throttled_now or (name == "VirusTotal" and waiting_for_quota):
                         continue
                     if name == "VirusTotal":
                         slot = _virustotal_slot(datetime.now(timezone.utc))
@@ -259,6 +260,7 @@ def run_round(run_id: str) -> int | None:
                         continue
                     except Throttled:
                         state["throttled"] = state.get("throttled", 0) + 1
+                        throttled_now.add(name)
                         waiting_for_quota = True
                         if state["throttled"] >= MAX_THROTTLED_ROUNDS:
                             stopped[name] = "the service quota is used up"

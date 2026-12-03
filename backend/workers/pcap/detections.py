@@ -90,6 +90,8 @@ def is_ioc_allowlisted(
                 return True, "Multicast Address"
             if ip.is_reserved:
                 return True, "IETF Reserved Address"
+            if not ip.is_global:  # CGNAT 100.64/10, documentation and benchmark ranges
+                return True, "Non-routable Address"
 
             for a_type, pattern, desc in allowlist_entries:
                 if a_type in (ioc_type, "ip"):
@@ -110,8 +112,6 @@ def is_ioc_allowlisted(
                 clean_pat = pattern.lower().strip(".")
                 if fnmatch.fnmatch(clean_domain, clean_pat):
                     return True, desc or f"Matched domain pattern {pattern}"
-                if clean_pat.startswith("*.") and clean_domain.endswith(clean_pat[1:]):
-                    return True, desc or f"Matched domain suffix {pattern}"
 
     elif ioc_type == "port":
         try:
@@ -160,6 +160,8 @@ def pcap_analysis_extract_iocs(
 
     def add_ioc(ioc_type: str, ioc_val: str, ctx: dict[str, Any], flow_id: int | None = None, artifact_id: int | None = None) -> None:
         ioc_val = _clean(ioc_val).strip()[:512]
+        if ioc_type == "domain":
+            ioc_val = ioc_val.lower().rstrip(".")
         if not ioc_val:
             return
         key = (ioc_type, ioc_val)
@@ -216,7 +218,7 @@ def pcap_analysis_extract_iocs(
             if qname:
                 add_ioc("domain", qname, {"source": "dns", "type": art.artifact_type}, flow_id=f_id, artifact_id=a_id)
             for ans in meta.get("answers") or []:
-                if ans.get("type") == 1 and ans.get("rdata"):
+                if ans.get("type") == 1 and _is_ip_literal(str(ans.get("rdata") or "")):
                     add_ioc("ipv4", ans["rdata"], {"source": "dns_answer", "domain": qname}, flow_id=f_id, artifact_id=a_id)
 
         elif art.artifact_type == "tls_client_hello":
@@ -388,7 +390,7 @@ def _lookup_otx(ioc_type: str, ioc_value: str, api_key: str) -> dict[str, Any] |
     if not section:
         return None
     try:
-        url = f"https://otx.alienvault.com/api/v1/indicators/{section}/{ioc_value}/general"
+        url = f"https://otx.alienvault.com/api/v1/indicators/{section}/{urllib.parse.quote(ioc_value, safe='')}/general"
         resp = httpx.get(url, headers={"X-OTX-API-KEY": api_key}, timeout=10.0)
         if resp.status_code != 200:
             return None
@@ -437,6 +439,9 @@ def pcap_analysis_enrich_iocs(
     rate = max(1, int(settings.PCAP_THREAT_INTEL_RATE_PER_MIN or 10))
     min_interval = 60.0 / rate
     last_call = 0.0
+    # Calls are throttled, so an unbounded IOC list would hit the Celery time limit and fail the run.
+    deadline = time.monotonic() + settings.PCAP_TASK_SOFT_TIME_LIMIT * 0.8
+    truncated = False
     enriched = 0
 
     def _throttle() -> None:
@@ -474,6 +479,9 @@ def pcap_analysis_enrich_iocs(
                 if cached is not None:
                     matches.append({**cached, "cached": True})
                     continue
+                if time.monotonic() + min_interval > deadline:
+                    truncated = True
+                    continue
                 _throttle()
                 payload = fetcher()
                 if payload is None:
@@ -482,8 +490,11 @@ def pcap_analysis_enrich_iocs(
                 matches.append({**payload, "cached": False})
 
             if matches:
-                earlier = (ioc.threat_intel_match or {}).get("providers") or []  # blocklist hits
-                matches = earlier + [m for m in matches if _is_adverse(m)] or earlier
+                adverse = [m for m in matches if _is_adverse(m)]
+                names = {m.get("provider") for m in adverse}
+                # blocklist hits; a re-run replaces its own earlier answers
+                earlier = [m for m in (ioc.threat_intel_match or {}).get("providers") or [] if m.get("provider") not in names]
+                matches = earlier + adverse or earlier
             if matches:
                 ioc.threat_intel_match = {
                     "providers": matches,
@@ -492,13 +503,13 @@ def pcap_analysis_enrich_iocs(
                     ),
                 }
                 enriched += 1
-
-        session.commit()
+            session.commit()  # keeps cache rows from locking out other runs and survives a later failure
 
     return {
         "run_id": run_id,
         "evidence_id": evidence_id,
         "enriched": enriched,
+        "truncated": truncated,
         "status": "complete",
     }
 
@@ -533,7 +544,7 @@ CVE_SIGNATURES = [
         "title": "GNU Bash Remote Code Execution (Shellshock)",
         "cvss": 9.8,
         "severity": "critical",
-        "pattern": re.compile(r"\(\)\s*\{\s*[:;]\s*\};", re.IGNORECASE),
+        "pattern": re.compile(r"\(\)\s*\{\s*[\w:]*\s*;\s*\}", re.IGNORECASE),
         "match_type": "payload_signature",
         "confidence": "high",
         "description": "Shellshock trailing function definition detected in request headers/body.",
@@ -574,18 +585,16 @@ def pcap_analysis_match_cve(
 
     logger.info("Scanning for CVE matches for evidence %s (run %s)", evidence_id, run_id)
 
+    artifact_labels = {"http_request": "HTTP request", "http_response": "HTTP response", "http_file": "HTTP file transfer"}
     with get_sync_session() as session:
         artifacts = session.execute(
-            select(PcapArtifacts).where(PcapArtifacts.run_id == run_id)
+            select(PcapArtifacts).where(PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type.in_(artifact_labels))
         ).scalars().all()
 
     matches_to_insert: list[PcapCveMatches] = []
     seen_cves: set[str] = set()
-    artifact_labels = {"http_request": "HTTP request", "http_response": "HTTP response", "http_file": "HTTP file transfer"}
 
     for art in artifacts:
-        if art.artifact_type not in artifact_labels:
-            continue
         meta = art.metadata_json or {}
         scan: list[tuple[str, str]] = [
             (f"header {name}", f"{name}: {value}") for name, value in (meta.get("headers") or {}).items()
@@ -596,6 +605,9 @@ def pcap_analysis_match_cve(
 
         for location, text in scan:
             for sig in CVE_SIGNATURES:
+                # A banner names the server; a client's own User-Agent library is not one.
+                if sig["match_type"] == "banner" and art.artifact_type == "http_request":
+                    continue
                 found = sig["pattern"].search(text)
                 if not found:
                     continue

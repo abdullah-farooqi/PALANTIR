@@ -55,6 +55,7 @@ export function filterInvestigations(items, search) {
 export function resultLimitMessages(limits) {
   return [
     limits?.artifacts_dropped && `${limits.artifacts_dropped} artifact record(s) were not stored (per-run ceiling)`,
+    limits?.packets_over_connection_cap && `${limits.packets_over_connection_cap} packet(s) from connections beyond the per-run connection ceiling were not inspected`,
     limits?.capped_streams && `${limits.capped_streams} TCP stream(s) hit the memory ceiling and were only partly inspected`,
     limits?.ooo_dropped_bytes && `${limits.ooo_dropped_bytes} out-of-order byte(s) were discarded`,
   ].filter(Boolean);
@@ -244,8 +245,8 @@ function captureState(evidence) {
 export function buildStages({ evidence, run, detail }) {
   const status = run?.status;
   const durations = detail?.step_durations || {};
-  const failedStep = detail?.rollback_info?.error_step || run?.error_step;
-  return STAGES.map((stage) => {
+  const failedStep = detail?.rollback_info?.error_step || run?.error_step || run?.current_step;
+  const stages = STAGES.map((stage) => {
     if (stage.key === 'capture') return { ...stage, state: captureState(evidence), seconds: null, substeps: [] };
     const substeps = stage.steps.map((key) => {
       const seconds = durations[key] ?? null;
@@ -263,5 +264,11 @@ export function buildStages({ evidence, run, detail }) {
     const measured = substeps.every((s) => s.seconds != null);
     return { ...stage, state, substeps, seconds: measured ? substeps.reduce((sum, s) => sum + s.seconds, 0) : null };
   });
+  // A failure outside the worker steps (e.g. the queue refused the job) stops at the first stage that never ran.
+  if (['failed', 'rolled_back'].includes(status) && !stages.some((s) => s.state === 'failed')) {
+    const stopped = stages.find((s) => s.key !== 'capture' && s.state !== 'done');
+    if (stopped) stopped.state = 'failed';
+  }
+  return stages;
 }
 

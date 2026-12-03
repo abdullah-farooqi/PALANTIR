@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { artifactLabel, artifactStatus, captureFindings, formatSpan, intelStatus, riskReason, sessionBreakdown, formatStepSeconds, serviceName, filterInvestigations, pickInvestigation, pipelineSteps, resultLimitMessages, fileCheckStatus,
-  trimNote, historySummary, offsetLabel,
+  trimNote, historySummary, offsetLabel, buildStages,
 } from '../src/lib/analysis.js';
 
 test('pickInvestigation prefers capture evidence and keeps a valid selection', () => {
@@ -41,6 +41,7 @@ test('artifact labels and status describe the stored record', () => {
 test('capped results are spelled out and complete results say nothing', () => {
   assert.deepEqual(resultLimitMessages(null), []);
   assert.equal(resultLimitMessages({ capped_streams: 2, artifacts_dropped: 5 }).length, 2);
+  assert.match(resultLimitMessages({ packets_over_connection_cap: 9 })[0], /9 packet\(s\)/);
 });
 
 test('investigations are found by number or host', () => {
@@ -133,4 +134,14 @@ test('buildStages groups worker steps into operator stages and never invents pro
 
   const transferring = buildStages({ evidence: { status: 'uploading' }, run: null, detail: null });
   assert.deepEqual(transferring.map((s) => s.state), ['active', 'pending', 'pending', 'pending', 'pending']);
+});
+
+test('a failed run whose error step is not a pipeline step still shows where it stopped', () => {
+  const evidence = { status: 'complete' };
+  for (const run of [{ status: 'failed', error_step: 'dispatch' }, { status: 'failed', error_step: null, current_step: 'validate' }]) {
+    const stages = buildStages({ evidence, run, detail: { step_durations: {} } });
+    assert.deepEqual(stages.filter((s) => s.state === 'failed').map((s) => s.key), ['parse']);
+  }
+  const ok = buildStages({ evidence, run: { status: 'failed', error_step: 'match_cve' }, detail: { step_durations: {} } });
+  assert.deepEqual(ok.filter((s) => s.state === 'failed').map((s) => s.key), ['intel']);
 });
