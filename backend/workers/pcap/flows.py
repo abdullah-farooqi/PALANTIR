@@ -114,10 +114,11 @@ class TCPStreamReassembler:
             self.client_bytes += length
             self.client_win = win
             if flags.get("SYN") and not flags.get("ACK"):
+                if not self.syn_seen:  # a repeated SYN must not rewind the stream
+                    self.syn_time = ts
+                    self.client_isn = seq
+                    self.client_expected = (seq + 1) & _SEQ_MASK
                 self.syn_seen = True
-                self.syn_time = ts
-                self.client_isn = seq
-                self.client_expected = (seq + 1) & _SEQ_MASK
             elif flags.get("ACK") and self.syn_seen and self.syn_ack_seen and self.state == "half_open":
                 self.state = "established"
                 self.established_time = ts
@@ -125,7 +126,7 @@ class TCPStreamReassembler:
             self.server_packets += 1
             self.server_bytes += length
             self.server_win = win
-            if flags.get("SYN") and flags.get("ACK"):
+            if flags.get("SYN") and flags.get("ACK") and not self.syn_ack_seen:
                 self.syn_ack_seen = True
                 self.server_isn = seq
                 self.server_expected = (seq + 1) & _SEQ_MASK
@@ -133,7 +134,7 @@ class TCPStreamReassembler:
 
         wire_len = max(len(payload), pkt.get("wire_payload_len", 0))
         if wire_len:
-            self._reassemble_direction(payload, seq, is_client, wire_len)
+            self._reassemble_direction(payload, (seq + bool(flags.get("SYN"))) & _SEQ_MASK, is_client, wire_len)
 
         if flags.get("RST"):
             self.state = "reset"
@@ -314,7 +315,8 @@ def _session_row(run_id: str, evidence_id: int, flow_id: int | None, entry: dict
     r.finalize()
     if not r.syn_seen and r.state == "open":
         r.state = "incomplete"
-    quality = max(0.0, min(1.0, r.reassembled_bytes / r.total_bytes)) if r.total_bytes else 1.0
+    unique = r.total_bytes - r.retransmit_bytes  # resent bytes are not missing data
+    quality = max(0.0, min(1.0, r.reassembled_bytes / unique)) if unique > 0 else 1.0
     truncated = snaplen <= 128 or entry["truncated"]
     if snaplen <= 128:
         confidence = "low"

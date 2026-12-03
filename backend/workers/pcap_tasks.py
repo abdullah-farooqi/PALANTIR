@@ -178,12 +178,15 @@ def transfer_pcap_artifact(self, evidence_id: int):
         # workers cannot all pass the same storage quota check.
         session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": _PCAP_STORAGE_LOCK})
         used_bytes = session.execute(
-            select(func.coalesce(func.sum(InvestigationEvidence.size_bytes), 0)).where(
+            # A transfer in flight has no size yet; its manifest size is what it will take.
+            select(func.coalesce(func.sum(
+                func.coalesce(InvestigationEvidence.size_bytes, InvestigationEvidence.collector_size_bytes, 0)
+            ), 0)).where(
                 InvestigationEvidence.status.in_(("complete", "uploading"))
             )
         ).scalar_one()
         if row.status == "uploading":
-            used_bytes -= row.size_bytes or 0
+            used_bytes -= row.size_bytes or row.collector_size_bytes or 0
         reserve_bytes = row.size_bytes or row.collector_size_bytes or settings.PCAP_MAX_UPLOAD_MB * 1024 * 1024
         storage_limit = settings.PCAP_EVIDENCE_STORAGE_LIMIT_GB * 1024**3
         if used_bytes + reserve_bytes > storage_limit:

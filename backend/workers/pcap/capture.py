@@ -5,9 +5,7 @@ import gzip
 import ipaddress
 import logging
 import os
-import shutil
 import struct
-import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +30,7 @@ except ImportError:
             return fn
         return decorator
 
+from core.config import settings
 from core.storage import (
     PCAP_CLASSIC_MAGICS,
     PCAPNG_MAGIC,
@@ -72,33 +71,24 @@ def open_decompressed_pcap(path: Path) -> Generator[Path, None, None]:
     os.close(fd)
     temp_path = Path(temp_path_str)
 
+    # shortcut: fixed 16x ratio cap on the upload limit, make it a setting if real captures exceed it
+    cap = 16 * settings.PCAP_MAX_UPLOAD_MB * 1024 * 1024
     try:
-        if suffix == ".gz":
-            with gzip.open(resolved, "rb") as src, temp_path.open("wb") as dst:
-                shutil.copyfileobj(src, dst, length=1024 * 1024)
-        elif suffix == ".zst":
-            decompressed = False
-            try:
-                import zstandard as zstd
-                dctx = zstd.ZstdDecompressor()
-                with resolved.open("rb") as src, temp_path.open("wb") as dst:
-                    dctx.copy_stream(src, dst)
-                decompressed = True
-            except (ImportError, Exception) as zerr:
-                logger.debug("zstandard library decompression failed (%s), trying zstd CLI", zerr)
+        with contextlib.ExitStack() as stack:
+            raw = stack.enter_context(resolved.open("rb"))
+            if suffix == ".gz":
+                src = stack.enter_context(gzip.GzipFile(fileobj=raw))
+            else:
+                import zstandard
 
-            if not decompressed:
-                if shutil.which("zstd") is not None:
-                    res = subprocess.run(
-                        ["zstd", "-d", "-q", "-c", str(resolved)],
-                        stdout=temp_path.open("wb"),
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                    )
-                    if res.returncode != 0:
-                        raise RuntimeError(f"zstd command line decompress failed with exit code {res.returncode}")
-                else:
-                    raise RuntimeError("zstd decompression required but neither zstandard nor zstd CLI is available")
+                src = stack.enter_context(zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True))
+            dst = stack.enter_context(temp_path.open("wb"))
+            written = 0
+            while chunk := src.read(1024 * 1024):
+                written += len(chunk)
+                if written > cap:
+                    raise ValueError(f"Capture decompresses to more than {cap} bytes; refusing decompression bomb")
+                dst.write(chunk)
 
         yield temp_path
     finally:
@@ -154,7 +144,10 @@ def iter_capture_packets(path: Path) -> Iterator[dict[str, Any]]:
         for data, meta in reader:
             if meta.tshigh is None or not meta.tsresol:
                 continue
-            ts = datetime.fromtimestamp(((meta.tshigh << 32) + meta.tslow) / meta.tsresol, timezone.utc)
+            try:
+                ts = datetime.fromtimestamp(((meta.tshigh << 32) + meta.tslow) / meta.tsresol, timezone.utc)
+            except (ValueError, OverflowError, OSError):  # corrupt timestamp: drop the packet, not the run
+                continue
             parsed = _parse_packet_bytes(data, meta.linktype, ts, meta.wirelen)
             if parsed is not None:
                 parsed["truncated"] = len(data) < meta.wirelen

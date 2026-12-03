@@ -235,12 +235,7 @@ async def _record_pcap_snapshot(
         if row is not None:
             row.status = "failed"
             row.error_message = "PCAP transfer could not be submitted to the worker queue."
-    await _maybe_await(session.commit())
-    if queued == 0:
-        try:
-            await client.release_pcap_snapshot(snapshot_id)
-        except Exception:
-            logger.warning("Could not release unqueued PCAP snapshot %s", snapshot_id, exc_info=True)
+    await _maybe_await(session.commit())  # failed rows keep the host's copy so Retry has something to fetch
     return queued
 
 

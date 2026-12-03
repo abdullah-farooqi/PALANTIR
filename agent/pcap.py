@@ -328,9 +328,10 @@ class PCapManager:
         for segment in chosen:
             previous = groups[-1][-1] if groups else None
             # Trimmed and complete minutes stay in separate files so each is labelled truthfully,
-            # and one file can only hold one snap length.
+            # and one file can only hold one snap length and one link type (the interface decides it).
             if (previous is None or size + segment["raw_bytes"] > self.bundle_bytes
-                    or previous["trimmed"] != segment["trimmed"] or previous["snaplen"] != segment["snaplen"]):
+                    or previous["trimmed"] != segment["trimmed"] or previous["snaplen"] != segment["snaplen"]
+                    or previous.get("interface") != segment.get("interface")):
                 groups.append([])
                 size = 0
             groups[-1].append(segment)
@@ -393,7 +394,7 @@ class PCapManager:
             "capture_finished_at": bounds[1].isoformat(),
             "duration_seconds": int(last - first),
             "original_size_bytes": raw_bytes,
-            "interface": self.interface,
+            "interface": group[0].get("interface") or self.interface,
             "snaplen": group[0]["snaplen"],
             "packet_count": packets,
             "sha256": self._sha256(path),
@@ -409,7 +410,7 @@ class PCapManager:
             return None
         connections, total = merge_connections([report["connections"] for report in reports], 1000)
         return {
-            **{name: sum(report[name] for report in reports)
+            **{name: sum(report.get(name, 0) for report in reports)
                for name in ("packets_seen", "packets_kept", "bytes_seen", "bytes_kept", "copies_removed")},
             "encrypted_limit_bytes": self._trimmer.encrypted_limit,
             "plain_limit_bytes": self._trimmer.plain_limit,
@@ -691,7 +692,7 @@ class PCapManager:
                     self._stop_event.wait(_OVERLAP_SECONDS)
             self._stop_process(process)
             self._register_closed_files(prefix, started_at, snaplen)
-            if reason == "alert_start" and replacement:
+            if reason == "alert_start":  # even without a replacement, so the snap length is still restored
                 with self._lock:
                     self._alert_until = time.monotonic() + self.alert_window_seconds
                 self._alert_started.set()
@@ -760,6 +761,7 @@ class PCapManager:
                 "raw_bytes": size,
                 "stored_bytes": size,
                 "snaplen": snaplen or self.snaplen,
+                "interface": self.interface,
                 "compressed": False,
                 "trimmed": False,
                 "trim": None,
