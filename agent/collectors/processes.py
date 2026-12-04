@@ -14,7 +14,7 @@ def collect_processes() -> dict[str, Any]:
     cores = len(_CPU_SAMPLER.current()["cores"] or []) if _CPU_SAMPLER.current() else 0
     cores = cores or psutil.cpu_count(logical=True) or 1
     rows: list[dict[str, Any]] = []
-    for proc in psutil.process_iter(attrs=["pid", "name", "status", "memory_info", "num_threads", "username", "create_time", "cpu_times", "cmdline"]):
+    for proc in psutil.process_iter(attrs=["pid", "ppid", "name", "status", "memory_info", "num_threads", "username", "uids", "create_time", "cpu_times", "cmdline"]):
         try:
             item = proc.info
             pid = item.get("pid")
@@ -26,8 +26,10 @@ def collect_processes() -> dict[str, Any]:
             core_pct = None
             if measured is not None and created is not None and abs(float(created) - measured[0]) <= agent_config.PID_REUSE_TOLERANCE_SECONDS:
                 core_pct = measured[1]
+            uids = item.get("uids")
             rows.append({
-                "pid": pid, "name": item.get("name"), "status": item.get("status"),
+                "pid": pid, "ppid": item.get("ppid"), "name": item.get("name"), "status": item.get("status"),
+                "elevated": uids.effective == 0 if uids else None,  # runs as root, Process Hacker's "Elevated"
                 "rss_bytes": memory.rss if memory else None, "threads": item.get("num_threads"),
                 "username": item.get("username"), "started_at": created,
                 "command": _redact_text(" ".join(item.get("cmdline") or []))[:2048] or item.get("name"),
@@ -45,6 +47,15 @@ def collect_processes() -> dict[str, Any]:
     by_cpu = sorted(rows, key=lambda row: row.get("cpu_core_pct") or 0, reverse=True)
     selected = {row["pid"]: row for row in (*by_rss[:agent_config.PROCESS_LIMIT], *by_cpu[:agent_config.PROCESS_LIMIT])}
     top = by_rss[:100]
+    # Add the ancestors of every listed process, so the UI can draw a connected parent/child tree.
+    by_pid = {row["pid"]: row for row in rows}
+    listed = {row["pid"] for row in top}
+    for row in list(top):
+        parent = by_pid.get(row.get("ppid"))
+        while parent is not None and parent["pid"] not in listed:
+            listed.add(parent["pid"])
+            top.append(parent)
+            parent = by_pid.get(parent.get("ppid"))
     ranked = sorted(
         selected.values(),
         key=lambda row: ((row.get("cpu_pct") or 0.0), (row.get("rss_bytes") or 0)),

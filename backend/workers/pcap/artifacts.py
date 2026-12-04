@@ -219,6 +219,7 @@ def parse_http_messages(
     results: list[dict[str, Any]] = []
     pos = 0
     response_index = 0
+    no_blank_line_before = 0  # the stream holds no blank line that starts before this offset
     while pos < len(stream):
         match = _HTTP_START.search(stream, pos)
         if not match:
@@ -230,8 +231,9 @@ def parse_http_messages(
         # Start the header search on the start line's CRLF so header-less messages work.
         # The search is windowed so a stream full of start lines cannot go quadratic.
         window_end = match.start() + _MAX_HEADER_BYTES
-        header_end = stream.find(b"\r\n\r\n", match.end() - 2, window_end)
+        header_end = stream.find(b"\r\n\r\n", max(match.end() - 2, no_blank_line_before - 3), window_end)
         if header_end < 0:
+            no_blank_line_before = max(no_blank_line_before, window_end)
             if window_end >= len(stream):  # the data ends inside the header block
                 partial = parse_http_head(stream[match.start():])
                 if partial:

@@ -20,10 +20,15 @@ from models.node import MonitoredNode
 from workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
-_UPLOAD_LEASE = timedelta(minutes=10)
+# shortcut: a download slower than this looks dead and may start twice; raise it for very slow links.
+_UPLOAD_LEASE = timedelta(minutes=5)
 _PCAP_STORAGE_LOCK = 739104221
 # Waits between transfer attempts: about 42 minutes, while the host keeps the files pinned for 6 hours.
 _TRANSFER_RETRY_SECONDS = (30, 120, 600, 1800)
+
+
+class TransferRejected(RuntimeError):
+    """The file arrived but is wrong. Asking again will not fix it, so it is not retried."""
 
 
 async def _get_source_manifest(
@@ -63,19 +68,19 @@ def _verify_transfer(manifest_item: PcapFileManifest, content_type: str, size_by
     }
     actual_format = content_types.get(content_type)
     if actual_format is None:
-        raise RuntimeError(f"Collector returned an unsupported PCAP content type: {content_type}")
+        raise TransferRejected(f"Collector returned an unsupported PCAP content type: {content_type}")
     compression, suffix = actual_format
     if compression != manifest_item.compression:
-        raise RuntimeError("Collector content type does not match the PCAP manifest compression")
+        raise TransferRejected("Collector content type does not match the PCAP manifest compression")
     if size_bytes != manifest_item.size_bytes:
-        raise RuntimeError("PCAP transfer size does not match the collector manifest")
+        raise TransferRejected("PCAP transfer size does not match the collector manifest")
     digest = _sha256(path)
     if digest != manifest_item.sha256:
-        raise RuntimeError("PCAP transfer SHA-256 does not match the collector manifest")
+        raise TransferRejected("PCAP transfer SHA-256 does not match the collector manifest")
     try:
         validate_pcap_magic(path, compression)
     except ValueError as exc:
-        raise RuntimeError(str(exc)) from exc
+        raise TransferRejected(str(exc)) from exc
     return compression, suffix, digest
 
 
@@ -136,12 +141,12 @@ def _release_snapshot_if_done(snapshot_id: str | None, node_id: int) -> None:
     name="workers.pcap_tasks.transfer_pcap_artifact",
     max_retries=4,
     default_retry_delay=20,
+    # A large capture over a slow link takes longer than other tasks; kept below the one-hour redelivery timeout.
+    soft_time_limit=min(3 * settings.PCAP_TASK_SOFT_TIME_LIMIT, 3000),
+    time_limit=min(3 * settings.PCAP_TASK_TIME_LIMIT, 3300),
 )
 def transfer_pcap_artifact(self, evidence_id: int):
     """Stream one collector artifact to durable master storage and record its hash."""
-    quota_rejected = False
-    rejected_snapshot_id = None
-    rejected_node_id = None
     with get_sync_session() as session:
         row = session.execute(
             select(InvestigationEvidence)
@@ -172,8 +177,6 @@ def transfer_pcap_artifact(self, evidence_id: int):
         collector_url = node.collector_url
         file_id = row.collector_file_id
         snapshot_id = row.capture_snapshot_id
-        rejected_snapshot_id = snapshot_id
-        rejected_node_id = node_id
         # Reserve estimated bytes under a transaction advisory lock so concurrent
         # workers cannot all pass the same storage quota check.
         session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": _PCAP_STORAGE_LOCK})
@@ -193,19 +196,12 @@ def transfer_pcap_artifact(self, evidence_id: int):
             row.status = "failed"
             row.error_message = "PCAP transfer was rejected because the configured evidence storage limit is full."
             row.upload_started_at = None
-            quota_rejected = True
             session.commit()
-        if quota_rejected:
-            pass
-        else:
-            row.status = "uploading"
-            row.upload_started_at = now
-            row.error_message = None
-            session.commit()
-
-    if quota_rejected:
-        _release_snapshot_if_done(rejected_snapshot_id, rejected_node_id)
-        return {"status": "failed", "evidence_id": evidence_id, "reason": "storage_limit"}
+            return {"status": "failed", "evidence_id": evidence_id, "reason": "storage_limit"}
+        row.status = "uploading"
+        row.upload_started_at = now
+        row.error_message = None
+        session.commit()
 
     directory = settings.PCAP_STORAGE_DIR / str(node_id) / str(investigation_id)
     partial = directory / f"evidence-{evidence_id}.partial"
@@ -273,7 +269,7 @@ def transfer_pcap_artifact(self, evidence_id: int):
         partial.unlink(missing_ok=True)
         if destination is not None:
             destination.unlink(missing_ok=True)
-        retrying = self.request.retries < self.max_retries
+        retrying = not isinstance(exc, TransferRejected) and self.request.retries < self.max_retries
         _mark_failed(evidence_id, str(exc), retrying=retrying)
         logger.warning(
             "PCAP transfer %s failed (attempt %s/%s): %s",

@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 from datetime import timedelta
@@ -212,7 +213,7 @@ def test_connections_keep_total_count_when_socket_rows_are_capped(monkeypatch):
     socket_row = "0: 0100007F:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000 100 0 123"
     monkeypatch.setattr(connections, "_MAX_SOCKETS", 1)
     monkeypatch.setattr(connections, "_host_net_file", lambda name: f"header\n{socket_row}\n{socket_row}" if name == "tcp" else "header\n")
-    monkeypatch.setattr(connections, "_socket_inode_owners", lambda _wanted: {})
+    monkeypatch.setattr(connections, "_socket_inode_owners", lambda _wanted: ({}, 0))
 
     result = connections.collect_connections()
 
@@ -220,6 +221,21 @@ def test_connections_keep_total_count_when_socket_rows_are_capped(monkeypatch):
     assert result["data"]["truncated"] is True
     assert len(result["data"]["sockets"]) == 1
     assert result["data"]["states"] == {"LISTEN": 2}  # counted past the row limit
+
+
+def test_socket_owners_are_found_and_refused_reads_are_counted(monkeypatch, tmp_path):
+    fd_dir = tmp_path / "4242" / "fd"
+    fd_dir.mkdir(parents=True)
+    (fd_dir / "3").symlink_to("socket:[999]")
+    monkeypatch.setattr(agent_config, "HOST_PROC", tmp_path)
+
+    assert connections._socket_inode_owners({"999"}) == ({"999": 4242}, 0)
+
+    def refuse(path):
+        raise PermissionError(13, "Permission denied", path)
+    monkeypatch.setattr(connections.os, "readlink", refuse)  # rootless Docker: the links cannot be read
+    owners, denied = connections._socket_inode_owners({"999"})
+    assert owners == {} and denied >= 1
 
 
 def test_canonical_logs_disclose_redaction(monkeypatch):
@@ -373,6 +389,62 @@ def test_process_termination_checks_identity_before_signaling(monkeypatch):
     )
     assert result["success"] is True
     assert process.signals == [signal.SIGTERM]
+
+
+def test_terminate_tree_signals_descendants_deepest_first_and_never_the_agent(monkeypatch):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    sent = []
+
+    class Process:
+        def __init__(self, pid, children=()):
+            self.pid, self._children = pid, list(children)
+
+        def name(self):
+            return "fixture-process"
+
+        def create_time(self):
+            return 1234.0
+
+        def cmdline(self):
+            return ["fixture-process"]
+
+        def children(self, recursive=False):
+            return self._children
+
+        def send_signal(self, value):
+            sent.append((self.pid, value))
+
+    parent = Process(9000, [Process(9001), Process(9002)])  # psutil lists children before grandchildren
+    monkeypatch.setattr(psutil, "Process", lambda _pid: parent)
+    result = actions.canonical_terminate_process(9000, {"signal": "SIGKILL", "tree": True}, "configured-token", None)
+    assert result["descendants_signaled"] == 2
+    assert sent == [(9002, signal.SIGKILL), (9001, signal.SIGKILL), (9000, signal.SIGKILL)]
+
+    sent.clear()
+    parent._children = [Process(os.getpid())]
+    with pytest.raises(HTTPException) as protected:
+        actions.canonical_terminate_process(9000, {"tree": True}, "configured-token", None)
+    assert protected.value.status_code == 400 and sent == []
+
+
+def test_process_rows_carry_parent_and_the_ancestors_of_listed_processes(monkeypatch):
+    from collectors import processes
+
+    class Proc:
+        def __init__(self, pid, ppid, rss):
+            self.info = {"pid": pid, "ppid": ppid, "name": f"p{pid}", "status": "sleeping",
+                         "memory_info": type("M", (), {"rss": rss})(), "num_threads": 1, "username": "root",
+                         "uids": type("U", (), {"effective": 0 if pid == 1 else 1000})(),
+                         "create_time": 1.0, "cpu_times": None, "cmdline": [f"p{pid}"]}
+
+    # 1 -> 50 -> 60 -> 900 (biggest); 100 small processes push 1, 50 and 60 out of the top 100
+    procs = [Proc(1, 0, 1), Proc(50, 1, 1), Proc(60, 50, 1), Proc(900, 60, 10**9)]
+    procs += [Proc(1000 + i, 1, 10**6) for i in range(100)]
+    monkeypatch.setattr(processes.psutil, "process_iter", lambda attrs: procs)
+    top = {row["pid"]: row for row in processes.collect_processes()["data"]["top_by_rss"]}
+    assert {1, 50, 60, 900} <= set(top)
+    assert top[900]["ppid"] == 60 and top[1]["elevated"] is True and top[900]["elevated"] is False
 
 
 def test_vbox_memory_parser_accepts_numbers_and_rejects_the_rest():

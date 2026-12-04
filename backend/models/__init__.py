@@ -9,6 +9,7 @@ from .log_event import LogEvent
 from .category_status import CategoryCollectionStatus
 from .service_heartbeat import ServiceHeartbeat
 from .threshold import SystemAlertThreshold
+from .collection_settings import CollectionSettings
 from .pcap_analysis import (
     PcapAnalysisRuns,
     PcapArtifacts,
@@ -33,6 +34,7 @@ __all__ = [
     "CategoryCollectionStatus",
     "ServiceHeartbeat",
     "SystemAlertThreshold",
+    "CollectionSettings",
     "PcapAnalysisRuns",
     "PcapFlows",
     "TcpSessions",

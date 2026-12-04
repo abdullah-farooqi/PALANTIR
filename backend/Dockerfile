@@ -12,6 +12,9 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
+# tshark reads TLS server hellos, certificates and QUIC that the Python parser does not; the analysis worker runs it.
+RUN apt-get update && apt-get install -y --no-install-recommends tshark \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY . .

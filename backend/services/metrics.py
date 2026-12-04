@@ -70,24 +70,26 @@ def system_typed_values(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
     }
 
 
-class AlertRule(NamedTuple):
-    name: str  # with chart, the identity of the alert's events
-    chart: str
+class Metric(NamedTuple):
+    category: str  # the collected category that carries the value
+    chart: str  # with the threshold's name, the identity of its alert events
     units: str
-    title: str
-    warning: float  # used when no level is stored in system_alert_thresholds
-    critical: float
+    label: str
 
 
-# Thresholds checked on every collection, by system_alert_thresholds id.
-ALERT_RULES = {
-    "cpu": AlertRule("high_cpu_utilization", "system.cpu", "%", "Host CPU use", 80.0, 95.0),
-    "ram": AlertRule("ram_in_use", "system.ram", "%", "Host memory use", 85.0, 95.0),
-    "disk": AlertRule("root_disk_space", "system.disk", "%", "Root disk use", 80.0, 90.0),
-    "packets": AlertRule("inbound_packet_rate", "net.packets", "packets/s", "Inbound packets", 20000.0, 50000.0),
-    "bandwidth": AlertRule("inbound_bandwidth", "net.bandwidth", "Mbit/s", "Inbound traffic", 400.0, 800.0),
-    "half_open": AlertRule("half_open_connections", "net.tcp_half_open", "connections",
-                           "Half-open TCP connections", 50.0, 100.0),
+# Every value a threshold in system_alert_thresholds can watch, by metric_key.
+METRICS = {
+    "cpu_pct": Metric("system", "system.cpu", "%", "Host CPU use"),
+    "ram_pct": Metric("system", "system.ram", "%", "Host memory use"),
+    "swap_pct": Metric("system", "system.swap", "%", "Swap use"),
+    "load_avg_1m": Metric("system", "system.load", "load", "Load average (1 min)"),
+    "root_used_pct": Metric("storage", "system.disk", "%", "Root disk use"),
+    "max_disk_used_pct": Metric("storage", "system.disk_max", "%", "Fullest filesystem use"),
+    "rx_packets_per_sec": Metric("network", "net.packets", "packets/s", "Inbound packets"),
+    "rx_mbit_per_sec": Metric("network", "net.bandwidth", "Mbit/s", "Inbound traffic"),
+    "tx_mbit_per_sec": Metric("network", "net.bandwidth_out", "Mbit/s", "Outbound traffic"),
+    "syn_recv": Metric("connections", "net.tcp_half_open", "connections", "Half-open TCP connections"),
+    "established_connections": Metric("connections", "net.tcp_established", "connections", "Established TCP connections"),
 }
 # A raised alert clears only once its value is this far below the level, so a value hovering at it does not flap.
 CLEAR_MARGIN = 0.9
@@ -103,21 +105,31 @@ def alert_level(value: float, warning: float, critical: float, last: str) -> str
 
 
 def alert_values(category: str, data: Dict[str, Any], typed: Dict[str, Optional[float]]) -> Dict[str, Optional[float]]:
-    """The thresholded values one collected category carries (None = not reported)."""
+    """The METRICS values one collected category carries (None = not reported)."""
     if category == "system":
         used, total = typed.get("ram_used_mb"), typed.get("ram_total_mb")
-        return {"cpu": typed.get("cpu_pct"), "ram": used / total * 100.0 if used is not None and total else None}
+        swap = data.get("swap") if isinstance(data.get("swap"), dict) else {}
+        return {"cpu_pct": typed.get("cpu_pct"), "ram_pct": used / total * 100.0 if used is not None and total else None,
+                "swap_pct": _finite(swap.get("percent")), "load_avg_1m": typed.get("load_avg")}
     if category == "storage":
-        root = next((f for f in data.get("filesystems") or [] if isinstance(f, dict) and f.get("mountpoint") == "/"), {})
-        return {"disk": _finite(root.get("percent"))}
+        filesystems = [f for f in data.get("filesystems") or [] if isinstance(f, dict)]
+        root = next((f for f in filesystems if f.get("mountpoint") == "/"), {})
+        used = [v for v in (_finite(f.get("percent")) for f in filesystems) if v is not None]
+        return {"root_used_pct": _finite(root.get("percent")), "max_disk_used_pct": max(used, default=None)}
     if category == "network":
         # The busiest interface: traffic bridged to containers is counted again on docker0 and each veth.
         interfaces = [i for i in (data.get("interfaces") or {}).values() if isinstance(i, dict) and not i.get("is_loopback")]
-        packets = [v for v in (_finite(i.get("rx_packets_per_sec")) for i in interfaces) if v is not None]
-        rates = [v for v in (_finite(i.get("rx_bytes_per_sec")) for i in interfaces) if v is not None]
-        return {"packets": max(packets, default=None), "bandwidth": max(rates) * 8 / 1e6 if rates else None}
+
+        def busiest(field: str) -> Optional[float]:
+            return max((v for v in (_finite(i.get(field)) for i in interfaces) if v is not None), default=None)
+
+        rx, tx = busiest("rx_bytes_per_sec"), busiest("tx_bytes_per_sec")
+        return {"rx_packets_per_sec": busiest("rx_packets_per_sec"),
+                "rx_mbit_per_sec": rx * 8 / 1e6 if rx is not None else None,
+                "tx_mbit_per_sec": tx * 8 / 1e6 if tx is not None else None}
     if category == "connections" and isinstance(data.get("states"), dict):  # older collectors do not count states
-        return {"half_open": _finite(data["states"].get("SYN_RECV", 0))}
+        states = data["states"]
+        return {"syn_recv": _finite(states.get("SYN_RECV", 0)), "established_connections": _finite(states.get("ESTABLISHED", 0))}
     return {}
 
 
@@ -474,16 +486,18 @@ class MetricsService:
         """Compare collected values with the stored thresholds and record one event per change of level."""
         if not any(v is not None for v in values.values()):
             return
-        stored = {}
         try:
-            stored = {t.id: t for t in (await _maybe_await(session.execute(select(SystemAlertThreshold)))).scalars().all()}
+            rules = (await _maybe_await(session.execute(
+                select(SystemAlertThreshold).where(SystemAlertThreshold.metric_key.in_(list(values)))
+            ))).scalars().all()
         except Exception as exc:
-            logger.debug("Could not query dynamic alert thresholds, using defaults: %s", exc)
+            logger.warning("Could not load alert thresholds for node %s: %s", node_id, exc)
+            return
 
-        for key, val in values.items():
+        for rule in rules:
+            val = values.get(rule.metric_key)
             if val is None or not math.isfinite(val):
                 continue
-            rule, conf = ALERT_RULES[key], stored.get(key)
             stmt = (
                 select(AlertEvent)
                 .where(AlertEvent.node_id == node_id, AlertEvent.alert_name == rule.name, AlertEvent.chart == rule.chart)
@@ -492,12 +506,12 @@ class MetricsService:
             )
             last_event = (await _maybe_await(session.execute(stmt))).scalar_one_or_none()
             last_status = last_event.status if last_event else "CLEAR"
-            new_status = alert_level(val, conf.warning_val if conf else rule.warning,
-                                     conf.critical_val if conf else rule.critical, last_status)
+            new_status = alert_level(val, rule.warning_val, rule.critical_val, last_status)
             if new_status == last_status:
                 continue
+            threshold = {"WARNING": rule.warning_val, "CRITICAL": rule.critical_val}.get(new_status)
             event = AlertEvent(node_id=node_id, alert_name=rule.name, chart=rule.chart, status=new_status,
-                               value=round(val, 2), units=rule.units, triggered_agent=False,
+                               value=round(val, 2), units=rule.units, threshold=threshold, triggered_agent=False,
                                received_at=datetime.now(timezone.utc))
             session.add(event)
             await _maybe_await(session.flush())

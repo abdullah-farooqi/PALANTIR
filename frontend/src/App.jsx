@@ -41,7 +41,8 @@ const write = (k, v) => {
 };
 
 function Dashboard() {
-  const [view, setView] = useState(() => (VIEWS.some((v) => v.key === read('palantir.view')) ? read('palantir.view') : 'fleet-overview'));
+  // A #/evidence link (shared, refreshed or from Back) always opens Network Evidence.
+  const [view, setView] = useState(() => (window.location.hash.startsWith('#/evidence') ? 'pcap' : VIEWS.some((v) => v.key === read('palantir.view')) ? read('palantir.view') : 'fleet-overview'));
   const [selectedId, setSelectedId] = useState(() => Number(read('palantir.node', 0)) || null);
   const [range, setRangeState] = useState(() => RANGES.find((r) => r.key === read('palantir.range')) || RANGES[0]);
   const [refreshMs, setRefreshMsState] = useState(() => {
@@ -71,6 +72,8 @@ function Dashboard() {
       return v;
     });
     write('palantir.view', v);
+    // Leaving Network Evidence drops its address, so a refresh opens the page the user is on.
+    if (v !== 'pcap' && window.location.hash.startsWith('#/evidence')) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }, []);
   const goBack = useCallback(() => {
     setScope('fleet');
@@ -85,6 +88,25 @@ function Dashboard() {
     setFocusInv(null);
     changeView(nextView);
   }, [changeView]);
+  // An evidence link opens Network Evidence; Back past its first screen returns to the page the link was on.
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const cameFrom = useRef(null);
+  useEffect(() => { if (view !== 'pcap') cameFrom.current = null; }, [view]);
+  useEffect(() => {
+    const follow = () => {
+      const evidence = window.location.hash.startsWith('#/evidence');
+      if (evidence && viewRef.current !== 'pcap') {
+        cameFrom.current = viewRef.current;
+        navigateShell('pcap');
+      } else if (!evidence && viewRef.current === 'pcap' && cameFrom.current) {
+        changeView(cameFrom.current);
+        cameFrom.current = null;
+      }
+    };
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, [navigateShell, changeView]);
   const showHosts = useCallback((filter = 'all') => {
     setHostFilter(filter);
     changeView('fleet');

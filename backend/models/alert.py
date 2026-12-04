@@ -20,6 +20,7 @@ class AlertEvent(Base):
     status = Column(String, nullable=False)  # WARNING, CRITICAL, CLEAR
     value = Column(Float, nullable=True)
     units = Column(String, nullable=True)
+    threshold = Column(Float, nullable=True)  # the level crossed when raised; rules can change later
     triggered_agent = Column(Boolean, nullable=False, default=False)  # legacy; no longer exposed
     investigation_id = Column(Integer, nullable=True)
     acknowledged_at = Column(DateTime(timezone=True), nullable=True)

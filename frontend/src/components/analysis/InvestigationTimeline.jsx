@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { formatBytes, formatTime } from '../../lib/format';
-import { offsetLabel } from '../../lib/analysis';
+import { offsetLabel, sampleGapNote } from '../../lib/analysis';
 import { ErrorLine, Spinner } from '../ui/ui';
 
 const KINDS = {
@@ -21,8 +21,11 @@ const coreUse = (value) => (value == null ? 'not seen' : `${value}%`);
 
 export default function InvestigationTimeline({ investigation }) {
   const [hidden, setHidden] = useState(() => new Set(['log']));
-  const state = usePolling(() => api.getInvestigationTimeline(investigation.id), [investigation.id], 20000, Boolean(investigation.id));
+  const [closed, setClosed] = useState(false);
+  // Each request rebuilds the timeline from host samples; once its window has closed only new capture results change it.
+  const state = usePolling(() => api.getInvestigationTimeline(investigation.id), [investigation.id], closed ? 120000 : 20000, Boolean(investigation.id));
   const data = state.data?.investigation_id === investigation.id ? state.data : null;
+  useEffect(() => { setClosed(Boolean(data?.window?.complete)); }, [data?.window?.complete]);
 
   if (!data) {
     return state.error
@@ -32,6 +35,8 @@ export default function InvestigationTimeline({ investigation }) {
   const { coverage, window: span } = data;
   const counts = data.events.reduce((all, event) => ({ ...all, [event.kind]: (all[event.kind] || 0) + 1 }), {});
   const events = data.events.filter((event) => !hidden.has(event.kind));
+  const trigger = data.events.find((event) => event.is_trigger);
+  const gap = sampleGapNote(coverage);
   const toggle = (kind) => setHidden((current) => {
     const next = new Set(current);
     if (!next.delete(kind)) next.add(kind);
@@ -43,14 +48,24 @@ export default function InvestigationTimeline({ investigation }) {
       <h4 id="timeline-heading" style={{ margin: '0 0 4px', color: '#d7e3d9', fontSize: 13 }}>
         {data.anchor_kind === 'investigation start' ? 'What happened before this investigation' : `What happened around this ${data.anchor_kind}`}
       </h4>
+      {trigger ? (
+        <div role="note" style={{ ...CARD, borderColor: '#6b2525', background: 'rgba(248, 113, 113, 0.08)', marginBottom: 8, fontSize: 12, color: '#E8EAED' }}>
+          <strong>Started by {trigger.title}</strong> at {formatTime(trigger.at)}
+          {trigger.detail && <span style={{ ...MUTED, display: 'block', ...MONO }}>{trigger.detail}</span>}
+        </div>
+      ) : investigation.trigger_type !== 'manual' && data.anchor_kind === 'investigation start' && (
+        <div role="note" style={{ ...CARD, ...MUTED, marginBottom: 8 }}>
+          The {investigation.trigger_type} that started this investigation is no longer stored, so the timeline is centred on when the investigation was queued.
+        </div>
+      )}
       <p style={{ ...MUTED, margin: '0 0 8px' }}>
         {formatTime(span.start)} to {formatTime(span.end)}{span.complete ? '' : ' (still collecting)'}
         {data.source === 'saved' ? ' · saved copy' : ''}. Events close in time may be related, but this does not prove cause.
-        The host is sampled about once a minute, so short-lived processes and connections can be missing.
+        The host is sampled once per collection interval (set in Settings), so short-lived processes and connections can be missing.
       </p>
       <p style={{ ...MUTED, margin: '0 0 8px' }}>
         {coverage.process_samples} process and {coverage.connection_samples} connection samples
-        {coverage.largest_sample_gap_seconds > 150 ? ` · longest gap without one: ${Math.round(coverage.largest_sample_gap_seconds / 60)} min` : ''}
+        {gap ? ` · longest gap without one: ${gap}` : ''}
         {coverage.capture_from ? ` · analysed packets from ${formatTime(coverage.capture_from)} to ${formatTime(coverage.capture_to)}` : ' · no packets attached yet'}
       </p>
 
@@ -98,7 +113,7 @@ export default function InvestigationTimeline({ investigation }) {
         <ol tabIndex={0} aria-label="Events in time order" style={{ ...CARD, listStyle: 'none', margin: 0, padding: 0, maxHeight: 340, overflowY: 'auto' }}>
           {events.map((event, index) => (
             <li key={`${event.at}-${event.title}-${index}`} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '7px 12px', borderBottom: '1px solid #1B1F24', background: event.is_trigger ? 'rgba(248, 113, 113, 0.10)' : undefined }}>
-              <span style={{ ...MONO, ...MUTED, width: 150, flexShrink: 0 }}>{formatTime(event.at)} · {offsetLabel(event.offset_seconds)}</span>
+              <span style={{ ...MONO, ...MUTED, width: 150, flexShrink: 0 }}>{formatTime(event.at)} · {offsetLabel(event.offset_seconds, data.anchor_kind)}</span>
               <span style={{ width: 62, flexShrink: 0, color: KINDS[event.kind].color, fontSize: 12, fontWeight: 600 }}>{KINDS[event.kind].label}</span>
               <span style={{ flex: '1 1 260px', minWidth: 0, fontSize: 12, color: '#E8EAED', overflowWrap: 'anywhere' }}>
                 {event.title}{event.is_trigger ? ' (this started the investigation)' : ''}

@@ -99,7 +99,7 @@ def open_decompressed_pcap(path: Path) -> Generator[Path, None, None]:
 # Native packet reader and decoder
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _read_pure_python_packets(path: Path) -> Iterator[dict[str, Any]]:
+def _read_pure_python_packets(path: Path, stats: dict[str, int] | None = None) -> Iterator[dict[str, Any]]:
     """Stream decoded packets from a classic PCAP file (both endiannesses, us/ns)."""
     with path.open("rb") as f:
         header = f.read(24)
@@ -125,33 +125,47 @@ def _read_pure_python_packets(path: Path) -> Iterator[dict[str, Any]]:
 
             ts = datetime.fromtimestamp(sec + (frac / fraction_scale), timezone.utc)
             parsed = _parse_packet_bytes(data, linktype & 0xFFFF, ts, origlen)
-            if parsed is not None:
-                parsed["snaplen"] = snaplen
-                parsed["truncated"] = caplen < origlen
-                yield parsed
+            if parsed is None:
+                _count_skipped(stats)
+                continue
+            parsed["snaplen"] = snaplen
+            parsed["truncated"] = caplen < origlen
+            yield parsed
 
 
-def iter_capture_packets(path: Path) -> Iterator[dict[str, Any]]:
-    """Decode every supported packet of an uncompressed PCAP or PCAPNG file."""
+def _count_skipped(stats: dict[str, int] | None) -> None:
+    if stats is not None:
+        stats["not_decoded"] = stats.get("not_decoded", 0) + 1
+
+
+def iter_capture_packets(path: Path, stats: dict[str, int] | None = None) -> Iterator[dict[str, Any]]:
+    """Decode every supported packet of an uncompressed PCAP or PCAPNG file.
+
+    Packets of other kinds (ARP, IPsec, GRE, SCTP, damaged ones) are skipped; stats["not_decoded"] counts them.
+    """
     with path.open("rb") as f:
         magic = f.read(4)
     if magic != PCAPNG_MAGIC:
-        yield from _read_pure_python_packets(path)
+        yield from _read_pure_python_packets(path, stats)
         return
     if not SCAPY_AVAILABLE:
         raise RuntimeError("Scapy is required to read PCAPNG captures")
     with RawPcapNgReader(str(path)) as reader:
         for data, meta in reader:
             if meta.tshigh is None or not meta.tsresol:
+                _count_skipped(stats)
                 continue
             try:
                 ts = datetime.fromtimestamp(((meta.tshigh << 32) + meta.tslow) / meta.tsresol, timezone.utc)
             except (ValueError, OverflowError, OSError):  # corrupt timestamp: drop the packet, not the run
+                _count_skipped(stats)
                 continue
             parsed = _parse_packet_bytes(data, meta.linktype, ts, meta.wirelen)
-            if parsed is not None:
-                parsed["truncated"] = len(data) < meta.wirelen
-                yield parsed
+            if parsed is None:
+                _count_skipped(stats)
+                continue
+            parsed["truncated"] = len(data) < meta.wirelen
+            yield parsed
 
 
 def read_capture_header(head: bytes) -> tuple[int, int]:
@@ -214,6 +228,8 @@ def _parse_packet_bytes(data: bytes, linktype: int, timestamp: datetime, orig_le
     src_port = None
     dst_port = None
     fragment_count = 0
+    frag_id: int | None = None
+    frag_offset = 0
     non_first_fragment = False
     flags: dict[str, int] = {}
     seq = 0
@@ -231,9 +247,11 @@ def _parse_packet_bytes(data: bytes, linktype: int, timestamp: datetime, orig_le
         if ihl < 20:
             return None
         dscp = (tos >> 2) & 0x3F
-        non_first_fragment = bool(flags_offset & 0x1FFF)
+        frag_offset = flags_offset & 0x1FFF
+        non_first_fragment = bool(frag_offset)
         if non_first_fragment or flags_offset & 0x2000:
             fragment_count = 1
+            frag_id = ip_id
         src_ip = str(ipaddress.IPv4Address(data[offset + 12:offset + 16]))
         dst_ip = str(ipaddress.IPv4Address(data[offset + 16:offset + 20]))
         l4_offset = offset + ihl
@@ -260,7 +278,9 @@ def _parse_packet_bytes(data: bytes, linktype: int, timestamp: datetime, orig_le
             next_header = data[l4_offset]
             if proto_num == 44:  # Fragment
                 fragment_count = 1
-                non_first_fragment = bool(struct.unpack("!H", data[l4_offset + 2:l4_offset + 4])[0] >> 3)
+                frag_offset = struct.unpack("!H", data[l4_offset + 2:l4_offset + 4])[0] >> 3
+                non_first_fragment = bool(frag_offset)
+                frag_id = struct.unpack("!I", data[l4_offset + 4:l4_offset + 8])[0]
                 header_len = 8
             elif proto_num == 51:  # Authentication Header counts 4-byte words
                 header_len = (data[l4_offset + 1] + 2) * 4
@@ -292,7 +312,8 @@ def _parse_packet_bytes(data: bytes, linktype: int, timestamp: datetime, orig_le
     elif proto == "udp" and not non_first_fragment and len(data) >= l4_offset + 8:
         src_port, dst_port, udp_len = struct.unpack("!HHH", data[l4_offset:l4_offset + 6])
         payload = data[l4_offset + 8:l4_offset + udp_len] if udp_len >= 8 else data[l4_offset + 8:]
-        wire_payload_len = max(len(payload), udp_len - 8)
+        # A first fragment holds only part of the datagram that the UDP length describes.
+        wire_payload_len = max(len(payload), (l4_length if fragment_count else udp_len) - 8)
 
     return {
         "timestamp": timestamp,
@@ -311,22 +332,22 @@ def _parse_packet_bytes(data: bytes, linktype: int, timestamp: datetime, orig_le
         "payload": payload,
         "wire_payload_len": wire_payload_len,
         "ip_id": ip_id,
+        "frag_id": frag_id,
+        "frag_offset": frag_offset,
         "capture_point": capture_point,
     }
 
 
 class _CopyFilter:
-    """Drop the extra copies of one packet: "-i any" records it as it crosses veth, bridge and
-    NIC, and the agent's two recorders both record it while they overlap at each rotation.
+    """Drop the extra copies of one packet: "-i any" records it as it crosses veth, bridge and NIC.
 
-    A copy must be identical AND seen at a different capture point within a few
-    milliseconds, or at the same point within OVERLAP_SECONDS: the recorders' copies were
-    3-8 us apart on a real host, while retransmissions and flood packets from one socket
-    are further apart, so they stay.
+    A copy is an identical packet seen at a different capture point within a few milliseconds.
+    The same packet twice at one point is real traffic (a duplicate ACK, a retransmission, a
+    flood from one socket): the host agent already removes the overlap copies of its two
+    recorders, so this filter never touches those.
     """
 
     WINDOW_SECONDS = 0.005
-    OVERLAP_SECONDS = 0.0001
 
     def __init__(self) -> None:
         self.recent: dict[tuple, tuple[float, Any]] = {}
@@ -338,6 +359,7 @@ class _CopyFilter:
         key = (
             pkt["src_ip"], pkt["dst_ip"], pkt["src_port"], pkt["dst_port"], pkt["protocol"], pkt["ip_id"],
             pkt["seq"], pkt["ack"], tuple(pkt["flags"].values()), pkt["wire_payload_len"], pkt["payload"][:32],
+            pkt.get("frag_offset", 0),
         )
         now = pkt["timestamp"].timestamp()
         previous = self.recent.get(key)
@@ -346,7 +368,7 @@ class _CopyFilter:
         if self._seen % 50_000 == 0:
             self.recent = {k: v for k, v in self.recent.items() if now - v[0] < 1.0}
         gap = abs(now - previous[0]) if previous else None
-        if gap is not None and gap < self.WINDOW_SECONDS and (point not in previous[1] or gap < self.OVERLAP_SECONDS):
+        if gap is not None and gap < self.WINDOW_SECONDS and point is not None and point not in previous[1]:
             self.removed += 1
             return True
         return False
