@@ -146,8 +146,6 @@ class Settings(BaseSettings):
     PCAP_EVIDENCE_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
     PCAP_EVIDENCE_STORAGE_LIMIT_GB: int = Field(default=50, ge=1, le=4096)
     PCAP_STORAGE_BACKEND: str = Field(default="local", pattern="^(local|minio)$")
-    PCAP_ALERT_SNAPLEN: int = Field(default=2048, ge=64, le=262144)
-    PCAP_WORKER_CONCURRENCY: int = Field(default=4, ge=1, le=32)
     PCAP_MAX_TASKS_PER_CHILD: int = Field(default=8, ge=1, le=100)
     PCAP_TASK_SOFT_TIME_LIMIT: int = Field(default=600, ge=60, le=3600)
     PCAP_TASK_TIME_LIMIT: int = Field(default=900, ge=120, le=7200)

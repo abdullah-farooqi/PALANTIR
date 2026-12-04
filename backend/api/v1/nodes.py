@@ -384,6 +384,7 @@ async def kill_node_process(
     node_id: int = Path(..., ge=1, description="Monitored node ID"),
     pid: int = Path(..., ge=2, description="Target process ID to terminate"),
     signal_type: str = Query(default="SIGTERM", pattern="^(SIGTERM|SIGKILL|15|9)$"),
+    tree: bool = Query(default=False, description="Also terminate every descendant process"),
     session: AsyncSession = Depends(get_session),
     _role: None = Depends(require_admin),
 ):
@@ -396,7 +397,7 @@ async def kill_node_process(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url)
     try:
-        res = await collector.kill_process(pid, signal_type=signal_type)
+        res = await collector.kill_process(pid, signal_type=signal_type, tree=tree)
         return res
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to terminate process: {exc}")

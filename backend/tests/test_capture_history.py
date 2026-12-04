@@ -42,7 +42,7 @@ def manifest(trigger, trim=TRIM):
         "files": [{"file_id": file_id, "filename": file_id,
                    "size_bytes": 100, "original_size_bytes": 200, "compression": "none", "status": "ready",
                    "interface": "any", "snaplen": 262144, "packet_count": 1, "sha256": "a" * 64,
-                   "hash_status": "complete", "trim": trim}],
+                   "hash_status": "complete", "trim": trim, "dropped_packets": 12}],
     }
 
 
@@ -123,6 +123,7 @@ def test_alert_fetches_the_hour_before_it_and_schedules_one_follow_up(case, coll
     assert countdown == 180 and job["followup"] is True and 0 <= time.time() - 30 - job["since"] < 5
     [row] = evidence(case)
     assert row.capture_trim["connections"][0]["client_bytes"] == 40_000_000 and transfers == [row.id]
+    assert row.capture_dropped_packets == 12  # the host lost packets while recording: the record says so
 
     scheduled.clear()
     FakeCollector.answers = [manifest("alert", None)]
@@ -417,7 +418,7 @@ def test_an_alert_hovering_at_its_level_starts_one_investigation_and_one_capture
     metrics = MetricsService()
     with get_sync_session() as session:
         for cpu in (85.0, 75.0, 70.0, 85.0):  # raised, held by the clear margin, cleared, raised again
-            asyncio.run(metrics._evaluate_alerts(case[0], session, {"cpu": cpu}))
+            asyncio.run(metrics._evaluate_alerts(case[0], session, {"cpu_pct": cpu}))
             session.commit()
         events = session.execute(select(AlertEvent).where(AlertEvent.node_id == case[0])
                                  .order_by(AlertEvent.id)).scalars().all()
@@ -427,3 +428,74 @@ def test_an_alert_hovering_at_its_level_starts_one_investigation_and_one_capture
     assert [e.status for e in events] == ["WARNING", "CLEAR", "WARNING"]
     assert len(alert_investigations) == 1 and len(FakeCollector.calls) == 1
     assert events[2].investigation_id == events[0].investigation_id == alert_investigations[0]
+
+
+def _alert_case(node_id, investigation_id, anchor, session, threshold=None):
+    alert = AlertEvent(node_id=node_id, alert_name="cpu_high", chart="system.cpu", status="WARNING",
+                       value=91.5, units="%", threshold=threshold, received_at=anchor)
+    session.add(alert)
+    session.flush()
+    investigation = session.get(AgentInvestigation, investigation_id)
+    investigation.trigger_type, investigation.trigger_id = "alert", alert.id
+    return investigation
+
+
+def test_the_trigger_survives_a_noisy_half_hour_and_says_which_rule_it_crossed(case):
+    node_id, investigation_id = case
+    now = datetime.now(timezone.utc)
+    anchor = now - timedelta(minutes=20)
+    with get_sync_session() as session:
+        for second in range(0, 1500, 12):  # 125 other alerts in the half hour before
+            session.add(AlertEvent(node_id=node_id, alert_name="disk_busy", chart="system.disk", status="WARNING",
+                                   value=1.0, units="%", received_at=anchor - timedelta(minutes=30) + timedelta(seconds=second)))
+        investigation = _alert_case(node_id, investigation_id, anchor, session, threshold=80.0)
+        session.commit()
+        result = asyncio.run(build_timeline(session, investigation, now=now))
+    [trigger] = [e for e in result["events"] if e.get("is_trigger")]
+    assert trigger["detail"] == "system.cpu 91.5% (rule: warning at 80%)"
+
+
+def test_a_short_collection_interval_keeps_the_samples_after_the_alert(case):
+    node_id, investigation_id = case
+    now = datetime.now(timezone.utc)
+    anchor = now - timedelta(minutes=12)
+    with get_sync_session() as session:
+        investigation = _alert_case(node_id, investigation_id, anchor, session)
+        at = anchor - timedelta(minutes=30)
+        while at <= now:  # every 10 s, the shortest interval a user can set
+            session.add(_sample(node_id, "processes", at, {"rows": [_process(10, "postgres", anchor - timedelta(days=1), 1.0)]}))
+            session.add(_sample(node_id, "connections", at, {"sockets": []}))
+            at += timedelta(seconds=10)
+        session.commit()
+        result = asyncio.run(build_timeline(session, investigation, now=now))
+    assert result["coverage"]["process_samples"] == 241  # 30 min before and 10 after, every 10 s
+    assert result["coverage"]["typical_sample_gap_seconds"] == 10
+    assert result["coverage"]["largest_sample_gap_seconds"] <= 10
+
+
+def test_an_alert_after_one_whose_investigation_never_started_gets_its_own(case, collector, monkeypatch):
+    from services.metrics import MetricsService
+
+    calls = []
+
+    def enqueue(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise ConnectionError("queue down")
+    monkeypatch.setattr(service, "_enqueue", enqueue)
+    FakeCollector.answers = [manifest("alert")]
+    metrics = MetricsService()
+    with get_sync_session() as session:
+        for cpu in (85.0, 70.0, 85.0):  # raised while the queue is down, cleared, raised again
+            asyncio.run(metrics._evaluate_alerts(case[0], session, {"cpu_pct": cpu}))
+            session.commit()
+        events = session.execute(select(AlertEvent).where(AlertEvent.node_id == case[0])
+                                 .order_by(AlertEvent.id)).scalars().all()
+        started = session.execute(select(AgentInvestigation).where(
+            AgentInvestigation.node_id == case[0], AgentInvestigation.trigger_type == "alert",
+            AgentInvestigation.status == "queued")).scalars().all()
+
+    assert [e.status for e in events] == ["WARNING", "CLEAR", "WARNING"]
+    assert events[0].threshold == 80.0 and events[1].threshold is None
+    assert len(started) == 1 and events[2].investigation_id == started[0].id
+    assert len(FakeCollector.calls) == 1

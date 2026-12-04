@@ -1,17 +1,17 @@
+// Cards that describe one analysis run; each pipeline stage shows the ones that belong to it.
 import { useState } from 'react';
 import { ArrowRight, Check, Copy } from 'lucide-react';
 import { formatDuration, formatNumber } from '../../lib/format';
-import { fileCheckStatus, fileResult, intelStatus, riskReason, sessionBreakdown } from '../../lib/analysis';
-import AttentionPanel from './AttentionPanel';
+import { fileResult, riskReason } from '../../lib/analysis';
 
 const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
 const MUTED = { color: '#8B93A0', fontSize: 12, lineHeight: 1.45 };
 const HEADING = { margin: '0 0 10px', fontSize: 13, fontWeight: 600, color: '#FFFFFF' };
 const SEVERITY = { critical: '#E5484D', high: '#E5484D', medium: '#F5A524', low: '#8B93A0', info: '#4A515B' };
-const grid = (min) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${min}px), 1fr))`, gap: 12 });
+export const grid = (min) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${min}px), 1fr))`, gap: 12 });
 
-function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
+export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
   const Tag = onClick ? 'button' : 'div';
   return (
     <Tag
@@ -28,7 +28,7 @@ function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
   );
 }
 
-function RiskSummary({ detail }) {
+export function RiskSummary({ detail }) {
   const severity = detail?.severity;
   const color = SEVERITY[severity?.overall_severity] || '#8B93A0';
   const score = severity?.hero_score;
@@ -48,7 +48,7 @@ function RiskSummary({ detail }) {
   );
 }
 
-function Reasons({ detail, onOpen }) {
+export function Reasons({ detail, onOpen }) {
   const factors = detail?.severity?.top_risk_factors || [];
   const row = (factor) => (
     <li key={factor.title} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderTop: '1px solid #1F2022' }}>
@@ -76,9 +76,9 @@ function Reasons({ detail, onOpen }) {
   );
 }
 
-const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#E8EAED' };
+export const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#E8EAED' };
 
-function FileChecks({ check }) {
+export function FileChecks({ check }) {
   if (!check.files.length) return null;
   return (
     <section style={PANEL} aria-label="Rebuilt file checks">
@@ -105,7 +105,7 @@ function FileChecks({ check }) {
   );
 }
 
-function CaptureFacts({ detail }) {
+export function CaptureFacts({ detail }) {
   const [copied, setCopied] = useState(false);
   const scope = detail?.scope || {};
   const capture = detail?.capture_summary;
@@ -127,7 +127,6 @@ function CaptureFacts({ detail }) {
           </div>
         ))}
       </dl>
-      <p style={{ ...MUTED, margin: '12px 0 0' }}>{intelStatus(detail).text}</p>
       {scope.sha256 && (
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
           <span style={MUTED}>SHA-256</span>
@@ -138,45 +137,5 @@ function CaptureFacts({ detail }) {
         </div>
       )}
     </section>
-  );
-}
-
-export default function AnalysisOverviewHero({ detail, run, onNavigateTab }) {
-  if (!detail) return null;
-  const metrics = detail.metrics_summary || {};
-  const seen = detail.highlights || {};
-  const intel = intelStatus(detail);
-  const fileCheck = fileCheckStatus(detail);
-  const cves = metrics.cve_matches?.total ?? 0;
-  const threats = metrics.iocs?.threats ?? 0;
-  const open = (tab, view) => onNavigateTab?.(tab, view);
-  const count = (value) => formatNumber(value ?? 0, 0);
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, fontFamily: "'Space Grotesk', sans-serif" }}>
-      <RiskSummary detail={detail} />
-
-      <div style={grid(190)}>
-        <Stat label="Attack signatures" value={count(cves)} color={cves ? '#E5484D' : '#FFFFFF'} note={cves ? (metrics.cve_matches.top_cves || [])[0] : 'No built-in CVE signature matched'} onClick={() => open('cve_matches')} />
-        <Stat label="Malware file check" value={fileCheck.value} color={fileCheck.tone === 'muted' ? '#FFFFFF' : TONE[fileCheck.tone]} note={fileCheck.note} onClick={() => open('artifacts')} />
-        <Stat label="Threat lists and intel" value={intel.checked ? count(threats) : '—'} color={threats ? '#E5484D' : '#FFFFFF'} note={intel.short} onClick={() => open('iocs')} />
-        <Stat label="HTTP requests" value={count(seen.http_requests)} note={seen.local_http_requests ? `plus ${count(seen.local_http_requests)} from PALANTIR itself` : 'Unencrypted HTTP only'} onClick={() => open('http', 'all')} />
-        <Stat label="Rebuilt files" value={count(seen.files_recovered)} color={seen.files_recovered ? '#C6FF00' : '#FFFFFF'} note="Downloadable from HTTP transfers" onClick={() => open('http', 'files')} />
-      </div>
-
-      <AttentionPanel detail={detail} onOpen={open} />
-
-      <FileChecks check={fileCheck} />
-
-      <div style={grid(190)}>
-        <Stat label="Flows" value={count(metrics.flows?.total)} note={`${metrics.flows?.tcp ?? 0} TCP · ${metrics.flows?.udp ?? 0} UDP · ${metrics.flows?.icmp ?? 0} ICMP`} onClick={() => open('connections')} />
-        <Stat label="TCP sessions" value={count(metrics.sessions?.total)} note={sessionBreakdown(metrics.sessions)} onClick={() => open('sessions')} />
-        <Stat label="Artifacts" value={count(metrics.artifacts?.total)} note={`${metrics.artifacts?.http_requests ?? 0} HTTP requests · ${metrics.artifacts?.http_responses ?? 0} responses · ${metrics.artifacts?.dns ?? 0} DNS · ${metrics.artifacts?.tls_records ?? 0} TLS handshake records`} onClick={() => open('artifacts')} />
-        <Stat label="Indicators" value={count(metrics.iocs?.total)} note={`Addresses, domains, URLs and hashes · ${metrics.iocs?.allowlisted ?? 0} allowlisted`} onClick={() => open('iocs')} />
-      </div>
-
-      <Reasons detail={detail} onOpen={open} />
-      <CaptureFacts detail={detail} />
-    </div>
   );
 }

@@ -109,6 +109,22 @@ def test_client_prefers_canonical_pcap_files_route():
     assert result["schema_version"] == "1.0"
 
 
+def test_capture_status_says_how_far_the_host_clock_is_from_the_masters():
+    from datetime import datetime, timedelta, timezone
+
+    client = AgentCollectorClient("http://agent")
+    behind = datetime.now(timezone.utc) - timedelta(hours=9, minutes=30)
+
+    async def fake_get(path, params=None, timeout=None):
+        return {"schema_version": "1.0", "checked_at": behind.isoformat().replace("+00:00", "Z"), "status": {"running": True}}
+
+    client._get = fake_get
+    result = asyncio.run(client.get_pcap_status())
+
+    assert result["running"] is True
+    assert abs(result["clock_offset_seconds"] + 34200) <= 2
+
+
 def test_client_falls_back_to_legacy_pcap_files_route():
     client = AgentCollectorClient("http://agent")
     requested = []
@@ -147,3 +163,40 @@ def test_client_reports_agent_error_detail_and_does_not_retry_a_real_not_found(m
     assert error.value.route_missing is False
     assert requested[0] == "/v1/containers/ghost/action" and len(requested) == 2
     assert missing_route.value.route_missing is True
+
+
+def test_a_timeout_error_names_what_happened_instead_of_an_empty_reason(monkeypatch):
+    class TimingOut:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, *args, **kwargs):
+            raise httpx.ReadTimeout("")  # httpx gives timeouts an empty message
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: TimingOut())
+
+    with pytest.raises(RuntimeError, match=r"request failed: ReadTimeout$"):
+        asyncio.run(AgentCollectorClient("http://agent")._get("/v1/anything"))
+
+
+def _serve(monkeypatch, handler):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: real(transport=httpx.MockTransport(handler), **k))
+
+
+@pytest.mark.parametrize("case", ["too_big", "dropped"])
+def test_a_failed_download_leaves_no_partial_file(case, monkeypatch, tmp_path):
+    async def stream():
+        yield b"x" * 70_000
+        if case == "dropped":
+            raise httpx.ReadError("connection reset")
+        yield b"x" * 70_000
+
+    _serve(monkeypatch, lambda request: httpx.Response(200, content=stream(), headers={"content-type": "application/zstd"}))
+    target = tmp_path / "evidence-1.partial"
+    with pytest.raises(RuntimeError, match="PCAP file download failed: (PCAP file exceeds|ReadError|connection reset)"):
+        asyncio.run(AgentCollectorClient("http://agent").download_pcap_file("capture_20261204T105807Z_650a7f3fb707.pcap", target, max_bytes=100_000))
+    assert not target.exists()

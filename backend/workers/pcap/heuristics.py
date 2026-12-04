@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 
-from models.pcap_analysis import PcapArtifacts, PcapDetections, PcapFlows, PcapIocs, TcpSessions
+from models.pcap_analysis import PcapArtifacts, PcapCveMatches, PcapDetections, PcapFlows, PcapIocs, TcpSessions
 from services.pcap_views import internal_traffic
 
 # Connection attempts that never completed. Sessions joined mid-stream are not attempts.
@@ -37,7 +37,7 @@ DOCUMENT_EXTENSIONS = {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf"
                        "png", "gif", "mp3", "mp4", "zip"}
 
 _TABS = {"syn_flood": "sessions", "port_scan": "sessions", "datagram_flood": "connections",
-         "disguised_executable": "artifacts", "known_malware": "iocs", "threat_list_contact": "iocs"}
+         "disguised_executable": "artifacts", "exploit_attempt": "cve_matches", "known_malware": "iocs", "threat_list_contact": "iocs"}
 
 
 def floor(severity: str) -> float:
@@ -134,6 +134,20 @@ def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: An
                 session_id=artifact.session_id, details={"sha256": artifact.sha256, "type": artifact.detected_type,
                                                          "url": artifact.source_uri})
 
+    # CVSS alone is capped at 45 % of the score, so a CVSS 10 payload would read "medium". A known exploit string
+    # sent in a request is an attempt, not proof of a break-in: high, not critical.
+    attempts_by_cve: dict[str, list[PcapCveMatches]] = {}
+    for match in session.execute(select(PcapCveMatches).where(
+            PcapCveMatches.run_id == run_id, PcapCveMatches.match_type == "payload_signature",
+            PcapCveMatches.confidence == "high").order_by(PcapCveMatches.cvss_score.desc().nulls_last(), PcapCveMatches.id)).scalars():
+        if str((match.matched_data or {}).get("location") or "").startswith("HTTP request"):
+            attempts_by_cve.setdefault(match.cve_id, []).append(match)
+    for cve_id, hits in list(attempts_by_cve.items())[:PER_RULE]:
+        title = (hits[0].matched_data or {}).get("title") or cve_id
+        add("exploit_attempt", "high", f"Exploit attempt: {cve_id} {title} in {len(hits)} request(s)",
+            kind="signature_alert", mitre_technique="T1190", flow_id=hits[0].flow_id,
+            details={"cve": cve_id, "cvss": float(hits[0].cvss_score or 0), "requests": len(hits)})
+
     for ioc in intel_hits[:PER_RULE]:
         match = ioc.threat_intel_match or {}
         if any(m.get("strong") for m in match.get("providers") or []):
@@ -141,7 +155,8 @@ def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: An
                 details={"sha256": ioc.ioc_value})
         elif ioc.ioc_type in ("ipv4", "ipv6"):
             add("threat_list_contact", "medium",
-                f"Traffic with an address on a threat list: {ioc.ioc_value} ({match.get('description')})",
+                f"Traffic with an address {'on a threat list' if any('network' in m for m in match['providers']) else 'flagged by threat intelligence'}: "
+                f"{ioc.ioc_value} ({match.get('description')})",
                 kind="signature_alert", confidence="medium", details={"address": ioc.ioc_value})
 
     return sorted(found, key=lambda d: floor(d.severity), reverse=True)

@@ -27,6 +27,7 @@ from models.pcap_analysis import (
     PcapSeverityScores,
     TcpSessions,
 )
+from workers.pcap import pipeline
 from workers.pcap_pipeline import (
     _read_pure_python_packets,
     handle_chain_failure,
@@ -569,9 +570,21 @@ def test_artifact_extraction_dns(tmp_path, monkeypatch):
         assert art.metadata_json["query_name"] == "example.com"
 
 
-def test_artifact_extraction_tls(tmp_path, monkeypatch):
-    """Extract TLS ClientHello SNI and JA3 hash fingerprints."""
+@pytest.mark.parametrize("tshark_fails", [False, True])
+def test_artifact_extraction_tls(tmp_path, monkeypatch, tshark_fails):
+    """Extract TLS ClientHello SNI and JA3 hash fingerprints; tshark adds the server side, or its failure is recorded."""
     monkeypatch.setattr(settings, "PCAP_STORAGE_DIR", tmp_path)
+    server = {"proto": "tcp", "src": "10.0.0.1", "dst": "192.168.1.100", "sport": 443, "dport": 45300, "protocol": "tls"}
+
+    def fake_dissect(capture, timeout):
+        if tshark_fails:
+            raise RuntimeError("tshark is not installed")
+        return [
+            {**server, "type": "tls_server_hello", "size": 0, "metadata": {"cipher_suite": "0xc02c", "ja3s_hash": "f" * 32}},
+            {**server, "type": "tls_ja3s", "size": 32, "metadata": {"ja3s_hash": "f" * 32, "ja3s_string": "771,49196,0"}},
+        ]
+
+    monkeypatch.setattr(pipeline.dissect, "dissect", fake_dissect)
     sni_host = b"secure.corp.local"
     sni_ext = struct.pack("!HHHB", 0, len(sni_host) + 5, len(sni_host) + 3, 0) + struct.pack("!H", len(sni_host)) + sni_host
     exts_data = sni_ext
@@ -637,6 +650,14 @@ def test_artifact_extraction_tls(tmp_path, monkeypatch):
 
         ja3_art = next(a for a in arts if a.artifact_type == "tls_ja3")
         assert ja3_art.metadata_json["ja3_hash"] == hello_art.metadata_json["ja3_hash"]
+
+        ja3s = [a for a in arts if a.artifact_type == "tls_ja3s"]
+        engines = session.execute(select(PcapAnalysisRuns.engine_versions).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+        if tshark_fails:
+            assert ja3s == [] and engines["tshark"].startswith("unavailable: tshark is not installed")
+        else:
+            assert [a.metadata_json["ja3s_hash"] for a in ja3s] == ["f" * 32] and ja3s[0].session_id is not None
+            assert next(a for a in arts if a.artifact_type == "tls_server_hello").metadata_json["flow_key"]
 
 
 def test_snaplen_truncation_confidence(tmp_path, monkeypatch):
@@ -1171,18 +1192,44 @@ def test_retransmissions_do_not_lower_reassembly_quality():
     assert _session_row("r", 1, None, entry, 65535).reassembly_quality == 1.0
 
 
-def test_copy_filter_drops_recorder_overlap_twins_but_keeps_retransmissions():
+def test_copy_filter_drops_copies_from_other_capture_points_but_keeps_repeats_at_one_point():
     from workers.pcap.capture import _CopyFilter
 
-    def pkt(at, point=(b"\x00\x00\x00\x02", 4)):
+    def pkt(at, point):
         return {"src_ip": "10.0.2.15", "dst_ip": "93.184.216.34", "src_port": 40000, "dst_port": 80,
-                "protocol": "tcp", "ip_id": 7, "seq": 1, "ack": 0, "flags": {"SYN": 1}, "wire_payload_len": 0,
+                "protocol": "tcp", "ip_id": 0, "seq": 1, "ack": 5, "flags": {"ACK": 1}, "wire_payload_len": 0,
                 "payload": b"", "timestamp": datetime.fromtimestamp(at, timezone.utc), "capture_point": point}
 
-    # The old recorder's copy, the new recorder's twin 5 us earlier (file order), a real retransmission 1 s later.
+    one, other = (b"\x00\x00\x00\x02", 4), (b"\x00\x00\x00\x09", 4)
+    # The same packet 40 us later at another interface is a copy. The same packet again at the
+    # first interface is a duplicate ACK or a retransmission, and so is anything after 1 s.
     copies = _CopyFilter()
-    assert [copies.is_copy(pkt(t)) for t in (100.000005, 100.0, 101.0)] == [False, True, False]
-    # A single-interface capture has no capture point; its overlap twins go too.
-    copies = _CopyFilter()
-    assert [copies.is_copy(pkt(t, None)) for t in (100.000005, 100.0, 101.0)] == [False, True, False]
+    assert [copies.is_copy(pkt(t, point)) for t, point in ((100.0, one), (100.00004, other), (100.00008, one), (101.0, one))] == [False, True, False, False]
     assert copies.removed == 1
+    # A capture of one interface has no capture point and so nothing to dedupe.
+    copies = _CopyFilter()
+    assert [copies.is_copy(pkt(t, None)) for t in (100.0, 100.000005, 101.0)] == [False, False, False]
+
+
+def test_a_fin_after_a_hole_does_not_make_a_close_delimited_body_complete():
+    from workers.pcap.artifacts import parse_http_messages
+    from workers.pcap.flows import TCPStreamReassembler
+
+    def server(*segments, fin_at):
+        r = TCPStreamReassembler()
+        r.add_packet(_seg(99, b"", SYN=1, ACK=1), False)
+        for seq, data in segments:
+            r.add_packet(_seg(seq, data, ACK=1), False)
+        r.add_packet(_seg(fin_at, b"", FIN=1, ACK=1), False)
+        r.finalize()
+        return r
+
+    head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+    whole = server((100, head + b"AAAA"), (100 + len(head) + 4, b"BBBB"), fin_at=100 + len(head) + 8)
+    assert whole.server_closed_whole()
+    holed = server((100, head + b"AAAA"), (100 + len(head) + 8, b"CCCC"), fin_at=100 + len(head) + 12)
+    assert not holed.server_closed_whole()
+    tail_lost = server((100, head + b"AAAA"), fin_at=100 + len(head) + 8)  # the last segment never arrived
+    assert not tail_lost.server_closed_whole()
+    (message,) = parse_http_messages(bytes(tail_lost.server_stream), stream_closed=tail_lost.server_closed_whole())
+    assert message["complete"] is False

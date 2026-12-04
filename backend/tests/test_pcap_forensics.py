@@ -328,7 +328,8 @@ def test_keep_alive_files_are_carved_hashed_and_stored(tmp_path, monkeypatch):
 
     titles = " | ".join(f["title"] for f in score.top_risk_factors)
     assert "CVE-2021-44228" in titles and "HTTP request body" in titles
-    assert titles.count("CVE-2021-44228") == 1
+    assert titles.count("CVE-2021-44228:") == 1  # one factor per match; the exploit-attempt finding is separate
+    assert titles.count("Exploit attempt: CVE-2021-44228") == 1
     assert "watch-listed port(s) in use: 4444" in titles
     assert sum(f["points"] for f in score.top_risk_factors) == round(float(score.overall_score) * 10)
     for invented in ("Rapid Reset", "beaconing", "Suricata", "baseline"):
@@ -546,6 +547,8 @@ async def test_analysis_detail_is_aggregated_and_download_is_never_rendered(tmp_
             assert pivot.json()["hits"] == 1 and "confidence" not in pivot.json()
             not_an_ip = await client.get("/api/v1/investigations/forensics/pivot", params={"query": "evil.test"})
             assert not_an_ip.status_code == 200 and not_an_ip.json()["hits"] == 0
+            ipv6 = await client.get("/api/v1/investigations/forensics/pivot", params={"query": "2606:4700::1111", "ioc_type": "IPv6"})
+            assert ipv6.status_code == 200 and ipv6.json()["type"] == "IPv6 (External)"  # not "Socket"
     finally:
         event.remove(async_engine.sync_engine, "before_cursor_execute", record)
 
@@ -587,3 +590,65 @@ async def test_every_api_route_rejects_anonymous_and_bogus_tokens(monkeypatch):
                     assert response.status_code == 401, (method, template, response.status_code)
                     checked += 1
     assert checked > 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ioc_type, pattern, stored_type, stored_pattern",
+    [("cidr", "198.51.100.0/24", "ipv4", "198.51.100.0/24"), ("cidr", "2001:db8::/32", "ipv6", "2001:db8::/32"),
+     ("sha256", "A" * 64, "sha256", "a" * 64), ("ipv4", "203.0.113.9", "ipv4", "203.0.113.9")],
+)
+async def test_allowlist_entries_are_stored_under_a_type_the_database_accepts(ioc_type, pattern, stored_type, stored_pattern):
+    from core.api_auth import get_api_role as role
+
+    app.dependency_overrides[role] = lambda: "admin"
+    try:
+        async with _client() as client:
+            created = await client.post("/api/v1/investigations/allowlist", json={"ioc_type": ioc_type, "pattern": pattern})
+            assert created.status_code == 201, created.text
+            assert (created.json()["ioc_type"], created.json()["pattern"]) == (stored_type, stored_pattern)
+            assert (await client.delete(f"/api/v1/investigations/allowlist/{created.json()['id']}")).status_code == 204
+    finally:
+        app.dependency_overrides.pop(role, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ioc_type, pattern", [("cidr", "not-a-network"), ("sha256", "abc"), ("ipv4", "2001:db8::1"), ("port", "70000")])
+async def test_a_malformed_allowlist_entry_is_refused_not_a_server_error(ioc_type, pattern):
+    from core.api_auth import get_api_role as role
+
+    app.dependency_overrides[role] = lambda: "admin"
+    try:
+        async with _client() as client:
+            assert (await client.post("/api/v1/investigations/allowlist", json={"ioc_type": ioc_type, "pattern": pattern})).status_code == 422
+    finally:
+        app.dependency_overrides.pop(role, None)
+
+
+@pytest.mark.asyncio
+async def test_a_pivot_verdict_comes_from_the_exact_indicator_and_the_chosen_run(tmp_path, monkeypatch):
+    from models.pcap_analysis import PcapIocs
+
+    ev_id, _inv, run_a = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="running")
+    _ev2, _inv2, run_b = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="running")
+    tag = uuid4().hex[:6]
+    listed = {"providers": [{"provider": "Spamhaus DROP", "description": "Listed by Spamhaus DROP"}], "description": "Listed"}
+    with get_sync_session() as session:
+        session.add_all([
+            PcapIocs(run_id=run_a, evidence_id=ev_id, ioc_type="ipv4", ioc_value="18.8.8.80", context={}, threat_intel_match=listed),
+            PcapIocs(run_id=run_a, evidence_id=ev_id, ioc_type="domain", ioc_value=f"{tag}-bad.example.net", context={}, threat_intel_match=listed),
+            PcapIocs(run_id=run_b, evidence_id=ev_id, ioc_type="domain", ioc_value=f"{tag}-bad.example.net", context={}),
+        ])
+        session.commit()
+    async with _client(**_read_auth(monkeypatch)) as client:
+        def pivot(**params):
+            return client.get("/api/v1/investigations/forensics/pivot", params=params)
+
+        neighbour = (await pivot(query="8.8.8.8")).json()
+        assert neighbour["threat_level"] == "INFO" and neighbour["iocs"] == []  # "18.8.8.80" merely contains "8.8.8.8"
+        wildcard = (await pivot(query="%")).json()
+        assert wildcard["iocs"] == [] and wildcard["threat_level"] == "INFO"
+        exact = (await pivot(query=f"{tag.upper()}-BAD.example.net", run_id=run_a)).json()
+        assert exact["threat_level"] == "WARNING" and len(exact["iocs"]) == 1
+        other_run = (await pivot(query=f"{tag}-bad.example.net", run_id=run_b)).json()
+        assert other_run["threat_level"] == "INFO"  # run B saw the name but nothing listed it there

@@ -37,13 +37,16 @@ from models.pcap_analysis import (
     TcpSessions,
 )
 from workers.celery_app import celery_app
-from workers.pcap import limits
+from workers.pcap import dissect, limits
 from workers.pcap.artifacts import _ArtifactCollector, _HTTP_STARTS, _iter_dns_tcp_messages
 from workers.pcap.capture import ENGINE_NAME, _CopyFilter, _LINK_TYPES, iter_capture_packets, normalize_flow_key, open_decompressed_pcap, read_capture_header
 from workers.pcap.common import _evidence_path, _heartbeat, _pipeline_step, _select_run, _task_ids
 from workers.pcap.detections import CVE_SIGNATURES, pcap_analysis_enrich_iocs, pcap_analysis_extract_iocs, pcap_analysis_match_cve
 from workers.pcap.flows import TCPStreamReassembler, _ByteBudget, _add_in_batches, _new_flow, _reverse_flow, _sender_is_initiator, _session_row
 from workers.pcap.limits import _HEARTBEAT_SECONDS
+
+# shortcut: a fixed budget for the extra tshark pass, not tied to the task's remaining time; revisit if captures near the upload cap time out.
+_TSHARK_SECONDS = 300
 from workers.pcap.scoring import pcap_analysis_score_severity
 
 logger = logging.getLogger(__name__)
@@ -107,6 +110,9 @@ def pcap_analysis_parse_capture(
     packets_over_connection_cap = 0
     budget = _ByteBudget(limits._STREAM_BUDGET_BYTES)
     copies = _CopyFilter()
+    skipped: dict[str, int] = {}
+    # shortcut: fragments are matched to their first fragment by (addresses, protocol, id) only; a reused id could mix two datagrams.
+    fragment_ports: dict[tuple, tuple[int, int]] = {}
     head_count = 0
     wire_payload = 0
     kept_payload = 0
@@ -122,7 +128,7 @@ def pcap_analysis_parse_capture(
             with capture.open("rb") as stream:
                 snaplen, _linktype = read_capture_header(stream.read(4096))
             last_beat = time.monotonic()
-            for pkt in iter_capture_packets(capture):
+            for pkt in iter_capture_packets(capture, skipped):
                 packet_count += 1
                 if packet_count % 5000 == 0 and time.monotonic() - last_beat >= _HEARTBEAT_SECONDS:
                     _heartbeat(run_id, "extract_flows", packets_processed=packet_count)
@@ -130,6 +136,14 @@ def pcap_analysis_parse_capture(
                 interfaces_seen = interfaces_seen or pkt["capture_point"] is not None
                 if copies.is_copy(pkt):
                     continue
+                if pkt["frag_id"] is not None:
+                    fragment = (pkt["src_ip"], pkt["dst_ip"], pkt["protocol"], pkt["frag_id"])
+                    if pkt["src_port"] is not None:
+                        if len(fragment_ports) < limits._MAX_FLOWS_PER_RUN:
+                            fragment_ports[fragment] = (pkt["src_port"], pkt["dst_port"])
+                    elif fragment in fragment_ports:  # only the first fragment carries ports; count the rest in its flow
+                        pkt = {**pkt, "src_port": fragment_ports[fragment][0], "dst_port": fragment_ports[fragment][1],
+                               "later_fragment": True}
                 truncated_packets += pkt["truncated"]
                 wire_payload += pkt["wire_payload_len"]
                 kept_payload += len(pkt["payload"])
@@ -159,7 +173,7 @@ def pcap_analysis_parse_capture(
                 for flag, value in pkt["flags"].items():
                     flow["flags"][flag] += value
 
-                if pkt["src_port"] is None:
+                if pkt["src_port"] is None or pkt.get("later_fragment"):
                     continue
                 if pkt["protocol"] == "udp":
                     if 53 in (pkt["src_port"], pkt["dst_port"]) and pkt["payload"]:
@@ -222,10 +236,14 @@ def pcap_analysis_parse_capture(
             _add_in_batches(session, flow_rows)
             flow_ids = {row.flow_key: row.id for row in flow_rows}
             run = _select_run(session, run_id)
+            evidence = session.get(InvestigationEvidence, evidence_id)
             run.snaplen = snaplen
             run.is_truncated = truncated_packets > 0 or snaplen <= 128
             run.capture_summary = {
-                "packets_in_file": packet_count,
+                "packets_in_file": packet_count + skipped.get("not_decoded", 0),
+                "packets_not_decoded": skipped.get("not_decoded", 0),
+                # Lost on the host before the Master ever saw the file; None for captures from older collectors.
+                "host_dropped_packets": evidence.capture_dropped_packets if evidence else None,
                 "duplicate_copies_removed": copies.removed,
                 "packets_analysed": packet_count - copies.removed,
                 "truncated_packets": truncated_packets,
@@ -274,10 +292,25 @@ def pcap_analysis_parse_capture(
                 collector.http_heads(entry["heads"], ids, key)
             else:
                 collector.http(
-                    client, server, ids, key, closed=r.server_fin, seen_at=entry["first_seen"].isoformat(),
+                    client, server, ids, key, closed=r.server_closed_whole(), seen_at=entry["first_seen"].isoformat(),
                     after_gap=(r.client_islands, r.server_islands),
                 )
             r.client_stream, r.server_stream = bytearray(), bytearray()
+
+        # What the hand-written parser cannot see (TLS server side, QUIC). An extra: the run finishes without it.
+        tshark_version = None
+        try:
+            with open_decompressed_pcap(pcap_path) as capture:
+                extra = dissect.dissect(capture, _TSHARK_SECONDS)
+            tshark_version = dissect.version()
+        except Exception as exc:
+            logger.warning("tshark pass skipped for run %s: %s", run_id, exc)
+            extra, tshark_version = [], f"unavailable: {exc}"[:200]
+        by_key = {key: ids for key, _entry, ids in linked}
+        for item in extra:
+            key, _forward = normalize_flow_key(item["src"], item["dst"], item["sport"], item["dport"], item["proto"])
+            collector.add(item["type"], by_key.get(key) or (flow_ids.get(key), None),
+                          {**item["metadata"], "flow_key": key}, item["size"], source_protocol=item["protocol"])
 
         reassemblers = [entry["reassembler"] for _key, entry in all_sessions]
         partial = {
@@ -294,7 +327,9 @@ def pcap_analysis_parse_capture(
             logger.warning("Run %s results are partial: %s", run_id, partial)
         with get_sync_session() as session:
             _add_in_batches(session, collector.rows)
-            _select_run(session, run_id).result_limits = partial or None
+            run = _select_run(session, run_id)
+            run.result_limits = partial or None
+            run.engine_versions = {**(run.engine_versions or {}), "tshark": tshark_version}
             session.commit()
 
     return {

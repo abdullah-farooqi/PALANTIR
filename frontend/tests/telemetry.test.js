@@ -166,3 +166,24 @@ test('PCAP status, manual snapshots, retries, and downloads use authorized API r
     '/api/v1/investigations/31/evidence/12/download',
   );
 });
+
+test('process tree nests children under their parent and terminate-tree sees every descendant', async () => {
+  const { processTree, descendantsOf } = await import('../src/lib/metrics.js');
+  const list = [
+    { pid: 900, ppid: 60, name: 'worker' }, { pid: 1, ppid: 0, name: 'systemd' },
+    { pid: 60, ppid: 50, name: 'bash' }, { pid: 50, ppid: 1, name: 'sshd' }, { pid: 77, ppid: 4242, name: 'orphan' },
+  ];
+  const open = processTree(list, new Set());
+  assert.deepEqual(open.rows.map((r) => [r.name, r.depth]), [['systemd', 0], ['sshd', 1], ['bash', 2], ['worker', 3], ['orphan', 0]]);
+  assert.deepEqual(descendantsOf(50, open.kids).map((p) => p.pid).sort(), [60, 900]);
+  const folded = processTree(list, new Set([50]));
+  assert.deepEqual(folded.rows.map((r) => r.name), ['systemd', 'sshd', 'orphan']);
+  assert.equal(folded.rows[1].collapsed, true);
+});
+
+test('a socket without a PID says why: kernel-held, hidden by permissions, or simply not found', async () => {
+  const { ownerGap } = await import('../src/lib/metrics.js');
+  assert.equal(ownerGap({ state: 'TIME_WAIT' }, 50).text, 'kernel');
+  assert.equal(ownerGap({ state: 'LISTEN' }, 50).text, 'hidden');
+  assert.equal(ownerGap({ state: 'LISTEN' }, 0).text, '—');
+});

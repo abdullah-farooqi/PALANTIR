@@ -1,6 +1,7 @@
 """HTTP client for the PALANTIR host collector (the only telemetry source)."""
 
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -18,6 +19,11 @@ class CollectorRequestError(RuntimeError):
     def __init__(self, message: str, route_missing: bool = False):
         super().__init__(message)
         self.route_missing = route_missing
+
+
+def _why(exc: Exception) -> str:
+    """httpx timeouts and dropped connections have an empty message; the type says what happened."""
+    return str(exc) or type(exc).__name__
 
 
 def _status_error(exc: httpx.HTTPStatusError) -> CollectorRequestError:
@@ -71,7 +77,7 @@ class AgentCollectorClient:
         except httpx.HTTPStatusError as exc:
             raise _status_error(exc) from exc
         except (httpx.HTTPError, ValueError) as exc:
-            raise RuntimeError(f"Host collector request failed: {exc}") from exc
+            raise RuntimeError(f"Host collector request failed: {_why(exc)}") from exc
         if not isinstance(payload, dict):
             raise RuntimeError("Host collector returned a non-object response")
         return payload
@@ -93,7 +99,7 @@ class AgentCollectorClient:
         except httpx.HTTPStatusError as exc:
             raise _status_error(exc) from exc
         except (httpx.HTTPError, ValueError) as exc:
-            raise RuntimeError(f"Host collector request failed: {exc}") from exc
+            raise RuntimeError(f"Host collector request failed: {_why(exc)}") from exc
         if not isinstance(payload, dict):
             raise RuntimeError("Host collector returned a non-object response")
         return payload
@@ -171,7 +177,14 @@ class AgentCollectorClient:
         try:
             payload = await self._get("/v1/pcap/status", timeout=min(self.timeout, 8.0))
             status = payload.get("status")
-            return {"schema_version": payload.get("schema_version", "1.0"), **(status if isinstance(status, dict) else {})}
+            result = {"schema_version": payload.get("schema_version", "1.0"), **(status if isinstance(status, dict) else {})}
+            try:
+                # Capture times are the host's own; say how far its clock is from the Master's.
+                checked = datetime.fromisoformat(str(payload["checked_at"]).replace("Z", "+00:00"))
+                result["clock_offset_seconds"] = round((checked - datetime.now(timezone.utc)).total_seconds())
+            except (KeyError, ValueError):
+                pass
+            return result
         except RuntimeError as exc:
             if not self._canonical_route_missing(exc):
                 raise
@@ -273,14 +286,14 @@ class AgentCollectorClient:
                     raise last_error
         except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
             destination.unlink(missing_ok=True)
-            raise RuntimeError(f"PCAP file download failed: {exc}") from exc
+            raise RuntimeError(f"PCAP file download failed: {_why(exc)}") from exc
         return {"size_bytes": total, "content_type": content_type}
 
-    async def kill_process(self, pid: int, signal_type: str = "SIGTERM") -> dict[str, Any]:
+    async def kill_process(self, pid: int, signal_type: str = "SIGTERM", tree: bool = False) -> dict[str, Any]:
         try:
-            return await self._post(f"/v1/processes/{pid}/terminate", json_body={"signal": signal_type})
+            return await self._post(f"/v1/processes/{pid}/terminate", json_body={"signal": signal_type, "tree": tree})
         except RuntimeError as exc:
-            if not self._canonical_route_missing(exc):
+            if tree or not self._canonical_route_missing(exc):  # the old route cannot end a tree
                 raise
             return await self._post(f"/api/v1/processes/{pid}/kill", params={"signal_type": signal_type})
 

@@ -2,7 +2,6 @@ import { formatDateTime } from '../../lib/format';
 import Connections from './Connections';
 
 export const COLLECTIONS = [
-  { key: 'overview', label: 'Overview' },
   { key: 'http', label: 'HTTP & Files' },
   { key: 'connections', label: 'Connections' },
   { key: 'artifacts', label: 'Artifacts', count: 'artifact_count' },
@@ -11,8 +10,6 @@ export const COLLECTIONS = [
   { key: 'sessions', label: 'Sessions', count: 'session_count' },
   { key: 'flows', label: 'All flows', count: 'flow_count' },
 ];
-// These tabs load their own data from dedicated endpoints.
-export const OWN_DATA_TABS = ['overview', 'http', 'connections'];
 
 export const SELECT_STYLE = {
   minHeight: 32,

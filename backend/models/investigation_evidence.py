@@ -56,6 +56,8 @@ class InvestigationEvidence(Base):
     error_message = Column(Text, nullable=True)
     # Set when the collector cut older traffic: what was dropped, and the real totals per connection.
     capture_trim = Column(JSONB(none_as_null=True), nullable=True)
+    # Packets tcpdump reported the host's kernel dropped while recording this file: the capture is incomplete.
+    capture_dropped_packets = Column(Integer, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("investigation_id", "collector_file_id", name="uq_inv_evidence_collector_file"),

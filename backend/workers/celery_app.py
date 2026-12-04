@@ -71,11 +71,11 @@ celery_app.conf.update(
 )
 
 celery_app.conf.beat_schedule = {
-    "collect-metrics-top-of-minute": {
+    # Ticks often; the task polls only when the interval set in collection_settings has passed.
+    "collect-metrics-tick": {
         "task": "workers.metrics_tasks.collect_all_nodes",
-        "schedule": crontab(minute="*"),
-        # A delayed full-fleet poll is obsolete once the next minute's poll is due.
-        "options": {"expires": 55},
+        "schedule": 5.0,
+        "options": {"expires": 4},  # a delayed tick is obsolete once the next one is due
     },
     "collect-anomaly-5min": {
         "task": "workers.anomaly_tasks.evaluate_all_nodes",

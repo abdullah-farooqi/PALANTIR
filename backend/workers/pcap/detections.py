@@ -14,7 +14,7 @@ import urllib.request
 import httpx
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from core.config import settings
 from core.database import get_sync_session
@@ -40,6 +40,12 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 6: IOC Extraction & Threat Surface Mapping (Milestone 3)
 # ─────────────────────────────────────────────────────────────────────────────
+
+_INTERNAL_TLDS = frozenset({
+    "local", "localhost", "localdomain", "lan", "home", "internal", "intranet", "corp", "private", "arpa",
+    "invalid", "test", "example",
+})
+
 
 def _is_ip_literal(value: str) -> bool:
     try:
@@ -107,11 +113,19 @@ def is_ioc_allowlisted(
 
     elif ioc_type == "domain":
         clean_domain = ioc_value.lower().strip(".")
+        # Names that only mean something inside one network are never sent to an outside service.
+        if "." not in clean_domain or clean_domain.rsplit(".", 1)[1] in _INTERNAL_TLDS:
+            return True, "Internal or special-use host name"
         for a_type, pattern, desc in allowlist_entries:
             if a_type == "domain":
                 clean_pat = pattern.lower().strip(".")
                 if fnmatch.fnmatch(clean_domain, clean_pat):
                     return True, desc or f"Matched domain pattern {pattern}"
+
+    elif ioc_type in ("sha256", "md5", "ja3", "ja3s", "url", "user_agent"):
+        for a_type, pattern, desc in allowlist_entries:
+            if a_type == ioc_type and pattern.lower() == ioc_value.lower():
+                return True, desc or f"Matched {ioc_type} allowlist"
 
     elif ioc_type == "port":
         try:
@@ -218,8 +232,9 @@ def pcap_analysis_extract_iocs(
             if qname:
                 add_ioc("domain", qname, {"source": "dns", "type": art.artifact_type}, flow_id=f_id, artifact_id=a_id)
             for ans in meta.get("answers") or []:
-                if ans.get("type") == 1 and _is_ip_literal(str(ans.get("rdata") or "")):
-                    add_ioc("ipv4", ans["rdata"], {"source": "dns_answer", "domain": qname}, flow_id=f_id, artifact_id=a_id)
+                if ans.get("type") in (1, 28) and _is_ip_literal(str(ans.get("rdata") or "")):
+                    add_ioc("ipv6" if ":" in ans["rdata"] else "ipv4", ans["rdata"],
+                            {"source": "dns_answer", "domain": qname}, flow_id=f_id, artifact_id=a_id)
 
         elif art.artifact_type == "tls_client_hello":
             sni = meta.get("sni")
@@ -233,6 +248,10 @@ def pcap_analysis_extract_iocs(
             ja3 = meta.get("ja3_hash")
             if ja3:
                 add_ioc("ja3", ja3, {"source": "tls_ja3"}, flow_id=f_id, artifact_id=a_id)
+        elif art.artifact_type == "tls_ja3s":
+            ja3s = meta.get("ja3s_hash")
+            if ja3s:
+                add_ioc("ja3s", ja3s, {"source": "tls_ja3s"}, flow_id=f_id, artifact_id=a_id)
 
         elif art.artifact_type == "http_request":
             headers = meta.get("headers") or {}
@@ -297,9 +316,14 @@ def pcap_analysis_extract_iocs(
 # Step 7: External threat-intel enrichment (AbuseIPDB + OTX, optional)
 # ─────────────────────────────────────────────────────────────────────────────
 
+# shortcut: starting points, not an industry standard; a single OTX community pulse or a 1 % AbuseIPDB score
+# is common for benign hosts (NTP servers, CDNs). Raise or lower once real traffic shows the false-positive rate.
+_MIN_ADVERSE_SCORE = {"otx": 5, "abuseipdb": 25}
+
+
 def _is_adverse(match: dict[str, Any]) -> bool:
-    """A provider answering "no reports" is not a threat hit."""
-    return bool(match.get("score"))
+    """A provider answering "no reports", or only a trace, is not a threat hit."""
+    return (match.get("score") or 0) >= _MIN_ADVERSE_SCORE.get(match.get("provider"), 1)
 
 
 def _match_blocklists(run_id: str, feeds: list[Any]) -> int:
@@ -354,6 +378,18 @@ def _cache_put(session: Any, ioc_type: str, ioc_value: str, provider: str, paylo
     )
 
 
+class _ProviderRefused(Exception):
+    """The service rejected our key or quota; every further call this run would fail the same way."""
+
+
+_PROVIDER_NAMES = {"abuseipdb": "AbuseIPDB", "otx": "AlienVault OTX"}
+
+
+def _check_refused(resp: httpx.Response) -> None:
+    if resp.status_code in (401, 403, 429):
+        raise _ProviderRefused(f"HTTP {resp.status_code}")
+
+
 def _lookup_abuseipdb(ip: str, api_key: str) -> dict[str, Any] | None:
     try:
         resp = httpx.get(
@@ -362,6 +398,7 @@ def _lookup_abuseipdb(ip: str, api_key: str) -> dict[str, Any] | None:
             headers={"Key": api_key, "Accept": "application/json"},
             timeout=10.0,
         )
+        _check_refused(resp)
         if resp.status_code != 200:
             return None
         data = resp.json().get("data") or {}
@@ -373,6 +410,8 @@ def _lookup_abuseipdb(ip: str, api_key: str) -> dict[str, Any] | None:
             "description": f"AbuseIPDB confidence {score}",
             "raw": {"abuseConfidenceScore": score, "totalReports": data.get("totalReports")},
         }
+    except _ProviderRefused:
+        raise
     except Exception as exc:
         logger.warning("AbuseIPDB lookup failed for %s: %s", ip, exc)
         return None
@@ -390,6 +429,7 @@ def _lookup_otx(ioc_type: str, ioc_value: str, api_key: str) -> dict[str, Any] |
     try:
         url = f"https://otx.alienvault.com/api/v1/indicators/{section}/{urllib.parse.quote(ioc_value, safe='')}/general"
         resp = httpx.get(url, headers={"X-OTX-API-KEY": api_key}, timeout=10.0)
+        _check_refused(resp)
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -401,6 +441,8 @@ def _lookup_otx(ioc_type: str, ioc_value: str, api_key: str) -> dict[str, Any] |
             "description": f"OTX pulses {pulse}",
             "raw": {"pulse_count": pulse},
         }
+    except _ProviderRefused:
+        raise
     except Exception as exc:
         logger.warning("OTX lookup failed for %s: %s", ioc_value, exc)
         return None
@@ -421,9 +463,10 @@ def pcap_analysis_enrich_iocs(
     otx_key = (settings.OTX_API_KEY or "").strip()
     feeds = load_feeds()
     listed = _match_blocklists(run_id, feeds)
-    _record_intel_sources(run_id, source_records(feeds) + [
-        {"name": name} for name, key in (("AbuseIPDB", abuse_key), ("AlienVault OTX", otx_key)) if key
-    ])
+    sources = source_records(feeds) + [
+        {"name": _PROVIDER_NAMES[name]} for name, key in (("abuseipdb", abuse_key), ("otx", otx_key)) if key
+    ]
+    _record_intel_sources(run_id, sources)
     if not abuse_key and not otx_key:
         return {
             "run_id": run_id,
@@ -441,6 +484,8 @@ def pcap_analysis_enrich_iocs(
     deadline = time.monotonic() + settings.PCAP_TASK_SOFT_TIME_LIMIT * 0.8
     truncated = False
     enriched = 0
+    refused: dict[str, str] = {}
+    unchecked: dict[str, int] = {}
 
     def _throttle() -> None:
         nonlocal last_call
@@ -455,7 +500,11 @@ def pcap_analysis_enrich_iocs(
                 PcapIocs.run_id == run_id,
                 PcapIocs.is_allowlisted.is_(False),
                 PcapIocs.ioc_type.in_(("ipv4", "ipv6", "domain", "sha256")),
-            )
+                # A web page body is not a file: common pages (error pages, login forms) sit in many OTX pulses.
+                ~func.coalesce(PcapIocs.artifact_id.in_(
+                    select(PcapArtifacts.id).where(PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type == "http_response")
+                ), False),
+            ).order_by(PcapIocs.occurrence_count.desc(), PcapIocs.id)  # if time runs out, the busiest are done
         ).scalars().all()
 
         last_beat = time.monotonic()
@@ -473,41 +522,54 @@ def pcap_analysis_enrich_iocs(
                 )
 
             for provider, fetcher in providers:
+                if provider in refused:
+                    continue
                 cached = _cache_get(session, ioc.ioc_type, ioc.ioc_value, provider)
                 if cached is not None:
                     matches.append({**cached, "cached": True})
                     continue
                 if time.monotonic() + min_interval > deadline:
                     truncated = True
+                    unchecked[provider] = unchecked.get(provider, 0) + 1
                     continue
                 _throttle()
-                payload = fetcher()
+                try:
+                    payload = fetcher()
+                except _ProviderRefused as exc:
+                    refused[provider] = str(exc)
+                    logger.warning("%s refused the request (%s); not asking it again in this run",
+                                   _PROVIDER_NAMES[provider], exc)
+                    continue
                 if payload is None:
                     continue
                 _cache_put(session, ioc.ioc_type, ioc.ioc_value, provider, payload)
                 matches.append({**payload, "cached": False})
 
             if matches:
-                adverse = [m for m in matches if _is_adverse(m)]
-                names = {m.get("provider") for m in adverse}
-                # blocklist hits; a re-run replaces its own earlier answers
-                earlier = [m for m in (ioc.threat_intel_match or {}).get("providers") or [] if m.get("provider") not in names]
-                matches = earlier + adverse or earlier
-            if matches:
+                answered = {m.get("provider") for m in matches}
+                # Keep blocklist hits; a fresh answer, hit or clean, replaces that service's earlier one.
+                kept = [m for m in (ioc.threat_intel_match or {}).get("providers") or []
+                        if m.get("provider") not in answered] + [m for m in matches if _is_adverse(m)]
                 ioc.threat_intel_match = {
-                    "providers": matches,
-                    "description": ", ".join(
-                        m.get("description") or m.get("provider", "") for m in matches
-                    ),
-                }
-                enriched += 1
+                    "providers": kept,
+                    "description": ", ".join(m.get("description") or m.get("provider", "") for m in kept),
+                } if kept else None
+                enriched += bool(kept)
             session.commit()  # keeps cache rows from locking out other runs and survives a later failure
+
+    if refused or unchecked:  # the screen says "checked against ..." from this list, so keep it true
+        names = {_PROVIDER_NAMES[p]: p for p in _PROVIDER_NAMES}
+        _record_intel_sources(run_id, [
+            {**s, **({"unchecked": unchecked[names[s["name"]]]} if unchecked.get(names.get(s["name"])) else {})}
+            for s in sources if names.get(s["name"]) not in refused
+        ])
 
     return {
         "run_id": run_id,
         "evidence_id": evidence_id,
         "enriched": enriched,
         "truncated": truncated,
+        "refused": refused,
         "status": "complete",
     }
 
@@ -606,7 +668,10 @@ def pcap_analysis_match_cve(
                 # A banner names the server; a client's own User-Agent library is not one.
                 if sig["match_type"] == "banner" and art.artifact_type == "http_request":
                     continue
-                found = sig["pattern"].search(text)
+                # Attackers percent-encode (twice, to get past filters); the raw text is also tried because
+                # some signatures (".%2e/") are the encoded form itself.
+                once = urllib.parse.unquote(text)
+                found = next((f for f in map(sig["pattern"].search, (text, once, urllib.parse.unquote(once))) if f), None)
                 if not found:
                     continue
                 cve_key = f"{sig['cve_id']}:{art.id}"
@@ -628,7 +693,7 @@ def pcap_analysis_match_cve(
                         matched_data={
                             "title": sig["title"],
                             "location": f"{artifact_labels[art.artifact_type]} {location}",
-                            "matched_sample": text[max(0, found.start() - 100):found.start() + 200],
+                            "matched_sample": found.string[max(0, found.start() - 100):found.start() + 200],
                             "pattern": sig["pattern"].pattern,
                         },
                     )

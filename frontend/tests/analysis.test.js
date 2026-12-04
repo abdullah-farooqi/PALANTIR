@@ -1,34 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { artifactLabel, artifactStatus, captureFindings, formatSpan, intelStatus, riskReason, sessionBreakdown, formatStepSeconds, serviceName, filterInvestigations, pickInvestigation, pipelineSteps, resultLimitMessages, fileCheckStatus,
-  trimNote, historySummary, offsetLabel, buildStages,
+import { artifactLabel, artifactStatus, captureFindings, formatSpan, intelStatus, riskReason, sessionBreakdown, formatStepSeconds, serviceName, filterInvestigations, resultLimitMessages, fileCheckStatus,
+  trimNote, historySummary, offsetLabel, sampleGapNote, buildStages, defaultStage, stageForTab, parseEvidenceRoute, evidenceHash,
 } from '../src/lib/analysis.js';
-
-test('pickInvestigation prefers capture evidence and keeps a valid selection', () => {
-  const items = [{ id: 3, evidence_count: 0 }, { id: 2, evidence_count: 2 }, { id: 1, evidence_count: 1 }];
-  assert.equal(pickInvestigation(items, null), 2);
-  assert.equal(pickInvestigation(items, 3), 3);
-  assert.equal(pickInvestigation(items, 99), 2);
-  assert.equal(pickInvestigation([{ id: 5, evidence_count: 0 }], null), 5);
-  assert.equal(pickInvestigation([], 1), null);
-});
-
-test('pipeline steps only report measured durations', () => {
-  const steps = pipelineSteps({ status: 'running', currentStep: 'carve_artifacts', durations: { validate: 0 } });
-  const byKey = Object.fromEntries(steps.map((s) => [s.key, s]));
-  assert.equal(byKey.validate.state, 'done');
-  assert.equal(byKey.carve_artifacts.state, 'active');
-  assert.equal(byKey.score_severity.state, 'pending');
-  assert.equal(byKey.score_severity.seconds, null);
-  assert.equal(formatStepSeconds(null), '—');
-  assert.equal(formatStepSeconds(0.001), '<0.01s');
-  assert.equal(formatStepSeconds(12.345), '12.35s');
-});
-
-test('a rolled back run marks the failing step', () => {
-  const steps = pipelineSteps({ status: 'rolled_back', errorStep: 'extract_flows', durations: {} });
-  assert.deepEqual(steps.filter((s) => s.state === 'failed').map((s) => s.key), ['extract_flows']);
-});
 
 test('artifact labels and status describe the stored record', () => {
   assert.equal(artifactLabel({ artifact_type: 'http_request', source_uri: 'http://a/x', metadata: { method: 'GET' } }), 'GET http://a/x');
@@ -113,27 +87,38 @@ test('host history reports what is really kept and warns when space cut it short
   const history = { covered_seconds: 2520, target_seconds: 3600, full_covered_seconds: 300, trim_enabled: true, stored_bytes: 52428800, limit_bytes: 314572800, removed_for_space: 0 };
 
   assert.equal(historySummary(undefined), null); // an older collector reports none
-  assert.deepEqual(historySummary(history), { kept: '42 min of 60 min', full: '5 min in full detail, older traffic trimmed', space: '50 MB of 300 MB', warning: null });
+  assert.deepEqual(historySummary(history), { kept: '42 min of 60 min', full: '5 min in full detail, older traffic trimmed', space: '50 MB of 300 MB', dropped: null, warning: null });
   assert.match(historySummary({ ...history, removed_for_space: 3 }).warning, /less history than configured/);
+  assert.match(historySummary({ ...history, dropped_packets: 10704 }).dropped, /dropped 10,704 packets/);
 });
 
 test('timeline offsets read as before, after or at the alert', () => {
   assert.deepEqual([offsetLabel(-240), offsetLabel(30), offsetLabel(-2)], ['4 min before', '30 s after', 'at the alert']);
+  assert.deepEqual([offsetLabel(3, 'anomaly'), offsetLabel(0, 'investigation start')], ['at the anomaly', 'at the start']);
 });
 
-test('buildStages groups worker steps into operator stages and never invents progress', async () => {
-  const { buildStages } = await import('../src/lib/analysis.js');
+test('a sample gap is judged against the interval the host was sampled at', () => {
+  assert.equal(sampleGapNote({ largest_sample_gap_seconds: 90, typical_sample_gap_seconds: 10 }), '90 s');
+  assert.equal(sampleGapNote({ largest_sample_gap_seconds: 160, typical_sample_gap_seconds: 120 }), null);
+  assert.equal(sampleGapNote({ largest_sample_gap_seconds: 600 }), '10 min');
+  assert.equal(sampleGapNote({ largest_sample_gap_seconds: 61 }), null);
+});
+
+test('buildStages walks trigger, capture and transfer, then the worker stages, and never invents progress', () => {
   const durations = { validate: 0.1, extract_flows: 0.4, reconstruct_sessions: 1.2 };
   const running = buildStages({ evidence: { status: 'complete' }, run: { status: 'running', current_step: 'carve_artifacts' }, detail: { step_durations: durations } });
-  assert.deepEqual(running.map((s) => s.state), ['done', 'done', 'active', 'pending', 'pending']);
-  assert.equal(running[1].seconds, 0.5);
-  assert.equal(running[2].seconds, null);
+  assert.deepEqual(running.map((s) => s.state), ['done', 'done', 'done', 'done', 'active', 'pending', 'pending']);
+  assert.equal(running[3].seconds, 0.5);
+  assert.equal(running[4].seconds, null);
 
   const failed = buildStages({ evidence: { status: 'complete' }, run: { status: 'failed', error_step: 'extract_iocs' }, detail: { step_durations: { ...durations, carve_artifacts: 0.2 } } });
-  assert.deepEqual(failed.map((s) => s.state), ['done', 'done', 'done', 'failed', 'pending']);
+  assert.deepEqual(failed.map((s) => s.state), ['done', 'done', 'done', 'done', 'done', 'failed', 'pending']);
 
-  const transferring = buildStages({ evidence: { status: 'uploading' }, run: null, detail: null });
-  assert.deepEqual(transferring.map((s) => s.state), ['active', 'pending', 'pending', 'pending', 'pending']);
+  const states = (evidence) => buildStages({ evidence, run: null, detail: null }).slice(0, 4).map((s) => s.state);
+  assert.deepEqual(states({ status: 'uploading' }), ['done', 'done', 'active', 'pending']);
+  assert.deepEqual(states({ status: 'failed' }), ['done', 'done', 'failed', 'pending']);
+  assert.deepEqual(states({ status: 'unavailable' }), ['done', 'failed', 'pending', 'pending']);
+  assert.deepEqual(states(null), ['done', 'pending', 'pending', 'pending']);
 });
 
 test('a failed run whose error step is not a pipeline step still shows where it stopped', () => {
@@ -144,4 +129,30 @@ test('a failed run whose error step is not a pipeline step still shows where it 
   }
   const ok = buildStages({ evidence, run: { status: 'failed', error_step: 'match_cve' }, detail: { step_durations: {} } });
   assert.deepEqual(ok.filter((s) => s.state === 'failed').map((s) => s.key), ['intel']);
+});
+
+test('the evidence page opens on the first unfinished stage, or the verdict', () => {
+  const all = { validate: 1, extract_flows: 1, reconstruct_sessions: 1, carve_artifacts: 1, extract_iocs: 1, enrich_iocs: 1, match_cve: 1, score_severity: 1 };
+  assert.equal(defaultStage(buildStages({ evidence: { status: 'complete' }, run: { status: 'complete' }, detail: { step_durations: all } })), 'score');
+  assert.equal(defaultStage(buildStages({ evidence: { status: 'complete' }, run: null, detail: null })), 'parse');
+  assert.equal(defaultStage(buildStages({ evidence: { status: 'complete' }, run: { status: 'complete' }, detail: { step_durations: {} } })), 'score');
+  assert.equal(defaultStage(buildStages({ evidence: null, run: null, detail: null })), 'capture');
+  assert.deepEqual(['flows', 'http', 'cve_matches', 'overview'].map(stageForTab), ['parse', 'rebuild', 'intel', 'score']);
+});
+
+test('evidence routes round-trip and reject anything else', () => {
+  for (const route of [{ inv: 611, evidence: 42, stage: 'rebuild' }, { inv: 611, evidence: null, stage: 'capture' }, { inv: 611, evidence: 42, stage: null }, { inv: null, evidence: null, stage: null }]) {
+    assert.deepEqual(parseEvidenceRoute(evidenceHash(route)), route);
+  }
+  assert.equal(evidenceHash({ inv: 611, evidence: 42, stage: 'intel' }), '#/evidence/611/42/intel');
+  assert.deepEqual(parseEvidenceRoute('#/evidence/611/42/bogus'), { inv: 611, evidence: 42, stage: null });
+  assert.equal(parseEvidenceRoute('#/hosts'), null);
+  assert.equal(parseEvidenceRoute(''), null);
+});
+
+test('a partly finished lookup is not reported as a clean result', () => {
+  const partial = intelStatus({ intel_sources: [{ name: 'AlienVault OTX', unchecked: 40 }], metrics_summary: { iocs: { threats: 0 } } });
+  assert.equal(partial.value, 'No matches so far');
+  assert.match(partial.text, /40 lookups did not fit in the time limit/);
+  assert.equal(intelStatus({ intel_sources: [{ name: 'AlienVault OTX' }], metrics_summary: { iocs: { threats: 0 } } }).value, 'No matches');
 });

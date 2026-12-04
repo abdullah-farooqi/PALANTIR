@@ -28,11 +28,16 @@ def _decode_socket_address(value: str, ipv6: bool) -> tuple[str, int] | None:
         return None
 
 
-def _socket_inode_owners(wanted: set[str]) -> dict[str, int]:
-    """Map socket inode -> pid with ONE pass over /proc/<pid>/fd."""
+def _socket_inode_owners(wanted: set[str]) -> tuple[dict[str, int], int]:
+    """Map socket inode -> pid with ONE pass over /proc/<pid>/fd.
+
+    Also returns how many processes refused the read: without CAP_SYS_PTRACE in the HOST user
+    namespace (rootless Docker, a non-root service) the kernel hides other processes' open files.
+    """
     owners: dict[str, int] = {}
+    denied = 0
     if not wanted:
-        return owners
+        return owners, denied
     proc_dirs = [agent_config.HOST_PROC]
     if agent_config.HOST_PROC != Path("/proc") and Path("/proc").exists():
         proc_dirs.append(Path("/proc"))
@@ -43,18 +48,25 @@ def _socket_inode_owners(wanted: set[str]) -> dict[str, int]:
             continue
         for entry in entries:
             if len(owners) >= len(wanted):
-                return owners
+                return owners, denied
+            refused = False
             try:
                 for fd in os.scandir(f"{entry.path}/fd"):
                     try:
                         target = os.readlink(fd.path)
+                    except PermissionError:
+                        refused = True  # listing works in a user namespace, reading the links does not
+                        break
                     except OSError:
                         continue
                     if target.startswith("socket:[") and target[8:-1] in wanted:
                         owners.setdefault(target[8:-1], int(entry.name))
-            except (OSError, PermissionError):
+            except PermissionError:
+                refused = True
+            except OSError:
                 continue
-    return owners
+            denied += refused
+    return owners, denied
 
 
 def collect_connections() -> dict[str, Any]:
@@ -86,7 +98,7 @@ def collect_connections() -> dict[str, Any]:
     if not parsed:
         return _status_data({"count": total_count, "truncated": total_count > 0, "sockets": [], "states": dict(states)}, "partial")
 
-    owners = _socket_inode_owners({row["inode"] for row in parsed if row["inode"] != "0"})
+    owners, denied = _socket_inode_owners({row["inode"] for row in parsed if row["inode"] != "0"})
     names: dict[int, str | None] = {}
 
     def process_name(pid: int | None) -> str | None:
@@ -111,4 +123,5 @@ def collect_connections() -> dict[str, Any]:
             "remote_port": row["remote"][1] if row["remote"] else None,
             "state": row["state"],
         })
-    return _status_data({"count": total_count, "truncated": total_count > len(rows), "sockets": rows, "states": dict(states)})
+    return _status_data({"count": total_count, "truncated": total_count > len(rows), "sockets": rows, "states": dict(states),
+                         "owner_lookup_denied": denied})

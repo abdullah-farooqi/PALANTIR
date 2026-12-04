@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 # Work that has not moved for this long, with no live task for it, was lost.
 STUCK_AFTER = timedelta(minutes=15)
+# A queued transfer with an empty queue and no live task lost its message; the host copy is safe, so do not wait long.
+TRANSFER_STUCK_AFTER = timedelta(minutes=3)
 MAX_TRANSFER_RECOVERIES = 3
 _QUEUES = ("default", "pcap_transfer", "pcap_analysis")
 _RECONCILE_LOCK = 739104223
@@ -83,7 +85,7 @@ def reconcile_transfers(session, now: datetime, active: str, queue_idle: bool, o
         if row.status == "uploading":
             if row.upload_started_at and row.upload_started_at > now - _UPLOAD_LEASE:
                 continue
-        elif not queue_idle or row.captured_at > now - STUCK_AFTER:
+        elif not queue_idle or row.captured_at > now - TRANSFER_STUCK_AFTER:
             continue
         if row.recovery_attempts >= MAX_TRANSFER_RECOVERIES:
             row.status = "failed"

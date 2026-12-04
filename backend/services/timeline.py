@@ -1,7 +1,7 @@
 """What happened on a host around an alert: processes, connections, captured traffic and logs.
 
 Everything here is observation placed side by side. Nearness in time suggests a
-cause but does not prove it, and the host is sampled about once a minute.
+cause but does not prove it, and the host is sampled once per collection interval (10 s to 2 min).
 """
 
 import inspect
@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 
 from models.alert import AlertEvent
 from models.anomaly import AnomalyEvent
+from models.collection_settings import MIN_INTERVAL_SECONDS
 from models.investigation import AgentInvestigation
 from models.investigation_evidence import InvestigationEvidence
 from models.log_event import LogEvent
@@ -212,6 +213,21 @@ def _largest_gap(times: list[datetime], start: datetime, end: datetime) -> int |
     return int(max((b - a).total_seconds() for a, b in zip(points, points[1:])))
 
 
+def _typical_gap(times: list[datetime]) -> int | None:
+    """The usual time between samples, so a gap is judged against the interval the user set."""
+    gaps = [(b - a).total_seconds() for a, b in zip(times, times[1:])]
+    return int(median(gaps)) if gaps else None
+
+
+def _sample_limit(window_minutes: int) -> int:
+    """Room for both sample kinds at the shortest collection interval, so no part of the window is cut."""
+    return 2 * (window_minutes * 60 // MIN_INTERVAL_SECONDS + 1)
+
+
+def _nearest(column, anchor: datetime):
+    return func.abs(func.extract("epoch", column) - anchor.timestamp())
+
+
 async def build_timeline(session, investigation: AgentInvestigation, *, now: datetime | None = None,
                          before_minutes: int = BEFORE_MINUTES, after_minutes: int = AFTER_MINUTES) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
@@ -228,16 +244,18 @@ async def build_timeline(session, investigation: AgentInvestigation, *, now: dat
     end = min(now, anchor + timedelta(minutes=after_minutes))
     events: list[dict[str, Any]] = []
 
+    # Nearest the anchor first, so a noisy half hour cannot push the triggering event out.
     for alert in (await _execute(session, select(AlertEvent).where(
             AlertEvent.node_id == node_id, AlertEvent.received_at.between(start, end))
-            .order_by(AlertEvent.received_at).limit(_MAX_PER_KIND))).scalars():
-        value = f"{alert.value}{alert.units or ''}" if alert.value is not None else ""
+            .order_by(_nearest(AlertEvent.received_at, anchor)).limit(_MAX_PER_KIND))).scalars():
+        value = f"{alert.value:g}{alert.units or ''}" if alert.value is not None else ""
+        rule = f" (rule: {alert.status.lower()} at {alert.threshold:g}{alert.units or ''})" if alert.threshold is not None else ""
         events.append(_event(alert.received_at, anchor, "alert", f"{alert.status}: {alert.alert_name}",
-                             f"{alert.chart} {value}".strip(), severity=alert.status.lower(),
+                             f"{alert.chart} {value}{rule}".strip(), severity=alert.status.lower(),
                              is_trigger=investigation.trigger_type == "alert" and alert.id == investigation.trigger_id))
     for anomaly in (await _execute(session, select(AnomalyEvent).where(
             AnomalyEvent.node_id == node_id, AnomalyEvent.detected_at.between(start, end))
-            .order_by(AnomalyEvent.detected_at).limit(_MAX_PER_KIND))).scalars():
+            .order_by(_nearest(AnomalyEvent.detected_at, anchor)).limit(_MAX_PER_KIND))).scalars():
         events.append(_event(anomaly.detected_at, anchor, "anomaly", "Anomaly detected",
                              ", ".join(anomaly.contexts or []), severity="warning",
                              is_trigger=investigation.trigger_type == "anomaly" and anomaly.id == investigation.trigger_id))
@@ -246,7 +264,8 @@ async def build_timeline(session, investigation: AgentInvestigation, *, now: dat
     for category, at, data in (await _execute(session, select(
             MetricSnapshot.category, MetricSnapshot.collected_at, MetricSnapshot.data).where(
             MetricSnapshot.node_id == node_id, MetricSnapshot.category.in_(tuple(samples)),
-            MetricSnapshot.collected_at.between(start, end)).order_by(MetricSnapshot.collected_at).limit(400))).all():
+            MetricSnapshot.collected_at.between(start, end)).order_by(MetricSnapshot.collected_at)
+            .limit(_sample_limit(before_minutes + after_minutes)))).all():
         inner = (data or {}).get("data") or {}
         if category == "connections":
             rows = inner.get("sockets") or []
@@ -289,7 +308,7 @@ async def build_timeline(session, investigation: AgentInvestigation, *, now: dat
     for log in (await _execute(session, select(LogEvent).where(
             LogEvent.node_id == node_id, LogEvent.event_at.between(start, end),
             func.lower(LogEvent.severity).in_(_LOG_SEVERITIES))
-            .order_by(func.abs(func.extract("epoch", LogEvent.event_at) - anchor.timestamp()))
+            .order_by(_nearest(LogEvent.event_at, anchor))
             .limit(_MAX_PER_KIND))).scalars():
         events.append(_event(log.event_at, anchor, "log", f"{log.severity}: {log.service or log.source}",
                              log.message[:300], severity=log.severity.lower(), pid=log.pid))
@@ -328,6 +347,7 @@ async def build_timeline(session, investigation: AgentInvestigation, *, now: dat
             "process_samples": len(samples["processes"]),
             "connection_samples": len(samples["connections"]),
             "largest_sample_gap_seconds": _largest_gap([at for at, _rows in samples["processes"]], start, end),
+            "typical_sample_gap_seconds": _typical_gap([at for at, _rows in samples["processes"]]),
             "capture_from": spans[0].isoformat() if spans[0] else None,
             "capture_to": spans[1].isoformat() if spans[1] else None,
         },

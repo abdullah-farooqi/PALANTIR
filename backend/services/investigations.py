@@ -208,6 +208,7 @@ async def _record_pcap_snapshot(
             captured_at=datetime.now(timezone.utc),
             compression=item.compression,
             capture_trim=item.trim.model_dump() if item.trim else None,
+            capture_dropped_packets=item.dropped_packets,
             collector_sha256=item.sha256,
             hash_status=item.hash_status,
             status="queued",
@@ -398,6 +399,8 @@ async def repeated_alert(session, event: AlertEvent) -> AlertEvent | None:
         AlertEvent.chart == event.chart,
         AlertEvent.status == event.status,
         AlertEvent.id != event.id,
+        # One whose investigation never started (queue down) must not swallow the next episode.
+        AlertEvent.investigation_id.is_not(None),
         AlertEvent.received_at <= event.received_at,
         AlertEvent.received_at > event.received_at - timedelta(seconds=settings.PCAP_ALERT_COOLDOWN_SECONDS),
     ).order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc()).limit(1))).scalar_one_or_none()

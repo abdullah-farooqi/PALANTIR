@@ -81,6 +81,7 @@ class TCPStreamReassembler:
         self.server_capped = False
         self.client_fin = False
         self.server_fin = False
+        self.server_fin_seq: int | None = None  # where the server's data ends, per its FIN
         # Set once a snaplen-cut segment is appended: nothing after it can ever join the stream.
         self.client_cut = False
         self.server_cut = False
@@ -144,10 +145,18 @@ class TCPStreamReassembler:
                 self.client_fin = True
             else:
                 self.server_fin = True
+                self.server_fin_seq = (seq + wire_len) & _SEQ_MASK
             if self.close_time is None:
                 self.close_time = ts
             if self.state != "reset" and (not self.syn_seen or (self.client_fin and self.server_fin)):
                 self.state = "closed"
+
+    def server_closed_whole(self) -> bool:
+        """The server closed its side and every byte up to that close arrived, so a body that
+        runs until the close is complete. A FIN after a hole proves nothing about the missing bytes."""
+        if not self.server_fin or self.server_cut:
+            return False
+        return self.server_expected is None or self.server_expected == self.server_fin_seq
 
     def _reassemble_direction(self, payload: bytes, seq: int, is_client: bool, wire_len: int) -> None:
         side = "client" if is_client else "server"

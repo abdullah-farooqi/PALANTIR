@@ -15,6 +15,7 @@ import struct
 import subprocess
 import threading
 import time
+from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
@@ -28,6 +29,10 @@ _FILE_ID = re.compile(r"^capture_\d{8}T\d{6}Z_[0-9a-f]{12}\.pcap\d*$")
 # discards the block it has not read. The old recorder must outlive that delay.
 _OVERLAP_SECONDS = 1.5
 _TWIN_SECONDS = 0.0001  # the two recorders stamp one packet 3-8 µs apart
+# Under load tcpdump splits files every fraction of a second, so a packet's twin can sit several files away.
+_TWIN_WINDOW_SECONDS = 6.0
+_PRUNE_EVERY = 100_000  # packets between sweeps of twin entries older than the window
+_DROPPED = re.compile(r"(\d+) packets? dropped by (?:kernel|interface)")
 _COMPRESSION_ALIASES = {"none": "none", "gz": "gzip", "gzip": "gzip", "zst": "zstd", "zstd": "zstd"}
 
 
@@ -97,6 +102,19 @@ def _pcap_packet_info(path: Path) -> tuple[tuple[datetime, datetime] | None, int
                 return bounds, packet_count
     except (OSError, OverflowError, ValueError, struct.error):
         return None, None
+
+
+def _twin_key(link: int | None, data: bytes) -> int:
+    """Identify one packet recorded by both tcpdumps while one replaces the other.
+
+    A Linux cooked header (``-i any``) has an 8-byte address field that holds a 6-byte MAC;
+    the last 2 bytes are left uninitialised and differ between the two recorders.
+    """
+    if link == 276 and len(data) >= 20:
+        return hash(data[:12 + min(data[11], 8)] + data[20:])
+    if link == 113 and len(data) >= 16:
+        return hash(data[:6 + min(int.from_bytes(data[4:6], "big"), 8)] + data[14:])
+    return hash(data)
 
 
 def _pcap_packet_bounds(path: Path) -> tuple[datetime, datetime] | None:
@@ -201,6 +219,7 @@ class PCapManager:
         self._current_prefix: Path | None = None
         self._current_started_at: datetime | None = None
         self._last_error: str | None = None
+        self._last_exit: dict[str, str] | None = None
         self._dropped_files = 0
         self._last_started_at: str | None = None
         self._runtime_enabled = enabled
@@ -338,9 +357,10 @@ class PCapManager:
             groups[-1].append(segment)
             size += segment["raw_bytes"]
         file_ids = []
+        written: dict[int, list[float]] = {}  # shared: a twin can land in the next file when the layer changes
         for group in groups:
             try:
-                file_id = self._write_bundle(group)
+                file_id = self._write_bundle(group, written)
             except (OSError, PCapError, TrimError) as exc:
                 self._delete_bundles(file_ids)
                 raise PCapError(f"Could not prepare the evidence files: {exc}") from exc
@@ -348,7 +368,7 @@ class PCapManager:
                 file_ids.append(file_id)
         return file_ids
 
-    def _write_bundle(self, group: list[dict[str, Any]]) -> str | None:
+    def _write_bundle(self, group: list[dict[str, Any]], written: dict[int, list[float]]) -> str | None:
         started = datetime.fromtimestamp(group[0]["recorded_from"], timezone.utc)
         file_id = f"capture_{started.strftime('%Y%m%dT%H%M%SZ')}_{uuid4().hex[:12]}.pcap"
         path = self.storage_dir / (file_id + self._suffix())
@@ -356,11 +376,9 @@ class PCapManager:
         packets = raw_bytes = 0
         first: float | None = None
         last: float | None = None
-        recent: dict[int, list[float]] = {}
         link: int | None = None
         with self._compressed_writer(temporary) as target:
-            for position, segment in enumerate(group):
-                following = group[position + 1]["recorded_from"] if position + 1 < len(group) else None
+            for segment in group:
                 with self._open_segment(segment) as source:
                     header, endian, scale, segment_link = read_header(source)
                     if link is None:
@@ -369,26 +387,36 @@ class PCapManager:
                         raw_bytes += len(header)
                     elif link != segment_link:
                         raise PCapError("capture segments use different link types")
-                    overlap_until, repeated, recent = last, recent, {}
+                    fresh: dict[int, list[float]] = {}  # this file's packets: its own packets are never twins of each other
                     for seconds, fraction, _original, head, data in iter_records(source, endian):
                         stamp = seconds + fraction / scale
-                        digest = hash(data)
+                        digest = _twin_key(link, data)
                         # Both tcpdumps record the packets seen while one replaces the other, stamped
-                        # microseconds apart; a retransmission of the same bytes comes much later.
-                        if overlap_until is not None and stamp <= overlap_until + _TWIN_SECONDS:
-                            twins = repeated.get(digest, [])
-                            twin = next((t for t in twins if abs(t - stamp) < _TWIN_SECONDS), None)
-                            if twin is not None:
-                                twins.remove(twin)
+                        # microseconds apart. A twin always sits in another file: the same bytes twice in
+                        # one file are real traffic (duplicate ACKs, retransmissions), so they stay.
+                        twins = written.get(digest)
+                        if twins:
+                            at = bisect_left(twins, stamp - _TWIN_SECONDS)
+                            if at < len(twins) and abs(twins[at] - stamp) < _TWIN_SECONDS:
+                                del twins[at]
+                                if not twins:
+                                    del written[digest]
                                 continue
-                        if following is not None and stamp >= following - 1:
-                            recent.setdefault(digest, []).append(stamp)
+                        fresh.setdefault(digest, []).append(stamp)
+                        if packets and packets % _PRUNE_EVERY == 0 and last is not None:
+                            floor = last - _TWIN_WINDOW_SECONDS
+                            for d in [d for d, ts in written.items() if ts[-1] < floor]:
+                                del written[d]
                         target.write(head)
                         target.write(data)
                         packets += 1
                         raw_bytes += len(head) + len(data)
                         first = stamp if first is None else min(first, stamp)
                         last = stamp if last is None else max(last, stamp)
+                    for digest, stamps in fresh.items():
+                        known = written.setdefault(digest, [])
+                        known.extend(stamps)
+                        known.sort()
         if not packets or first is None or last is None:
             temporary.unlink(missing_ok=True)
             return None
@@ -407,6 +435,7 @@ class PCapManager:
             "hash_status": "complete",
             "stored_filename": path.name,
             "trim": self._trim_report(group),
+            "dropped_packets": sum(item.get("dropped_packets", 0) for item in group),
         })
         return file_id
 
@@ -495,6 +524,7 @@ class PCapManager:
                     "sha256": metadata.get("sha256"),
                     "hash_status": metadata.get("hash_status", "pending"),
                     "trim": metadata.get("trim"),
+                    "dropped_packets": metadata.get("dropped_packets"),
                 })
             except (OSError, ValueError, TypeError):
                 continue
@@ -532,6 +562,7 @@ class PCapManager:
             process = self._process
             running = bool(process and process.poll() is None)
             error = self._last_error
+            last_exit = self._last_exit
             started = self._last_started_at
             enabled = self._runtime_enabled
             active_snapshots = len(self._pins)
@@ -560,6 +591,7 @@ class PCapManager:
             "disk": disk,
             "last_started_at": started,
             "last_error": error,
+            "last_exit": last_exit,
             "coverage_seconds": history["covered_seconds"],
             "history": history,
         }
@@ -580,6 +612,7 @@ class PCapManager:
             "segments": len(segments),
             "trimmed_segments": len(segments) - len(full),
             "removed_for_space": self._dropped_files,
+            "dropped_packets": sum(item.get("dropped_packets", 0) for item in segments),
         }
 
     @staticmethod
@@ -611,20 +644,36 @@ class PCapManager:
             command.append(filter_expression)
         return command
 
-    def _spawn(self) -> tuple[subprocess.Popen, Path, datetime, int] | None:
+    def _spawn(self) -> tuple[subprocess.Popen, Path, datetime, int, float] | None:
         started_at = datetime.now(timezone.utc)
         prefix = self.ring_dir / f"capture_{started_at.strftime('%Y%m%dT%H%M%SZ')}_{uuid4().hex[:12]}.pcap"
         try:
-            process = subprocess.Popen(
-                self._build_tcpdump_command(prefix),
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                close_fds=True, umask=0o077,
-            )
+            # tcpdump reports why it failed, and on exit how many packets the kernel dropped, on stderr.
+            with open(os.open(self._stderr_path(prefix), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as stderr:
+                process = subprocess.Popen(
+                    self._build_tcpdump_command(prefix),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                    close_fds=True, umask=0o077,
+                )
         except (OSError, ValueError) as exc:
             with self._lock:
                 self._last_error = f"Could not start tcpdump: {exc}"
             return None
-        return process, prefix, started_at, self.snaplen
+        return process, prefix, started_at, self.snaplen, time.monotonic()
+
+    def _stderr_path(self, prefix: Path) -> Path:
+        return self.ring_dir / f".{prefix.name}.stderr"  # the dot keeps it out of the capture_* globs
+
+    def _recorder_report(self, prefix: Path) -> tuple[str, int]:
+        """What a stopped tcpdump wrote to stderr, and the packets it says were dropped; the file is removed."""
+        path = self._stderr_path(prefix)
+        try:
+            with path.open("rb") as stream:
+                text = stream.read(65536).decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        path.unlink(missing_ok=True)
+        return text, sum(int(n) for n in _DROPPED.findall(text))
 
     @staticmethod
     def _wait_until_recording(process: subprocess.Popen, prefix: Path, timeout: float = 2.0) -> bool:
@@ -680,7 +729,7 @@ class PCapManager:
                     continue
             self._set_current(current)
             reason = self._next_reason(current)
-            process, prefix, started_at, snaplen = current
+            process, prefix, started_at, snaplen, started_mono = current
             replacement = None
             if reason == "alert_start":
                 with self._lock:
@@ -693,11 +742,15 @@ class PCapManager:
                 replacement = self._spawn()
                 if replacement and not self._wait_until_recording(replacement[0], replacement[1]):
                     self._stop_process(replacement[0])
+                    failed = self._recorder_report(replacement[1])[0].strip().splitlines()
+                    with self._lock:
+                        self._last_error = "Could not start the next recorder" + (f": {failed[-1][:200]}" if failed else "")
                     replacement = None
                 if replacement:
                     self._stop_event.wait(_OVERLAP_SECONDS)
             self._stop_process(process)
-            self._register_closed_files(prefix, started_at, snaplen)
+            report, dropped = self._recorder_report(prefix)
+            self._register_closed_files(prefix, started_at, snaplen, started_mono=started_mono, dropped=dropped)
             if reason == "alert_start":  # even without a replacement, so the snap length is still restored
                 with self._lock:
                     self._alert_until = time.monotonic() + self.alert_window_seconds
@@ -707,15 +760,20 @@ class PCapManager:
                 self._rotated.set()
             current = replacement
             if reason == "process_exit":
+                detail = [line for line in report.strip().splitlines() if "listening on" not in line]
                 with self._lock:
-                    self._last_error = f"tcpdump exited unexpectedly with status {process.returncode}"
+                    self._last_error = (f"tcpdump exited unexpectedly with status {process.returncode}"
+                                        + (f": {detail[-1][:200]}" if detail else ""))
+                    # A restart clears last_error; keep the crash visible.
+                    self._last_exit = {"at": datetime.now(timezone.utc).isoformat(), "detail": self._last_error}
                 self._stop_event.wait(backoff)
                 backoff = min(30.0, backoff * 2)
             elif reason != "stop":
                 backoff = 1.0
         if current is not None:
             self._stop_process(current[0])
-            self._register_closed_files(current[1], current[2], current[3])
+            _report, dropped = self._recorder_report(current[1])
+            self._register_closed_files(current[1], current[2], current[3], started_mono=current[4], dropped=dropped)
         with self._lock:
             self._process = self._current_prefix = self._current_started_at = None
 
@@ -745,8 +803,12 @@ class PCapManager:
     # ── ring segments ────────────────────────────────────────────────────────
 
     def _register_closed_files(self, prefix: Path, started_at: datetime, snaplen: int | None = None,
-                               finished_at: datetime | None = None) -> None:
+                               finished_at: datetime | None = None, started_mono: float | None = None,
+                               dropped: int = 0) -> None:
         finished_at = finished_at or datetime.now(timezone.utc)
+        # The wall clock can jump (NTP step, a resumed VM); how long tcpdump really ran cannot.
+        earliest = (finished_at.timestamp() - (time.monotonic() - started_mono)
+                    if started_mono is not None else started_at.timestamp())
         for path in sorted(self.ring_dir.glob(f"{prefix.name}*")):
             if not path.is_file() or not _FILE_ID.fullmatch(path.name):
                 continue
@@ -762,7 +824,7 @@ class PCapManager:
                 "file_id": path.name,
                 "stored_filename": path.name,
                 # When tcpdump was recording, for coverage; packet times say when each part of a split file ran.
-                "recorded_from": bounds[0].timestamp() if bounds and path.name != prefix.name else started_at.timestamp(),
+                "recorded_from": max(bounds[0].timestamp(), earliest) if bounds and path.name != prefix.name else earliest,
                 "recorded_to": finished_at.timestamp(),
                 "raw_bytes": size,
                 "stored_bytes": size,
@@ -771,7 +833,9 @@ class PCapManager:
                 "compressed": False,
                 "trimmed": False,
                 "trim": None,
+                "dropped_packets": dropped,  # tcpdump counts per run, not per file: the first kept file carries it
             })
+            dropped = 0
         self._maintain_event.set()
 
     def _save_segment(self, segment: dict[str, Any]) -> None:
@@ -798,7 +862,8 @@ class PCapManager:
 
     def _recover_storage(self) -> None:
         """After a crash or upgrade, return every loose capture to the rolling history."""
-        for leftover in (*self.storage_dir.glob("*.partial"), *self.ring_dir.glob("*.partial")):
+        for leftover in (*self.storage_dir.glob("*.partial"), *self.ring_dir.glob("*.partial"),
+                         *self.ring_dir.glob(".capture_*.stderr")):
             leftover.unlink(missing_ok=True)
         with self._lock:
             pinned = {item for record in self._pins.values() for item in record.get("file_ids", [])}
@@ -863,10 +928,18 @@ class PCapManager:
             for segment in self._ordered_segments():
                 if segment["recorded_to"] < now - self.history_seconds:
                     self._delete_segment(segment)
-            for segment in self._ordered_segments():
+        # One segment per lock hold: after a restart the whole backlog is rewritten, and a snapshot
+        # (an alert's evidence) must not wait for all of it.
+        for listed in self._ordered_segments():
+            with self._ring_lock:
+                with self._lock:
+                    segment = self._segments.get(listed["file_id"])
+                if segment is None:  # deleted or replaced while another segment was being rewritten
+                    continue
                 aged = self.trim_enabled and not segment["trimmed"] and segment["recorded_to"] < now - self.full_seconds
                 if aged or (not segment["compressed"] and self.compression != "none"):
                     self._rewrite(segment, trim=aged)
+        with self._ring_lock:
             self._enforce_space()
 
     def _enforce_space(self) -> None:

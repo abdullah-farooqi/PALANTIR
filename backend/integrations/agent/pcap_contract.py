@@ -84,6 +84,7 @@ class PcapFileManifest(BaseModel):
     sha256: StrictStr | None = None
     hash_status: Literal["pending", "complete", "unavailable", "queue_full"] = "pending"
     trim: PcapTrimReport | None = None
+    dropped_packets: StrictInt | None = Field(default=None, ge=0)
 
     @model_validator(mode="before")
     @classmethod
