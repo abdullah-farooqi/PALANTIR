@@ -347,7 +347,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
         className="box-scroll"
         style={{
           flex: 1,
-          maxHeight: 460,
+          maxHeight: 540,
           border: '1px solid #1D2126',
           borderRadius: 8,
           background: 'rgba(6, 12, 8, 0.6)',

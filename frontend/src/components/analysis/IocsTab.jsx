@@ -1,4 +1,4 @@
-import { Flag, Lock } from 'lucide-react';
+import { Flag, Lock, ShieldCheck } from 'lucide-react';
 import { Empty } from '../ui/ui';
 import { clickable, rowKeys } from '../../lib/a11y';
 import { stamp, defang } from './analysisShared';
@@ -13,10 +13,17 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                         <span style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF' }}>{detail?.metrics_summary?.iocs?.total ?? selectedRun?.ioc_count ?? 0} IOCs</span>
                         <span style={{ fontSize: 12, color: '#8B93A0', }}>Detected</span>
                       </div>
-                      <div style={{ background: 'rgba(229, 72, 77, 0.2)', border: '1px solid rgba(229, 72, 77, 0.5)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#FFA4A7' }}>
-                        <Flag size={12} style={{ color: '#E5484D' }} />
-                        <span style={{ fontSize: 12, fontWeight: 600 }}>{detail?.metrics_summary?.iocs?.threats ?? 0} threats</span>
-                      </div>
+                      {(detail?.metrics_summary?.iocs?.threats ?? 0) > 0 ? (
+                        <div style={{ background: 'rgba(229, 72, 77, 0.2)', border: '1px solid rgba(229, 72, 77, 0.5)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#FFA4A7' }}>
+                          <Flag size={12} style={{ color: '#E5484D' }} />
+                          <span style={{ fontSize: 12, fontWeight: 600 }}>{detail.metrics_summary.iocs.threats} threat{detail.metrics_summary.iocs.threats === 1 ? '' : 's'}</span>
+                        </div>
+                      ) : (
+                        <div title="No indicator matched a threat list" style={{ background: 'rgba(76, 195, 138, 0.1)', border: '1px solid rgba(76, 195, 138, 0.4)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#4CC38A' }}>
+                          <ShieldCheck size={12} aria-hidden="true" />
+                          <span style={{ fontSize: 12, fontWeight: 600 }}>No threats found</span>
+                        </div>
+                      )}
                       <div style={{ background: '#0D0E10', border: '1px solid #343537', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={{ fontSize: 12, fontWeight: 600, color: '#C6FF00' }}>{detail?.metrics_summary?.iocs?.allowlisted ?? 0} allowlisted</span>
                         <span style={{ fontSize: 12, color: '#8B93A0', }}>Suppressed</span>

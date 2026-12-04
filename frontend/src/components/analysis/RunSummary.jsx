@@ -93,29 +93,51 @@ export function Reasons({ detail, onOpen }) {
 
 export const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#E8EAED' };
 
+const RESULT_TONE = { danger: 'bad', warn: 'warn', muted: 'off' };
+
+// One cell of the file check: what a service said about one file hash, as a coloured box.
+function ServiceResult({ result }) {
+  if (!result) return <span className="ev-dim">—</span>;
+  const shown = fileResult(result);
+  const tone = shown.label === 'No detections' ? 'ok' : RESULT_TONE[shown.tone] || 'off';
+  return (
+    <div className="fc-result">
+      <span className={`fc-chip ${tone}`}>{shown.label}</span>
+      <span className="fc-detail">
+        {shown.detail}{result.label ? ` ${result.label}` : ''}
+        {result.link && <> <a href={result.link} target="_blank" rel="noreferrer noopener">report</a></>}
+      </span>
+    </div>
+  );
+}
+
 export function FileChecks({ check }) {
   if (!check.files.length) return null;
+  const services = [...new Set(check.files.flatMap((file) => Object.keys(file.results || {})))];
+  const flagged = check.files.filter((file) => Object.values(file.results || {}).some((r) => ['danger', 'warn'].includes(fileResult(r).tone))).length;
+  const columns = `minmax(220px, 2fr) repeat(${services.length}, minmax(170px, 1fr))`;
   return (
     <section style={PANEL} aria-label="Rebuilt file checks">
-      <h3 style={HEADING}>Rebuilt files checked by hash</h3>
-      <p style={{ ...MUTED, margin: '0 0 6px' }}>{check.note}</p>
-      <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
+        <h3 style={{ ...HEADING, margin: 0 }}>Rebuilt files checked by hash</h3>
+        <span className={`fc-chip ${flagged ? 'bad' : 'ok'}`}>{flagged ? `${flagged} of ${check.files.length} flagged` : `${check.files.length} checked, none flagged`}</span>
+      </div>
+      <p style={{ ...MUTED, margin: '0 0 10px' }}>{check.note}</p>
+      <div className="fc-table" role="table">
+        <div className="fc-row fc-head" role="row" style={{ gridTemplateColumns: columns }}>
+          <span role="columnheader">File</span>
+          {services.map((service) => <span key={service} role="columnheader">{service}</span>)}
+        </div>
         {check.files.map((file) => (
-          <li key={file.sha256} style={{ padding: '8px 0', borderTop: '1px solid #1F2022' }}>
-            <div style={{ fontSize: 12, color: '#FFFFFF', overflowWrap: 'anywhere' }}>{file.name}</div>
-            <code style={{ ...MONO, fontSize: 12, color: '#8B93A0', overflowWrap: 'anywhere' }}>{file.sha256}</code>
-            {Object.entries(file.results).map(([service, result]) => {
-              const shown = fileResult(result);
-              return (
-                <div key={service} style={{ fontSize: 12, lineHeight: 1.6, color: TONE[shown.tone] }}>
-                  {service}: <strong>{shown.label}</strong>{shown.detail ? ` · ${shown.detail}` : ''}{result.label ? ` · ${result.label}` : ''}
-                  {result.link && <> · <a href={result.link} target="_blank" rel="noreferrer noopener" style={{ color: '#E8EAED' }}>report</a></>}
-                </div>
-              );
-            })}
-          </li>
+          <div key={file.sha256} className="fc-row" role="row" style={{ gridTemplateColumns: columns }}>
+            <div role="cell" className="fc-file">
+              <div className="fc-name">{file.name}</div>
+              <code title={file.sha256}>{file.sha256.slice(0, 20)}…</code>
+            </div>
+            {services.map((service) => <div role="cell" key={service}><ServiceResult result={file.results?.[service]} /></div>)}
+          </div>
         ))}
-      </ul>
+      </div>
     </section>
   );
 }

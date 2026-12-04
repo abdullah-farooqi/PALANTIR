@@ -65,7 +65,7 @@ export function NetBox({ data }) {
         {/* Left Column: Bidirectional Mirrored Timeline Graph */}
         <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between' }}>
           {hasPoints ? (
-            <div style={{ position: 'relative', height: 130 }}>
+            <div style={{ position: 'relative', height: 215 }}>
               {/* Clean Legend Header */}
               <div style={{ position: 'absolute', top: 2, left: GUTTER_W, display: 'flex', gap: 14, fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', zIndex: 3 }}>
                 <span style={{ color: '#E8EAED' }}>■ Download</span>
@@ -85,7 +85,7 @@ export function NetBox({ data }) {
                 </span>
               </div>
 
-              <DotGraph values={rxV} mirror={txV} max={scale} height={130} palette="down" mirrorPalette="up" gutterW={GUTTER_W} />
+              <DotGraph values={rxV} mirror={txV} max={scale} height={215} palette="down" mirrorPalette="up" gutterW={GUTTER_W} />
             </div>
           ) : (
             <Empty>
