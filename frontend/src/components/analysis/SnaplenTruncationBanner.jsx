@@ -1,20 +1,23 @@
-import { AlertTriangle } from 'lucide-react';
+import { Info } from 'lucide-react';
 
-// Short reminder for the detail tabs; the Overview explains the cause and the fix.
-export default function SnaplenTruncationBanner({ snaplen, isTruncated = false, limits = [] }) {
+// One calm notice for the detail tabs: what is missing from this capture, and (for trimmed history) how to avoid it.
+// The Overview explains each in full.
+export default function SnaplenTruncationBanner({ snaplen, isTruncated = false, limits = [], trim = null }) {
   const notes = [
-    isTruncated && `Packets were cut short${snaplen ? ` (snaplen ${snaplen} bytes)` : ''}, so some contents and files are missing`,
-    ...limits,
+    isTruncated && `Packets were cut short${snaplen ? ` (snaplen ${snaplen} bytes)` : ''}, so some contents and files are missing.`,
+    ...limits.map((limit) => `${limit}.`),
+    trim,
   ].filter(Boolean);
   if (!notes.length) return null;
 
   return (
-    <div
-      role="status"
-      style={{ background: 'rgba(147, 0, 10, 0.12)', border: '1px solid rgba(229, 72, 77, 0.45)', borderRadius: 6, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#FFA4A7' }}
-    >
-      <AlertTriangle size={16} style={{ color: '#E5484D', flexShrink: 0 }} />
-      <span>{notes.join('. ')}. See Overview for details.</span>
+    <div role="status" className="ev-notice">
+      <Info size={16} aria-hidden="true" />
+      <div>
+        <strong>Some data is missing from this capture</strong>
+        <ul>{notes.map((note) => <li key={note}>{note}</li>)}</ul>
+        {trim && <p>Data after a gap is usually older traffic the host trimmed to save space. A shorter window, such as “Last 15 minutes”, avoids trimmed history. See Overview for details.</p>}
+      </div>
     </div>
   );
 }

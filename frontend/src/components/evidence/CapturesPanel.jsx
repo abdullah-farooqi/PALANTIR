@@ -5,7 +5,7 @@ import { formatBytes, formatDateTime, formatDuration, formatNumber, formatRelati
 import { CAN_WRITE } from '../../lib/role';
 import { historySummary, trimNote } from '../../lib/analysis';
 import { statusTone } from '../../lib/events';
-import { SNAPSHOT_COMBINE, runLabel, snapshotStatus, snapshotTitle } from '../../lib/snapshots';
+import { SNAPSHOT_COMBINE, originLabel, runChoice, snapshotStatus, snapshotTitle } from '../../lib/snapshots';
 import { Badge, Empty, ErrorLine, Spinner } from '../ui/ui';
 import PipelineTracker from '../analysis/PipelineTracker';
 
@@ -26,10 +26,10 @@ function Fact({ label, value }) {
 }
 
 // What the collector on the host is doing right now, and the buttons that change it.
-function CollectorCard({ investigation, onChanged, onMessage, onError }) {
+function CollectorCard({ host, onChanged, onMessage, onError }) {
   const [busy, setBusy] = useState('');
   const [historyMinutes, setHistoryMinutes] = useState('');
-  const captureState = usePolling(() => api.getNodeCaptureStatus(investigation.node_id), [investigation.node_id], 10000, Boolean(investigation.node_id));
+  const captureState = usePolling(() => api.getNodeCaptureStatus(host.id), [host.id], 10000, Boolean(host.id));
   const capture = captureState.data;
   const history = historySummary(capture?.history);
   const state = captureState.error ? 'unavailable' : !capture ? 'checking' : capture.running ? 'running' : capture.configured_enabled ? 'stopped' : 'stopped (manual start)';
@@ -40,15 +40,15 @@ function CollectorCard({ investigation, onChanged, onMessage, onError }) {
     onError('');
     try {
       if (action === 'start') {
-        await api.startNodeCapture(investigation.node_id);
+        await api.startNodeCapture(host.id);
         onMessage('Packet capture started.');
         captureState.refresh();
       } else if (action === 'stop') {
-        await api.stopNodeCapture(investigation.node_id);
+        await api.stopNodeCapture(host.id);
         onMessage('Packet capture stopped.');
         captureState.refresh();
       } else {
-        const result = await api.captureInvestigationEvidence(investigation.id, historyMinutes);
+        const result = await api.captureHostEvidence(host.id, historyMinutes);
         onMessage(result.queued_files ? `Snapshot queued for ${result.queued_files} file${result.queued_files === 1 ? '' : 's'}.` : 'No capture files were available. Check the capture status or try again later.');
         onChanged();
       }
@@ -119,7 +119,7 @@ function CollectorCard({ investigation, onChanged, onMessage, onError }) {
   );
 }
 
-function FileRow({ item, investigation, runs, busy, combinedId, onAnalyse, onRetry, onViewResults }) {
+function FileRow({ item, runs, busy, combinedId, onAnalyse, onRetry, onViewResults }) {
   const name = item.filename || (item.status === 'unavailable' ? 'Capture unavailable' : item.status === 'failed' ? 'Capture transfer failed' : `Evidence #${item.file_id}`);
   const hash = item.sha256 || item.collector_sha256 || (item.hash_status === 'pending' ? 'Pending' : 'Unavailable');
   const hasRun = Boolean(item.analysis_run_id) || runs.some((run) => run.evidence_id === item.file_id);
@@ -163,7 +163,7 @@ function FileRow({ item, investigation, runs, busy, combinedId, onAnalyse, onRet
             <button type="button" className="btn sm" disabled={busy === `analyse-${item.file_id}`} onClick={() => onAnalyse(item.file_id)}>{busy === `analyse-${item.file_id}` ? 'Queuing…' : 'Analyse'}</button>
           )}
           {item.download_available ? (
-            <a className="btn sm ev-link" href={api.investigationEvidenceDownloadUrl(investigation.id, item.file_id)} aria-label={`Download ${name}`}>Download</a>
+            <a className="btn sm ev-link" href={api.investigationEvidenceDownloadUrl(item.investigation_id, item.file_id)} aria-label={`Download ${name}`}>Download</a>
           ) : item.status === 'failed' && item.retry_available && CAN_WRITE ? (
             <button type="button" className="btn sm" onClick={() => onRetry(item.file_id)} disabled={busy === `retry-${item.file_id}`}>{busy === `retry-${item.file_id}` ? 'Retrying…' : 'Retry transfer'}</button>
           ) : <span className="ev-dim">{item.status === 'unavailable' ? 'Unavailable' : item.status === 'complete' ? 'Stored file missing' : 'Not ready'}</span>}
@@ -173,11 +173,17 @@ function FileRow({ item, investigation, runs, busy, combinedId, onAnalyse, onRet
   );
 }
 
-export default function CapturesPanel({ investigation, data, onViewResults, onSelectRun, onReRun, onToast }) {
+export default function CapturesPanel({ host, data, onViewResults, onSelectRun, onReRun, onToast }) {
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const { evidence, evidenceState, runs, groups, selectedRun, selectedEvidence, detail, runsState } = data;
+
+  // Only the snapshot chosen in the menu above. Before anything is analysed, the newest one.
+  const holds = (group, fileId) => group.combined?.file_id === fileId || group.parts.some((part) => part.file_id === fileId);
+  const chosen = (selectedRun && groups.find((group) => holds(group, selectedRun.evidence_id))) || groups[0] || null;
+  const shown = chosen ? [chosen] : [];
+  const analyses = runs.filter((item) => chosen && holds(chosen, item.evidence_id));
 
   async function run(kind, fileId, work, done) {
     setBusy(`${kind}-${fileId}`);
@@ -194,30 +200,31 @@ export default function CapturesPanel({ investigation, data, onViewResults, onSe
       setBusy('');
     }
   }
-  const combine = (group) => run('combine', group.key, () => api.combineSnapshot(investigation.id, group.snapshotId), 'Combining the files of this snapshot. The result replaces the per-file results.');
-  const analyse = (fileId) => run('analyse', fileId, () => api.triggerInvestigationAnalysis(investigation.id, fileId, false), `Analysis of evidence #${fileId} queued.`);
-  const retry = (fileId) => run('retry', fileId, () => api.retryInvestigationEvidenceTransfer(investigation.id, fileId), `Transfer for evidence #${fileId} queued again.`);
+  const combine = (group) => run('combine', group.key, () => api.combineSnapshot(group.investigationId, group.snapshotId), 'Combining the files of this snapshot. The result replaces the per-file results.');
+  const analyse = (fileId) => run('analyse', fileId, () => api.triggerInvestigationAnalysis(evidence.find((item) => item.file_id === fileId).investigation_id, fileId, false), `Analysis of evidence #${fileId} queued.`);
+  const retry = (fileId) => run('retry', fileId, () => api.retryInvestigationEvidenceTransfer(evidence.find((item) => item.file_id === fileId).investigation_id, fileId), `Transfer for evidence #${fileId} queued again.`);
 
   return (
     <div className="ev-stack">
-      <CollectorCard investigation={investigation} onChanged={() => { evidenceState.refresh(); }} onMessage={(text) => { setMessage(text); onToast?.(text); }} onError={setError} />
+      <CollectorCard host={host} onChanged={() => { evidenceState.refresh(); }} onMessage={(text) => { setMessage(text); onToast?.(text); }} onError={setError} />
       {message && <p role="status" className="ev-note">{message}</p>}
       {error && <p role="alert" className="ev-note bad">{error}</p>}
 
       <section className="ev-card" aria-labelledby="ev-files-title">
         <header className="ev-card-head">
-          <h3 id="ev-files-title" className="ev-card-title">Snapshots <span className="ev-count">{groups.length}</span><span className="ev-dim">{evidence.length} {evidence.length === 1 ? 'file' : 'files'}</span></h3>
+          <h3 id="ev-files-title" className="ev-card-title">Snapshot</h3>
           {evidenceState.refreshing && <span className="ev-dim">Updating…</span>}
         </header>
         {evidenceState.error && <ErrorLine>{evidenceState.error}</ErrorLine>}
         {evidenceState.loading && !evidenceState.data ? (
           <p className="ev-note"><Spinner /> Loading capture evidence…</p>
         ) : evidence.length === 0 ? (
-          <Empty>No capture evidence is attached yet. Start capture on the collector, then capture a snapshot for this investigation.</Empty>
-        ) : groups.map((group) => (
+          <Empty>No capture evidence for this host yet. Start capture on the collector, then take a snapshot.</Empty>
+        ) : shown.map((group) => (
           <div className="ev-snapshot" key={group.key}>
             <div className="ev-snapshot-head">
               <strong>{snapshotTitle(group)}</strong>
+              <span className="ev-origin">{originLabel(group)}</span>
               <span className="ev-dim" role="status">{!SNAPSHOT_COMBINE && group.state === 'combining' ? `${group.files} files, waiting for analysis` : snapshotStatus(group)}</span>
               {group.failedFiles > 0 && <span className="ev-note warn" style={{ margin: 0 }}>{group.failedFiles} {group.failedFiles === 1 ? 'file' : 'files'} could not be fetched</span>}
               {SNAPSHOT_COMBINE && CAN_WRITE && group.snapshotId && ['legacy', 'combining'].includes(group.state) && (
@@ -226,37 +233,50 @@ export default function CapturesPanel({ investigation, data, onViewResults, onSe
                 </button>
               )}
             </div>
-            <div className="ev-table-wrap">
-              <table className="ev-table">
-                <caption className="sr-only">Packet capture files of {snapshotTitle(group)}, investigation {investigation.id}</caption>
-                <thead>
-                  <tr>{['Capture', 'Stored size', 'Duration', 'Captured', 'Transfer', 'Analysis', 'Actions'].map((label) => <th key={label} scope="col">{label}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {[...(group.combined ? [group.combined] : []), ...group.parts].map((item) => (
-                    <FileRow key={item.file_id} item={item} investigation={investigation} runs={runs} busy={busy} combinedId={group.combined?.file_id} onAnalyse={analyse} onRetry={retry} onViewResults={onViewResults} />
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {[group.combined, group.parts].map((rows, index) => {
+              const items = index === 0 ? (rows ? [rows] : []) : rows;
+              if (!items.length) return null;
+              const table = (
+                <div className="ev-table-wrap">
+                  <table className="ev-table">
+                    <caption className="sr-only">Packet capture files of {snapshotTitle(group)} on {host.hostname}</caption>
+                    <thead>
+                      <tr>{['Capture', 'Stored size', 'Duration', 'Captured', 'Transfer', 'Analysis', 'Actions'].map((label) => <th key={label} scope="col">{label}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {items.map((item) => (
+                        <FileRow key={item.file_id} item={item} runs={runs} busy={busy} combinedId={group.combined?.file_id} onAnalyse={analyse} onRetry={retry} onViewResults={onViewResults} />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+              // The combined capture is the result. Its source files are kept for download but are not separate results.
+              return index === 1 && group.combined ? (
+                <details className="ev-parts" key="parts">
+                  <summary>{items.length} source {items.length === 1 ? 'file' : 'files'} <span className="ev-dim">kept for download, analysed inside the combined capture</span></summary>
+                  {table}
+                </details>
+              ) : <div key={index}>{table}</div>;
+            })}
           </div>
         ))}
       </section>
 
-      {runs.length > 0 && (
+      {analyses.length > 1 && (
         <section className="ev-card" aria-labelledby="ev-runs-title">
           <header className="ev-card-head">
-            <h3 id="ev-runs-title" className="ev-card-title">Analysis runs <span className="ev-count">{runs.length}</span></h3>
-            <span className="ev-dim">Select a run to use it on every tab</span>
+            <h3 id="ev-runs-title" className="ev-card-title">Analyses of this snapshot <span className="ev-count">{analyses.length}</span></h3>
+            <span className="ev-dim">Pick one to use it on every tab</span>
           </header>
           <div className="ev-table-wrap">
             <table className="ev-table">
-              <caption className="sr-only">Analysis runs for investigation {investigation.id}</caption>
+              <caption className="sr-only">Analysis runs on {host.hostname}</caption>
               <thead>
                 <tr>{['Run', 'Capture', 'Status', 'Started', 'Flows', 'Sessions', 'Artifacts', 'Indicators', 'CVE', 'Risk'].map((label) => <th key={label} scope="col">{label}</th>)}</tr>
               </thead>
               <tbody>
-                {runs.map((item) => {
+                {analyses.map((item) => {
                   const active = item.run_id === selectedRun?.run_id;
                   return (
                     <tr key={item.run_id} className={active ? 'ev-row-active' : ''}>
@@ -265,7 +285,7 @@ export default function CapturesPanel({ investigation, data, onViewResults, onSe
                           <span className="ev-mono">{item.run_id.slice(0, 8)}</span>
                         </button>
                       </td>
-                      <td>{runLabel(item, evidence)}</td>
+                      <td>{runChoice(item, evidence, runs)}</td>
                       <td><Badge tone={statusTone(item.status)}>{item.status}</Badge></td>
                       <td title={formatDateTime(item.started_at)}>{formatRelative(item.started_at)}</td>
                       <td>{formatNumber(item.flow_count ?? 0, 0)}</td>

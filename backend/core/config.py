@@ -141,7 +141,7 @@ class Settings(BaseSettings):
     PCAP_TRANSFER_TIMEOUT_SECONDS: int = Field(default=180, ge=10, le=3600)
     PCAP_ALERT_COOLDOWN_SECONDS: int = Field(default=900, ge=0, le=86400)
     # How much of the host's capture history an alert fetches, and when to fetch what happened next (0 = never).
-    PCAP_ALERT_HISTORY_MINUTES: int = Field(default=60, ge=1, le=10080)
+    PCAP_ALERT_HISTORY_MINUTES: int = Field(default=15, ge=1, le=10080)
     PCAP_FOLLOWUP_SECONDS: int = Field(default=180, ge=0, le=1800)
     PCAP_EVIDENCE_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
     PCAP_EVIDENCE_STORAGE_LIMIT_GB: int = Field(default=50, ge=1, le=4096)

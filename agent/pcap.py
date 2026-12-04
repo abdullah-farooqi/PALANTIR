@@ -198,6 +198,7 @@ class PCapManager:
         self.max_total_bytes = max_total_bytes
         self.max_pinned_bytes = max_pinned_bytes if max_pinned_bytes is not None else max_total_bytes
         self.bundle_bytes = bundle_bytes
+        self.settings_source = "environment"  # "saved" once the master has changed the history settings
 
         self._lock = threading.RLock()
         # Held while ring files are rewritten, deleted or merged.
@@ -550,6 +551,34 @@ class PCapManager:
         )
         return path, media_type
 
+    def apply_history(self, *, history_seconds: int, max_total_bytes: int) -> None:
+        """Change how long and how much is kept while recording. Everything in the window stays in full detail.
+
+        Raises ValueError for values the host cannot honour. Shrinking removes the oldest segments on the next
+        maintenance pass.
+        """
+        if not 60 <= history_seconds <= 7 * 86400:
+            raise ValueError("History must be between 1 minute and 7 days")
+        if max_total_bytes < 1024 * 1024:
+            raise ValueError("The size limit must be at least 1 MB")
+        try:
+            free = shutil.disk_usage(self.storage_dir).free
+        except OSError:
+            free = None
+        used = self._history()["stored_bytes"]
+        # shortcut: 80% of what is free plus what the history already uses; tune if hosts share the disk with busy services.
+        if free is not None and max_total_bytes > (free + used) * 0.8:
+            raise ValueError(f"The size limit is more than 80% of the free disk space ({(free + used) * 0.8 / 1048576:.0f} MB can be used)")
+        with self._lock:
+            follows = self.max_pinned_bytes == self.max_total_bytes
+            self.history_seconds = history_seconds
+            self.full_seconds = history_seconds
+            self.max_total_bytes = max_total_bytes
+            if follows:
+                self.max_pinned_bytes = max_total_bytes
+            self.settings_source = "saved"
+        self._maintain_event.set()
+
     def status(self) -> dict[str, Any]:
         self._expire_pins()
         history = self._history()
@@ -594,6 +623,7 @@ class PCapManager:
             "last_exit": last_exit,
             "coverage_seconds": history["covered_seconds"],
             "history": history,
+            "settings_source": self.settings_source,
         }
 
     def _history(self) -> dict[str, Any]:

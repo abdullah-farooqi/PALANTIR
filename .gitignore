@@ -30,6 +30,7 @@ caddy-root.crt
 # Celery
 celerybeat-schedule
 celerybeat-schedule.*
+backend/celerybeat-schedule*
 
 # Logs & Databases
 *.log
@@ -52,3 +53,40 @@ frontend/.vite/
 Thumbs.db
 
 graphify-out/
+
+# Packet captures, evidence and backups (can hold real traffic and secrets; never commit)
+*.pcap
+*.pcapng
+*.pcap.zst
+*.pcap.gz
+*.sql.gz
+*.dump
+*.bak
+palantir-images.tar
+*.tar
+
+# Keys and certificates
+*.pem
+*.key
+*.p12
+
+# Test and browser-automation output
+.playwright/
+playwright-report/
+playwright-artifacts/
+test-results/
+coverage/
+frontend/coverage/
+frontend/test-results/
+
+# AI assistant tooling: its settings, skills and lock file stay out of the repository
+.claude/
+skills-lock.json
+
+# Screenshots and scratch files pasted into the repo folder
+pasted*.png
+Screenshot*.png
+Screenshot*.jpg
+*.orig
+*.rej
+

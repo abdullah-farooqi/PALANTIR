@@ -11,7 +11,7 @@ export default function PipelineLinks({ investigation, refreshMs }) {
       <div style={{ color: '#8B93A0', fontSize: 12, marginBottom: 4 }}>
         Evidence pipeline{p.evidence.length > 1 ? ` · newest of ${p.evidence.length} captures` : ''} · open a stage to check it
       </div>
-      <StageStepper compact stages={p.stages} hrefFor={(stage) => evidenceHash({ inv: investigation.id, evidence, stage })} />
+      <StageStepper compact stages={p.stages} hrefFor={(stage) => evidenceHash({ host: investigation.node_id, evidence, stage })} />
     </section>
   );
 }

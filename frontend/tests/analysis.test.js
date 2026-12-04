@@ -141,11 +141,11 @@ test('the evidence page opens on the first unfinished stage, or the verdict', ()
 });
 
 test('evidence routes round-trip and reject anything else', () => {
-  for (const route of [{ inv: 611, evidence: 42, stage: 'rebuild' }, { inv: 611, evidence: null, stage: 'capture' }, { inv: 611, evidence: 42, stage: null }, { inv: null, evidence: null, stage: null }]) {
+  for (const route of [{ host: 611, evidence: 42, stage: 'rebuild' }, { host: 611, evidence: null, stage: 'capture' }, { host: 611, evidence: 42, stage: null }, { host: null, evidence: null, stage: null }]) {
     assert.deepEqual(parseEvidenceRoute(evidenceHash(route)), route);
   }
-  assert.equal(evidenceHash({ inv: 611, evidence: 42, stage: 'intel' }), '#/evidence/611/42/intel');
-  assert.deepEqual(parseEvidenceRoute('#/evidence/611/42/bogus'), { inv: 611, evidence: 42, stage: null });
+  assert.equal(evidenceHash({ host: 611, evidence: 42, stage: 'intel' }), '#/evidence/611/42/intel');
+  assert.deepEqual(parseEvidenceRoute('#/evidence/611/42/bogus'), { host: 611, evidence: 42, stage: null });
   assert.equal(parseEvidenceRoute('#/hosts'), null);
   assert.equal(parseEvidenceRoute(''), null);
 });

@@ -625,3 +625,40 @@ def test_a_snapshot_is_not_held_up_by_the_whole_maintenance_backlog(tmp_path):
 
     assert len(rewritten) == 3
     assert lock.holds >= 3 + 2  # each rewrite holds the lock alone, so a snapshot can slip in between
+
+
+# ── history settings ─────────────────────────────────────────────────────────
+
+def test_history_settings_keep_everything_in_full_detail_and_say_where_they_came_from(tmp_path):
+    manager = manager_for(tmp_path)
+    assert manager.settings_source == "environment"
+    manager.apply_history(history_seconds=900, max_total_bytes=500 * 1024 * 1024)
+    assert (manager.history_seconds, manager.full_seconds, manager.max_total_bytes) == (900, 900, 500 * 1024 * 1024)
+    assert manager.max_pinned_bytes == 500 * 1024 * 1024  # follows the total unless it was set apart
+    status = manager.status()
+    assert status["settings_source"] == "saved" and status["history"]["target_seconds"] == 900
+
+
+def test_history_settings_refuse_what_the_host_cannot_honour(tmp_path, monkeypatch):
+    manager = manager_for(tmp_path)
+    with pytest.raises(ValueError, match="between 1 minute and 7 days"):
+        manager.apply_history(history_seconds=30, max_total_bytes=300 * 1024 * 1024)
+    with pytest.raises(ValueError, match="at least 1 MB"):
+        manager.apply_history(history_seconds=900, max_total_bytes=1000)
+    monkeypatch.setattr("pcap.shutil.disk_usage", lambda _path: type("U", (), {"total": 10**10, "used": 9 * 10**9, "free": 10**9})())
+    with pytest.raises(ValueError, match="80% of the free disk"):
+        manager.apply_history(history_seconds=900, max_total_bytes=2 * 10**9)
+    assert (manager.history_seconds, manager.max_total_bytes) == (3600, 300 * 1024 * 1024)  # a refusal changes nothing
+
+
+def test_saved_history_settings_survive_a_restart_and_a_damaged_file_is_ignored(tmp_path, monkeypatch):
+    from routes import capture as routes
+
+    path = tmp_path / "pcap-settings.json"
+    monkeypatch.setattr(routes, "_SETTINGS_FILE", path)
+    assert routes._saved_settings() == {}
+    path.write_text('{"history_seconds": 1800, "max_total_mb": 400}')
+    assert routes._saved_settings() == {"history_seconds": 1800, "max_total_mb": 400}
+    for bad in ('{"history_seconds": 5, "max_total_mb": 400}', "not json", '{"history_seconds": 900}'):
+        path.write_text(bad)
+        assert routes._saved_settings() == {}

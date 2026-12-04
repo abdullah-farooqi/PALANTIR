@@ -515,3 +515,7 @@ def test_firewall_rules_are_read_without_nsenter_when_already_in_the_host_networ
 
     assert network._firewall_state_uncached()["status"] == "available"
     assert commands == [["/usr/sbin/nft", "-j", "list", "ruleset"]]
+
+
+def test_a_category_is_reused_for_less_than_the_masters_fastest_poll():
+    assert agent_config.CATEGORY_REFRESH_SECONDS <= 10

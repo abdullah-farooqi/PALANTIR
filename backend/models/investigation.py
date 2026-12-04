@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, CheckConstraint
+from sqlalchemy import Boolean, Column, Integer, String, Text, DateTime, ForeignKey, CheckConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from .base import Base
@@ -25,6 +25,8 @@ class AgentInvestigation(Base):
     raw_output = Column(JSONB, nullable=True)
     # The alert timeline, saved once its window closes: host samples are deleted after a day.
     timeline = Column(JSONB(none_as_null=True), nullable=True)
+    # The one internal record per host that holds captures taken by hand; never shown as an investigation.
+    is_workspace = Column(Boolean, nullable=False, default=False, server_default="false")
 
     __table_args__ = (
         CheckConstraint("progress >= 0 AND progress <= 100", name="ck_investigation_progress"),

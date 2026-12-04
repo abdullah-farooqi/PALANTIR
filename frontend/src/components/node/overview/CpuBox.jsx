@@ -4,7 +4,7 @@ import { RANGES, processSummary, seriesToPoints, systemSummary } from '../../../
 import { formatPercent, formatNumber } from '../../../lib/format';
 
 // ------------------------------------------------------------------ [1] cpu
-function StackedCpuGraph({ points = [], range, height = 215 }) {
+function StackedCpuGraph({ points = [], range, height = 250 }) {
   const wrap = useRef(null);
   const canvas = useRef(null);
   const [width, setWidth] = useState(300);
@@ -304,7 +304,7 @@ export function CpuBox({ data, range, setRange }) {
           {points.length === 0 ? (
             <Empty>No data available</Empty>
           ) : (
-            <StackedCpuGraph points={points} range={range} height={215} />
+            <StackedCpuGraph points={points} range={range} height={250} />
           )}
         </div>
 

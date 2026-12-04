@@ -29,9 +29,10 @@ export default function OverviewPanel({ data, onOpen, onReRun, onAnalyse }) {
   const hasFindings = captureFindings(detail).length > 0;
   return (
     <div className="ev-stack">
-      <div className={`ev-split ${hasFindings ? '' : 'single'}`}>
-        <RiskSummary detail={detail} />
+      <RiskSummary detail={detail} />
+      <div className={`ev-split ${hasFindings ? 'even' : 'single'}`}>
         <AttentionPanel detail={detail} onOpen={onOpen} />
+        <Reasons detail={detail} onOpen={onOpen} />
       </div>
 
       <h3 className="ev-section">Key checks</h3>
@@ -41,11 +42,8 @@ export default function OverviewPanel({ data, onOpen, onReRun, onAnalyse }) {
       <h3 className="ev-section">What was captured</h3>
       <DataCounts detail={detail} onOpen={onOpen} />
 
-      <h3 className="ev-section">Why, and where it came from</h3>
-      <div className="ev-split even">
-        <Reasons detail={detail} onOpen={onOpen} />
-        <CaptureFacts detail={detail} />
-      </div>
+      <h3 className="ev-section">About this capture</h3>
+      <CaptureFacts detail={detail} />
     </div>
   );
 }

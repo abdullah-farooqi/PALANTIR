@@ -225,6 +225,8 @@ def _canonical_envelope(category: str, override_reason: str | None = None) -> di
         "category": canonical_name,
         "collector_version": agent_config.APP_VERSION,
         "collected_at": _iso_z(last_success or last_attempt) or _iso_z(now),
+        # The collector's own clock at this moment, so a reader can work out the data's age without trusting both clocks to agree.
+        "served_at": _iso_z(now),
         "status": {
             "state": state,
             "reason": reason,

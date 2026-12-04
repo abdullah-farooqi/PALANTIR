@@ -1,37 +1,23 @@
 import { agentStatus } from '../../../lib/metrics';
 
+// Which runtimes the host has. Those that work are shown as badges; the ones that are simply not installed are one quiet line.
 export function SourceBadges({ sources }) {
   const entries = Object.entries(sources || {});
   if (entries.length === 0) return null;
+  const notSetUp = entries.filter(([, s]) => (s && s.status) === 'not_configured').map(([name]) => name);
+  const shown = entries.filter(([, s]) => (s && s.status) !== 'not_configured');
   return (
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-      {entries.map(([name, s]) => {
+    <div className="inv-sources">
+      {shown.map(([name, s]) => {
         const status = (s && s.status) || 'unknown';
-        const isAvail = status === 'available';
-        const isDim = status === 'not_configured';
-        const bg = isAvail ? 'rgba(76, 195, 138, 0.12)' : isDim ? 'rgba(255, 255, 255, 0.05)' : 'rgba(250, 204, 21, 0.12)';
-        const border = isAvail ? '#3D444F' : isDim ? '#21262D' : '#8c6d32';
-        const color = isAvail ? '#4CC38A' : isDim ? '#8B93A0' : '#F5A524';
-
+        const tone = status === 'available' ? 'ok' : 'warn';
         return (
-          <span
-            key={name}
-            title={s && s.reason ? s.reason : status}
-            style={{
-              background: bg,
-              border: `1px solid ${border}`,
-              color,
-              padding: '2px 8px',
-              borderRadius: 5,
-              fontSize: 12,
-              fontWeight: 600,
-              fontFamily: 'JetBrains Mono, monospace',
-            }}
-          >
-            {name}: {status.replace('_', ' ')}{s && s.count !== undefined ? ` (${s.count})` : ''}
+          <span key={name} className={`inv-source ${tone}`} title={s && s.reason ? s.reason : status}>
+            <i aria-hidden="true" />{name}: {status === 'available' ? 'working' : status.replace('_', ' ')}{s && s.count !== undefined ? ` (${s.count})` : ''}
           </span>
         );
       })}
+      {notSetUp.length > 0 && <span className="inv-source-off" title="These are not installed or not set up on this host.">Not set up: {notSetUp.join(', ')}</span>}
     </div>
   );
 }

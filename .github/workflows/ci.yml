@@ -2,10 +2,10 @@ name: PALANTIR CI Pipeline
 
 on:
   push:
-    branches: [ "main", "initial_project", "telemetry_pipeline", "telemetry_pipeline_with_frontend", "telemetery_immproved_ui" ]
+    branches: [ "main" ]
     tags: [ "v*" ]
   pull_request:
-    branches: [ "main", "initial_project", "telemetry_pipeline", "telemetry_pipeline_with_frontend", "telemetery_immproved_ui" ]
+    branches: [ "main" ]
   workflow_dispatch:
 
 # Only pull request runs are cancelled by a newer one: a push run may be publishing images.
@@ -33,7 +33,7 @@ jobs:
           -color
 
       - name: Lint shell scripts
-        run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh pcap_testing_app/run.sh
+        run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh
 
       - name: Check installer port safety and piped installation
         run: |
@@ -164,7 +164,7 @@ jobs:
     # Disposable credentials for the throwaway Compose stack.
     env:
       # The one place that decides which pushes publish images.
-      PUBLISH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/initial_project' || github.ref == 'refs/heads/telemetry_pipeline' || github.ref == 'refs/heads/telemetry_pipeline_with_frontend' || startsWith(github.ref, 'refs/tags/v')) }}
+      PUBLISH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
       POSTGRES_PASSWORD: ci-only-postgres-password-20261005
       REDIS_PASSWORD: ci-only-redis-password-20261005
       PALANTIR_WEBHOOK_SECRET: ci-webhook-secret-0123456789abcdef0123456789abcdef
@@ -211,6 +211,16 @@ jobs:
             exit 1
           fi
           docker rm -f ci-collector
+
+      # The stack below mounts ./backend over /app, so its tests cannot see a file the image forgot to copy.
+      - name: Verify the backend image runs on its own, with tshark
+        run: |
+          docker run --rm \
+            -e DATABASE_URL=postgresql+asyncpg://u:p@127.0.0.1/d -e SYNC_DATABASE_URL=postgresql+psycopg://u:p@127.0.0.1/d \
+            -e REDIS_URL=redis://127.0.0.1:6379/0 -e PALANTIR_WEBHOOK_SECRET -e PALANTIR_API_READ_TOKEN \
+            -e PALANTIR_API_ADMIN_TOKEN -e PALANTIR_API_ENROLL_TOKEN -e AGENT_AUTH_TOKEN \
+            abdullahahmadfarooqi/palantir-backend:latest \
+            python -c "import main, shutil, workers.celery_app, workers.pcap_tasks, workers.reconcile; assert shutil.which('tshark'), 'tshark is missing from the image'"
 
       - name: Start Docker Stack in Background
         run: docker compose up -d

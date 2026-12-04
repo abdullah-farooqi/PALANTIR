@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rangeLabel, runLabel, snapshotGroups, snapshotStatus, visibleRuns } from '../src/lib/snapshots.js';
+import { rangeLabel, runChoice, runLabel, snapshotGroups, snapshotStatus, visibleRuns } from '../src/lib/snapshots.js';
 
 const file = (id, snap, start, finish, extra = {}) => ({
   file_id: id, snapshot_id: snap, combined: false, part_of_combined: false, snapshot_files: 1, status: 'complete',
@@ -74,4 +74,18 @@ test('the partial-results note explains a gap in plain words, with a readable si
   const [note] = resultLimitMessages({ ooo_dropped_bytes: 14709712 });
   assert.match(note, /^14\.7 MB of data that came after a gap/);
   assert.doesNotMatch(note, /14709712/);
+});
+
+test('a menu entry says when the snapshot was and who it was for, and numbers repeat analyses', () => {
+  const combined = { file_id: 9, combined: true, snapshot_files: 3, capture_started_at: '2026-12-04T21:53:00', capture_finished_at: '2026-12-04T21:58:00', origin: 'host' };
+  const alert = { ...combined, file_id: 10, origin: 'alert', investigation_id: 1914, combined: false, snapshot_files: 1 };
+  const runs = [
+    { run_id: 'a', evidence_id: 9, status: 'complete', started_at: '2026-12-04T22:00:00Z' },
+    { run_id: 'b', evidence_id: 9, status: 'running', started_at: '2026-12-04T22:05:00Z' },
+    { run_id: 'c', evidence_id: 10, status: 'complete', started_at: '2026-12-04T22:06:00Z' },
+  ];
+  const evidence = [combined, alert];
+  assert.equal(runChoice(runs[0], evidence, runs), '4 Dec 21:53–21:58 · by hand · 3 files · analysis 1 of 2');
+  assert.equal(runChoice(runs[1], evidence, runs), '4 Dec 21:53–21:58 · by hand · 3 files · analysis 2 of 2 · running');
+  assert.equal(runChoice(runs[2], evidence, runs), '4 Dec 21:53–21:58 · INV #1914');
 });

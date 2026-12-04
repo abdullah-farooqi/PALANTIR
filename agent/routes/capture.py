@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from pcap import PCapError, PCapFileNotReady, PCapManager
 
 import agent_config
@@ -13,27 +16,72 @@ from common import _iso_z
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+# The master can change how much history is kept; the choice survives a restart of the collector.
+_SETTINGS_FILE = agent_config.PCAP_STORAGE_DIR.parent / "pcap-settings.json"
 
 
-_PCAP_MANAGER = PCapManager(
-    enabled=agent_config.PCAP_ENABLED,
-    interface=agent_config.PCAP_INTERFACE,
-    snaplen=agent_config.PCAP_SNAPLEN,
-    rotation_seconds=agent_config.PCAP_ROTATION_SECONDS,
-    history_seconds=agent_config.PCAP_HISTORY_SECONDS,
-    full_seconds=agent_config.PCAP_FULL_SECONDS,
-    trim_enabled=agent_config.PCAP_TRIM_ENABLED,
-    max_size_mb=agent_config.PCAP_MAX_SIZE_MB,
-    filter_exclude=agent_config.PCAP_FILTER_EXCLUDE,
-    storage_dir=agent_config.PCAP_STORAGE_DIR,
-    compression=agent_config.PCAP_COMPRESSION,
-    snapshot_ttl_seconds=agent_config.PCAP_SNAPSHOT_TTL_SECONDS,
-    max_active_snapshots=agent_config.PCAP_MAX_ACTIVE_SNAPSHOTS,
-    alert_snaplen=agent_config.PCAP_ALERT_SNAPLEN,
-    alert_window_seconds=agent_config.PCAP_ALERT_WINDOW_SECONDS,
-    max_total_bytes=agent_config.PCAP_MAX_TOTAL_SIZE_MB * 1024 * 1024,
-    max_pinned_bytes=agent_config.PCAP_MAX_PINNED_SIZE_MB * 1024 * 1024,
+def _saved_settings() -> dict[str, int]:
+    try:
+        data = json.loads(_SETTINGS_FILE.read_text())
+        history, total = int(data["history_seconds"]), int(data["max_total_mb"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {"history_seconds": history, "max_total_mb": total} if 60 <= history <= 7 * 86400 and total >= 1 else {}
+
+
+def _make_manager(history_seconds: int, full_seconds: int, max_total_mb: int) -> PCapManager:
+    return PCapManager(
+        enabled=agent_config.PCAP_ENABLED,
+        interface=agent_config.PCAP_INTERFACE,
+        snaplen=agent_config.PCAP_SNAPLEN,
+        rotation_seconds=agent_config.PCAP_ROTATION_SECONDS,
+        history_seconds=history_seconds,
+        full_seconds=full_seconds,
+        trim_enabled=agent_config.PCAP_TRIM_ENABLED,
+        max_size_mb=agent_config.PCAP_MAX_SIZE_MB,
+        filter_exclude=agent_config.PCAP_FILTER_EXCLUDE,
+        storage_dir=agent_config.PCAP_STORAGE_DIR,
+        compression=agent_config.PCAP_COMPRESSION,
+        snapshot_ttl_seconds=agent_config.PCAP_SNAPSHOT_TTL_SECONDS,
+        max_active_snapshots=agent_config.PCAP_MAX_ACTIVE_SNAPSHOTS,
+        alert_snaplen=agent_config.PCAP_ALERT_SNAPLEN,
+        alert_window_seconds=agent_config.PCAP_ALERT_WINDOW_SECONDS,
+        max_total_bytes=max_total_mb * 1024 * 1024,
+        max_pinned_bytes=(agent_config.PCAP_MAX_PINNED_SIZE_MB if max_total_mb == agent_config.PCAP_MAX_TOTAL_SIZE_MB else max_total_mb) * 1024 * 1024,
+    )
+
+
+_SAVED = _saved_settings()
+_PCAP_MANAGER = _make_manager(
+    _SAVED.get("history_seconds", agent_config.PCAP_HISTORY_SECONDS),
+    _SAVED.get("history_seconds", agent_config.PCAP_FULL_SECONDS),
+    _SAVED.get("max_total_mb", agent_config.PCAP_MAX_TOTAL_SIZE_MB),
 )
+if _SAVED:
+    _PCAP_MANAGER.settings_source = "saved"
+
+
+class _HistorySettings(BaseModel):
+    history_seconds: int = Field(ge=60, le=7 * 86400)
+    max_total_mb: int = Field(ge=1, le=10_485_760)
+
+
+@router.post("/api/v1/capture/settings")
+def capture_settings(body: _HistorySettings, x_palantir_agent_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _guard_pcap(x_palantir_agent_token)
+    try:
+        _PCAP_MANAGER.apply_history(history_seconds=body.history_seconds, max_total_bytes=body.max_total_mb * 1024 * 1024)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        _SETTINGS_FILE.write_text(json.dumps(body.model_dump()))
+    except OSError:
+        logger.warning("Could not save the capture history settings; they last until the collector restarts", exc_info=True)
+    return {"schema_version": 1, **_PCAP_MANAGER.status()}
+
+
 
 
 @router.get("/api/v1/capture/status")

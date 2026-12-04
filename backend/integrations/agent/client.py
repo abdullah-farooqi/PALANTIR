@@ -153,6 +153,7 @@ class AgentCollectorClient:
             "collector_version": envelope.get("collector_version"),
             "observed_at": envelope.get("collected_at"),
             "collected_at": envelope.get("collected_at"),
+            "served_at": envelope.get("served_at"),
             "status": legacy_status,
             "status_detail": status,
             "data": data,
@@ -212,6 +213,9 @@ class AgentCollectorClient:
             if not self._canonical_route_missing(exc):
                 raise
             return await self._post("/api/v1/capture/snapshot", timeout=max(self.timeout, 30.0))
+
+    async def set_pcap_history(self, history_seconds: int, max_total_mb: int) -> dict[str, Any]:
+        return await self._post("/api/v1/capture/settings", json_body={"history_seconds": history_seconds, "max_total_mb": max_total_mb})
 
     async def start_pcap_capture(self) -> dict[str, Any]:
         return await self._post("/api/v1/capture/start")

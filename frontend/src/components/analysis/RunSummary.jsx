@@ -28,21 +28,36 @@ export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
   );
 }
 
+const BANDS = [['Low', 0, 25, '#4a515b'], ['Medium', 25, 50, '#F5A524'], ['High', 50, 75, '#E5484D'], ['Critical', 75, 100, '#B4232A']];
+
+// The verdict in one strip: the score, what it means, and where it sits on the scale.
 export function RiskSummary({ detail }) {
   const severity = detail?.severity;
   const color = SEVERITY[severity?.overall_severity] || '#8B93A0';
   const score = severity?.hero_score;
+  const marker = Number.isFinite(Number(score)) ? Math.max(0, Math.min(100, Number(score))) : null;
   return (
-    <section aria-label="Risk summary" style={{ ...PANEL, borderLeft: `4px solid ${color}`, display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
-      <div style={{ textAlign: 'center', minWidth: 92 }}>
-        <div style={{ ...MONO, fontSize: 36, fontWeight: 600, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</div>
-        <div style={MUTED}>risk out of 100</div>
-      </div>
-      <div style={{ flex: 1, minWidth: 220 }}>
-        <span style={{ ...MONO, fontSize: 12, fontWeight: 600, padding: '2px 8px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', }}>
+    <section aria-label="Risk summary" style={{ ...PANEL, borderLeft: `4px solid ${color}`, display: 'flex', gap: 24, alignItems: 'center', flexWrap: 'wrap', padding: '16px 20px' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+        <span style={{ ...MONO, fontSize: 40, fontWeight: 600, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</span>
+        <span style={MUTED}>/ 100 risk</span>
+        <span style={{ ...MONO, marginLeft: 8, fontSize: 12, fontWeight: 600, padding: '3px 9px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', textTransform: 'capitalize' }}>
           {severity?.overall_severity || 'not scored'}
         </span>
-        <p style={{ margin: '8px 0 0', color: '#E8EAED', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
+      </div>
+      <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+        <p style={{ margin: 0, color: '#E8EAED', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
+        {marker !== null && (
+          <div role="img" aria-label={`Risk ${marker} out of 100`} style={{ marginTop: 10 }}>
+            <div style={{ position: 'relative', display: 'flex', height: 8, gap: 2 }}>
+              {BANDS.map(([name, from, to, band]) => <span key={name} style={{ flex: to - from, background: band, opacity: 0.55, borderRadius: 2 }} />)}
+              <span style={{ position: 'absolute', top: -4, bottom: -4, left: `${marker}%`, width: 3, marginLeft: -1, background: '#FFFFFF', borderRadius: 1 }} />
+            </div>
+            <div style={{ display: 'flex', marginTop: 4, ...MUTED }}>
+              {BANDS.map(([name, from, to]) => <span key={name} style={{ flex: to - from }}>{name}</span>)}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );
@@ -78,29 +93,51 @@ export function Reasons({ detail, onOpen }) {
 
 export const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#E8EAED' };
 
+const RESULT_TONE = { danger: 'bad', warn: 'warn', muted: 'off' };
+
+// One cell of the file check: what a service said about one file hash, as a coloured box.
+function ServiceResult({ result }) {
+  if (!result) return <span className="ev-dim">—</span>;
+  const shown = fileResult(result);
+  const tone = shown.label === 'No detections' ? 'ok' : RESULT_TONE[shown.tone] || 'off';
+  return (
+    <div className="fc-result">
+      <span className={`fc-chip ${tone}`}>{shown.label}</span>
+      <span className="fc-detail">
+        {shown.detail}{result.label ? ` ${result.label}` : ''}
+        {result.link && <> <a href={result.link} target="_blank" rel="noreferrer noopener">report</a></>}
+      </span>
+    </div>
+  );
+}
+
 export function FileChecks({ check }) {
   if (!check.files.length) return null;
+  const services = [...new Set(check.files.flatMap((file) => Object.keys(file.results || {})))];
+  const flagged = check.files.filter((file) => Object.values(file.results || {}).some((r) => ['danger', 'warn'].includes(fileResult(r).tone))).length;
+  const columns = `minmax(220px, 2fr) repeat(${services.length}, minmax(170px, 1fr))`;
   return (
     <section style={PANEL} aria-label="Rebuilt file checks">
-      <h3 style={HEADING}>Rebuilt files checked by hash</h3>
-      <p style={{ ...MUTED, margin: '0 0 6px' }}>{check.note}</p>
-      <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
+        <h3 style={{ ...HEADING, margin: 0 }}>Rebuilt files checked by hash</h3>
+        <span className={`fc-chip ${flagged ? 'bad' : 'ok'}`}>{flagged ? `${flagged} of ${check.files.length} flagged` : `${check.files.length} checked, none flagged`}</span>
+      </div>
+      <p style={{ ...MUTED, margin: '0 0 10px' }}>{check.note}</p>
+      <div className="fc-table" role="table">
+        <div className="fc-row fc-head" role="row" style={{ gridTemplateColumns: columns }}>
+          <span role="columnheader">File</span>
+          {services.map((service) => <span key={service} role="columnheader">{service}</span>)}
+        </div>
         {check.files.map((file) => (
-          <li key={file.sha256} style={{ padding: '8px 0', borderTop: '1px solid #1F2022' }}>
-            <div style={{ fontSize: 12, color: '#FFFFFF', overflowWrap: 'anywhere' }}>{file.name}</div>
-            <code style={{ ...MONO, fontSize: 12, color: '#8B93A0', overflowWrap: 'anywhere' }}>{file.sha256}</code>
-            {Object.entries(file.results).map(([service, result]) => {
-              const shown = fileResult(result);
-              return (
-                <div key={service} style={{ fontSize: 12, lineHeight: 1.6, color: TONE[shown.tone] }}>
-                  {service}: <strong>{shown.label}</strong>{shown.detail ? ` · ${shown.detail}` : ''}{result.label ? ` · ${result.label}` : ''}
-                  {result.link && <> · <a href={result.link} target="_blank" rel="noreferrer noopener" style={{ color: '#E8EAED' }}>report</a></>}
-                </div>
-              );
-            })}
-          </li>
+          <div key={file.sha256} className="fc-row" role="row" style={{ gridTemplateColumns: columns }}>
+            <div role="cell" className="fc-file">
+              <div className="fc-name">{file.name}</div>
+              <code title={file.sha256}>{file.sha256.slice(0, 20)}…</code>
+            </div>
+            {services.map((service) => <div role="cell" key={service}><ServiceResult result={file.results?.[service]} /></div>)}
+          </div>
         ))}
-      </ul>
+      </div>
     </section>
   );
 }
@@ -150,13 +187,15 @@ export function KeySignals({ detail, onOpen }) {
   const threats = metrics.iocs?.threats ?? 0;
   const count = (value) => formatNumber(value ?? 0, 0);
   return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
     <div style={grid(190)}>
       <Stat label="Attack signatures" value={count(cves)} color={cves ? '#E5484D' : '#FFFFFF'} note={cves ? (metrics.cve_matches.top_cves || [])[0] : 'No built-in CVE signature matched'} onClick={() => onOpen('cve_matches')} />
       <Stat label="Malware file check" value={fileCheck.value} color={fileCheck.tone === 'muted' ? '#FFFFFF' : TONE[fileCheck.tone]} note={fileCheck.note} onClick={() => onOpen('artifacts')} />
       <Stat label="Threat lists and intel" value={intel.checked ? count(threats) : '—'} color={threats ? '#E5484D' : '#FFFFFF'} note={intel.short} onClick={() => onOpen('iocs')} />
       <Stat label="HTTP requests" value={count(seen.http_requests)} note={seen.local_http_requests ? `plus ${count(seen.local_http_requests)} from PALANTIR itself` : 'Unencrypted HTTP only'} onClick={() => onOpen('http', 'all')} />
       <Stat label="Rebuilt files" value={count(seen.files_recovered)} color={seen.files_recovered ? '#C6FF00' : '#FFFFFF'} note="Downloadable from HTTP transfers" onClick={() => onOpen('http', 'files')} />
-      <p style={{ ...MUTED, margin: 0, gridColumn: '1 / -1' }}>{intel.text}</p>
+    </div>
+      <p style={{ ...MUTED, margin: 0 }}>{intel.text}</p>
     </div>
   );
 }

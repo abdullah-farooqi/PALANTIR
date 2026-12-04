@@ -13,6 +13,9 @@ class MonitoredNode(Base):
     hostname = Column(String, nullable=False, index=True)
     collector_url = Column(String, nullable=True)
     capabilities = Column(JSONB, nullable=True)
+    # Packet history this host keeps, set in Settings; None means the default (15 minutes, 300 MB).
+    pcap_history_minutes = Column(Integer, nullable=True)
+    pcap_max_size_mb = Column(Integer, nullable=True)
     os_type = Column(String, nullable=False, default="linux")
     active = Column(Boolean, nullable=False, default=True)
     context_count = Column(Integer, nullable=True)

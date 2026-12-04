@@ -1,3 +1,4 @@
+import { useRecentChanges } from '../../hooks/useRecentChanges';
 import { useEffect, useRef, useState } from 'react';
 import { Box, Chips, Empty, ErrorLine } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
@@ -25,6 +26,8 @@ const SECTIONS = [
 
 export default function InventoryTab({ node, state, section, setSection, onBack, onChangeView, onToast, onRefresh, onPivot }) {
   const [filter, setFilter] = useState('');
+  // A container or VM the host has just confirmed it changed shows its new state at once.
+  const recent = useRecentChanges();
 
   // Workload Lifecycle Action Modals
   const [pendingContainerAction, setPendingContainerAction] = useState(null);
@@ -64,13 +67,16 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
     try {
       if (action === 'stop') {
         await api.stopContainer(node.id, targetId, 10);
-        onToast && onToast(`Stop of ${targetName} accepted by the host. The list updates with the next collection.`);
+        recent.mark(targetId, 'exited');
+        onToast && onToast(`${targetName} stopped.`);
       } else if (action === 'start') {
         await api.startContainer(node.id, targetId);
-        onToast && onToast(`Start of ${targetName} accepted by the host. The list updates with the next collection.`);
+        recent.mark(targetId, 'running');
+        onToast && onToast(`${targetName} started.`);
       } else if (action === 'restart') {
         await api.restartContainer(node.id, targetId, 10);
-        onToast && onToast(`Restart of ${targetName} accepted by the host. The list updates with the next collection.`);
+        recent.mark(targetId, 'running');
+        onToast && onToast(`${targetName} restarted.`);
       }
       setPendingContainerAction(null);
       if (onRefresh) onRefresh();
@@ -92,13 +98,16 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
     try {
       if (action === 'stop') {
         await api.stopVm(node.id, targetId, forceVm);
-        onToast && onToast(`Virtual machine ${targetName} stopped`);
+        recent.mark(targetId, forceVm ? 'shut off' : 'shutting down');
+        onToast && onToast(forceVm ? `${targetName} powered off.` : `Shutdown signal sent to ${targetName}. It shuts down when the guest has finished.`);
       } else if (action === 'start') {
         await api.startVm(node.id, targetId);
-        onToast && onToast(`Start request for ${targetName} accepted. The list updates with the next collection.`);
+        recent.mark(targetId, 'running');
+        onToast && onToast(`${targetName} started.`);
       } else if (action === 'restart') {
         await api.restartVm(node.id, targetId, forceVm);
-        onToast && onToast(forceVm ? `Reset of ${targetName} accepted.` : `Reboot request sent to ${targetName}. The guest decides when to reboot.`);
+        recent.mark(targetId, 'running');
+        onToast && onToast(forceVm ? `${targetName} was reset.` : `Reboot signal sent to ${targetName}. The guest decides when to reboot.`);
       }
       setPendingVmAction(null);
       if (onRefresh) onRefresh();
@@ -202,6 +211,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
             <Containers
               latest={latest}
               filter={filter}
+              overrideOf={(id) => recent.current(id, state.updatedAt)}
               onActionContainer={(act) => setPendingContainerAction(act)}
               onViewLogs={handleOpenLogs}
             />
@@ -210,6 +220,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
             <Vms
               latest={latest}
               filter={filter}
+              overrideOf={(id) => recent.current(id, state.updatedAt)}
               onActionVm={(act) => {
                 setPendingVmAction(act);
                 setForceVm(false);

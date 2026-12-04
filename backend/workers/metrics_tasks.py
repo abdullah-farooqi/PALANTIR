@@ -1,8 +1,9 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from core.config import settings
 from workers.celery_app import celery_app
 from services.metrics import MetricsService
 from core.database import get_sync_session
@@ -14,6 +15,13 @@ from services.task_heartbeats import record_task_finish
 logger = logging.getLogger(__name__)
 
 NODE_COLLECTION_TIMEOUT_SECONDS = 55
+# Hosts that answered recently are polled every interval and must answer quickly. Hosts that did not are retried
+# at most once a minute with a short timeout, so one offline host can no longer hold every other host's next poll
+# back for the length of its own timeout.
+FAST_NODE_TIMEOUT_SECONDS = 20
+SLOW_NODE_TIMEOUT_SECONDS = 12
+SLOW_RETRY_SECONDS = 60
+SLOW_HEARTBEAT = "metrics_collection_offline_hosts"
 MAX_CONCURRENT_NODE_COLLECTIONS = 8
 HEARTBEAT = "metrics_collection"
 TICK_SLACK_SECONDS = 2.5  # beat ticks every 5 s, so a poll due "almost now" runs on this tick
@@ -22,7 +30,7 @@ TICK_SLACK_SECONDS = 2.5  # beat ticks every 5 s, so a poll due "almost now" run
 ABANDONED_POLL_SECONDS = 300
 
 
-async def _collect_one(node_id: int, hostname: str, collector_url: str | None) -> bool:
+async def _collect_one(node_id: int, hostname: str, collector_url: str | None, timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> bool:
     """Collect one node with its OWN database session so nodes cannot commit/rollback each other."""
     try:
         with get_sync_session() as node_session:
@@ -30,7 +38,7 @@ async def _collect_one(node_id: int, hostname: str, collector_url: str | None) -
             svc.use_collector(collector_url)
             reached = await asyncio.wait_for(
                 svc.collect_and_persist(node_id, node_session),
-                timeout=NODE_COLLECTION_TIMEOUT_SECONDS,
+                timeout=timeout,
             )
             if not reached:
                 logger.warning("Node %s (%s): host collector not reachable", node_id, hostname)
@@ -40,30 +48,31 @@ async def _collect_one(node_id: int, hostname: str, collector_url: str | None) -
         return False
 
 
-async def _collect_batch(batch: list[tuple[int, str, str | None]]) -> int:
+async def _collect_batch(batch: list[tuple[int, str, str | None]], timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> int:
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_NODE_COLLECTIONS)
 
     async def collect_one(item: tuple[int, str, str | None]):
         async with semaphore:
-            return await _collect_one(*item)
+            return await _collect_one(*item, timeout)
 
     results = await asyncio.gather(*(collect_one(item) for item in batch), return_exceptions=True)
     return sum(1 for result in results if result is not True)
 
 
-def claim_poll(session, now: datetime | None = None) -> bool:
+def claim_poll(session, now: datetime | None = None, name: str = HEARTBEAT, interval: float | None = None) -> bool:
     """Record a poll as started when the configured interval has passed and no poll is still running.
 
     The heartbeat row is locked, so ticks running on two workers at once never both start a poll.
     """
     now = now or datetime.now(timezone.utc)
     config = session.get(CollectionSettings, 1)
-    interval = config.interval_seconds if config else 60
+    if interval is None:
+        interval = config.interval_seconds if config else 60
     row = session.execute(
-        select(ServiceHeartbeat).where(ServiceHeartbeat.name == HEARTBEAT).with_for_update()
+        select(ServiceHeartbeat).where(ServiceHeartbeat.name == name).with_for_update()
     ).scalar_one_or_none()
     if row is None:
-        session.add(ServiceHeartbeat(name=HEARTBEAT, last_started_at=now, status="running"))
+        session.add(ServiceHeartbeat(name=name, last_started_at=now, status="running"))
         try:
             session.commit()
         except IntegrityError:  # another worker created it first and is polling
@@ -82,33 +91,51 @@ def claim_poll(session, now: datetime | None = None) -> bool:
     return True
 
 
+def _split_by_reachability(nodes, now: datetime):
+    """(answered recently, did not) as batches of (id, hostname, collector url)."""
+    cutoff = now - timedelta(seconds=settings.NODE_REACHABLE_SECONDS)
+    fast, slow = [], []
+    for node in nodes:
+        seen = node.last_seen_at
+        if seen is not None and seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        (fast if seen is not None and seen >= cutoff else slow).append((node.id, node.hostname, node.collector_url))
+    return fast, slow
+
+
 @celery_app.task(bind=True, max_retries=3, default_retry_delay=10)
 def collect_all_nodes(self):
-    """Poll the active fleet every collection_settings.interval_seconds with bounded DB concurrency."""
+    """Poll the active fleet every collection_settings.interval_seconds with bounded DB concurrency.
+
+    Hosts that answered recently are polled on that interval. Hosts that did not are retried once a minute with
+    a short timeout, in a poll of their own, so an offline host never delays the others.
+    """
     with get_sync_session() as session:
-        if not claim_poll(session):
-            return
-        failures = 0
-        try:
-            stmt = select(MonitoredNode).where(MonitoredNode.active == True).order_by(MonitoredNode.id)
-            nodes = session.execute(stmt).scalars().all()
-            total_nodes = len(nodes)
-
-            if total_nodes == 0:
-                record_task_finish(session, HEARTBEAT, failed=False)
-                return
-
-            batch = [(node.id, node.hostname, node.collector_url) for node in nodes]
-            session.commit()  # release the read transaction before the long-running collection
-            failures += asyncio.run(_collect_batch(batch))
-
-            record_task_finish(
-                session,
-                HEARTBEAT,
-                failed=failures > 0,
-                error_code="node_collection_failures" if failures else None,
-            )
-        except Exception:
-            session.rollback()
-            record_task_finish(session, HEARTBEAT, failed=True, error_code="task_failed")
-            raise
+        if claim_poll(session):
+            try:
+                nodes = session.execute(select(MonitoredNode).where(MonitoredNode.active == True).order_by(MonitoredNode.id)).scalars().all()  # noqa: E712
+                fast, _slow = _split_by_reachability(nodes, datetime.now(timezone.utc))
+                session.commit()  # release the read transaction before the long-running collection
+                failures = asyncio.run(_collect_batch(fast, FAST_NODE_TIMEOUT_SECONDS)) if fast else 0
+                record_task_finish(
+                    session,
+                    HEARTBEAT,
+                    failed=failures > 0,
+                    error_code="node_collection_failures" if failures else None,
+                )
+            except Exception:
+                session.rollback()
+                record_task_finish(session, HEARTBEAT, failed=True, error_code="task_failed")
+                raise
+        if claim_poll(session, name=SLOW_HEARTBEAT, interval=SLOW_RETRY_SECONDS):
+            try:
+                nodes = session.execute(select(MonitoredNode).where(MonitoredNode.active == True).order_by(MonitoredNode.id)).scalars().all()  # noqa: E712
+                _fast, slow = _split_by_reachability(nodes, datetime.now(timezone.utc))
+                session.commit()
+                if slow:
+                    asyncio.run(_collect_batch(slow, SLOW_NODE_TIMEOUT_SECONDS))
+                record_task_finish(session, SLOW_HEARTBEAT)
+            except Exception:
+                session.rollback()
+                record_task_finish(session, SLOW_HEARTBEAT, failed=True, error_code="task_failed")
+                raise

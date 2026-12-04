@@ -187,3 +187,15 @@ test('a socket without a PID says why: kernel-held, hidden by permissions, or si
   assert.equal(ownerGap({ state: 'LISTEN' }, 50).text, 'hidden');
   assert.equal(ownerGap({ state: 'LISTEN' }, 0).text, '—');
 });
+
+test('failures are described in words a person can act on, and an unanswered server is its own message', async () => {
+  const { describeFailure, DOWN_MESSAGE } = await import('../src/lib/connection.js');
+  assert.equal(describeFailure(0), DOWN_MESSAGE);
+  assert.match(describeFailure(401), /token is missing or wrong/);
+  assert.match(describeFailure(403), /admin role/);
+  assert.equal(describeFailure(403, 'Only an admin can do that.'), 'Only an admin can do that.');
+  assert.match(describeFailure(502, 'Failed to read capture status.'), /collector is running/);
+  assert.match(describeFailure(503), /database, queue or workers/);
+  assert.match(describeFailure(500), /log has the details/);
+  assert.match(describeFailure(429), /Wait a moment/);
+});

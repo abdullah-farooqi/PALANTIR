@@ -162,7 +162,9 @@ RATE_SAMPLE_SECONDS = max(2.0, float(os.getenv("RATE_SAMPLE_SECONDS", "5")))   #
 PID_REUSE_TOLERANCE_SECONDS = 5.0                                              # create_time jitter vs. PID reuse
 
 
-CATEGORY_REFRESH_SECONDS = min(300.0, max(5.0, float(os.getenv("CATEGORY_REFRESH_SECONDS", "60"))))
+# How long a collected category is reused. It must stay below the master's polling interval (10 s at the fastest),
+# otherwise the master is handed the same readings again and the screen shows old values as new.
+CATEGORY_REFRESH_SECONDS = min(300.0, max(5.0, float(os.getenv("CATEGORY_REFRESH_SECONDS", "5"))))
 
 
 CATEGORY_TIMEOUT_SECONDS = min(10.0, max(0.5, float(os.getenv("CATEGORY_TIMEOUT_SECONDS", "4"))))
@@ -196,10 +198,11 @@ PCAP_SNAPLEN = int(os.getenv("PCAP_SNAPLEN", "262144"))
 PCAP_ROTATION_SECONDS = int(os.getenv("PCAP_ROTATION_SECONDS", "60"))
 
 
-PCAP_HISTORY_SECONDS = int(os.getenv("PCAP_HISTORY_SECONDS", "3600"))
+PCAP_HISTORY_SECONDS = int(os.getenv("PCAP_HISTORY_SECONDS", "900"))
 
 
-PCAP_FULL_SECONDS = min(PCAP_HISTORY_SECONDS, int(os.getenv("PCAP_FULL_SECONDS", "300")))
+# Everything in the window stays in full detail; the oldest minutes are trimmed early only when the size cap is reached.
+PCAP_FULL_SECONDS = min(PCAP_HISTORY_SECONDS, int(os.getenv("PCAP_FULL_SECONDS", str(PCAP_HISTORY_SECONDS))))
 
 
 PCAP_TRIM_ENABLED = os.getenv("PCAP_TRIM_ENABLED", "1") != "0"

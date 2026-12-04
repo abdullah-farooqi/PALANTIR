@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The documented install is "curl ... | sudo bash": the script must run to its end when piped,
+# The documented install is "curl ... | bash": the script must run to its end when piped,
 # and take answers from the terminal only. DRY_RUN prints the docker command instead of running it;
 # docker, sysctl and iptables are stand-ins, so nothing on this machine is touched.
 set -u

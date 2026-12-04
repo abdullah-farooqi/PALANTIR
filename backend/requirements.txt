@@ -10,6 +10,7 @@ psycopg[binary]>=3.1.18
 celery>=5.3.6
 redis>=5.0.3
 packaging>=23.0  # kombu's redis transport imports it but does not declare it
+opentelemetry-api<1.46  # fastapi's tracing hook calls the logs API the way it was before 1.46, which breaks every request; drop the cap once fastapi follows
 
 # PCAP Analysis
 scapy>=2.5.0,<3.0.0

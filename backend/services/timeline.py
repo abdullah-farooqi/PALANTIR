@@ -229,12 +229,16 @@ def _nearest(column, anchor: datetime):
 
 
 async def build_timeline(session, investigation: AgentInvestigation, *, now: datetime | None = None,
-                         before_minutes: int = BEFORE_MINUTES, after_minutes: int = AFTER_MINUTES) -> dict[str, Any]:
+                         before_minutes: int = BEFORE_MINUTES, after_minutes: int = AFTER_MINUTES,
+                         anchor_at: datetime | None = None) -> dict[str, Any]:
+    """``anchor_at`` centres the window on a moment of the caller's choice (a capture) instead of the trigger."""
     now = now or datetime.now(timezone.utc)
     node_id = investigation.node_id
     trigger = None
     anchor = investigation.queued_at or investigation.started_at or now
-    if investigation.trigger_type in ("alert", "anomaly") and investigation.trigger_id:
+    if anchor_at is not None:
+        anchor = anchor_at
+    elif investigation.trigger_type in ("alert", "anomaly") and investigation.trigger_id:
         model = AlertEvent if investigation.trigger_type == "alert" else AnomalyEvent
         trigger = (await _execute(session, select(model).where(
             model.id == investigation.trigger_id, model.node_id == node_id))).scalar_one_or_none()
@@ -337,7 +341,8 @@ async def build_timeline(session, investigation: AgentInvestigation, *, now: dat
         "schema_version": 1,
         "investigation_id": investigation.id,
         "anchor": anchor.isoformat(),
-        "anchor_kind": investigation.trigger_type if trigger is not None else "investigation start",
+        "node_id": node_id,
+        "anchor_kind": investigation.trigger_type if trigger is not None else ("capture" if anchor_at is not None else "investigation start"),
         "window": {"start": start.isoformat(), "end": end.isoformat(),
                    "complete": now >= anchor + timedelta(minutes=after_minutes)},
         "events": events,

@@ -1,82 +1,56 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
-import { useDebounced } from '../../hooks/useDebounced';
 import { useHashRoute } from '../../hooks/useHashRoute';
-import { evidenceHash, filterInvestigations, parseEvidenceRoute, pickInvestigation } from '../../lib/analysis';
-import { Empty, ErrorLine, Spinner } from '../ui/ui';
+import { evidenceHash, parseEvidenceRoute } from '../../lib/analysis';
+import { Empty, Spinner } from '../ui/ui';
+import ErrorPanel from '../ui/ErrorPanel';
 import EvidenceWorkspace from './EvidenceWorkspace';
-import InvestigationPicker from './InvestigationPicker';
+import HostPicker from './HostPicker';
 
-// Network Evidence: one investigation at a time, split into tabs.
-export default function EvidencePage({ onOpenInvestigations, refreshMs, onPivot }) {
-  const [includeEmpty, setIncludeEmpty] = useState(false);
-  const [search, setSearch] = useState('');
-  const query = useDebounced(search.trim(), 300);
-  // The server searches, so older investigations are found however many newer ones exist.
-  const state = usePolling(
-    () => api.searchInvestigations({ limit: 500, has_evidence: includeEmpty || query ? undefined : true, q: query || undefined }),
-    [includeEmpty, Boolean(query)],
-    refreshMs,
-    true,
-  );
-  const investigations = state.data?.items || [];
-  const { refresh } = state;
-  useEffect(() => { refresh(); }, [query, refresh]);
-  const shown = filterInvestigations(investigations, search);
-  // A shared link opens that investigation and tab; choosing one here updates the address, so Back and refresh work.
+// Network Evidence: one host at a time, split into tabs. Captures and their analysis describe the host,
+// whoever asked for them; alerts and anomalies open investigations that point at the same evidence.
+export default function EvidencePage({ nodeId, fromHost = false, onOpenHost, onBack, onOpenInvestigations, refreshMs, onPivot }) {
+  const nodes = usePolling(() => api.listNodes(), [], 0, true);
+  const hosts = (Array.isArray(nodes.data) ? nodes.data : nodes.data?.items || []).filter((host) => host.active && host.collector_url);
+  // A shared link opens that host and tab; choosing a host here updates the address, so Back and refresh work.
   const [hash, setHash] = useHashRoute();
-  const route = parseEvidenceRoute(hash) || { inv: null, evidence: null, stage: null };
-  const [selectedId, setSelectedId] = useState(route.inv);
-  useEffect(() => { if (route.inv && route.inv !== selectedId) setSelectedId(route.inv); }, [route.inv]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [kept, setKept] = useState(null);
-  const listed = investigations.find((item) => item.id === selectedId) || null;
-  // A link can name an investigation without captures, or one older than the list: look it up by number.
-  const lookup = usePolling(() => api.searchInvestigations({ q: String(selectedId), limit: 5 }), [selectedId], refreshMs, Boolean(route.inv) && !listed);
-  const found = listed || (route.inv === selectedId ? lookup.data?.items?.find((item) => item.id === selectedId) : null) || null;
-  const choose = (id) => { setSelectedId(id); setHash(evidenceHash({ inv: id })); };
-  useEffect(() => { if (found) setKept(found); }, [found]);
-  const searching = Boolean(search.trim());
-  useEffect(() => {
-    // Choose one only when none is open. After that the person's choice stays, even while the list
-    // reloads (a stale or empty search result must not switch it or close the picker).
-    if (state.loading || selectedId != null) return;
-    const next = pickInvestigation(investigations, selectedId);
-    if (next !== selectedId) setSelectedId(next);
-  }, [investigations, selectedId, state.loading]);
-  const selected = found || (selectedId != null && kept?.id === selectedId ? kept : null);
+  const route = parseEvidenceRoute(hash) || { host: null, evidence: null, stage: null };
+  const [selectedId, setSelectedId] = useState(route.host ?? nodeId ?? null);
+  useEffect(() => { if (route.host && route.host !== selectedId) setSelectedId(route.host); }, [route.host]); // eslint-disable-line react-hooks/exhaustive-deps
+  const selected = hosts.find((host) => host.id === selectedId) || (nodes.data && selectedId == null ? hosts[0] : null) || null;
+  const choose = (id) => { setSelectedId(id); setHash(evidenceHash({ host: id })); };
 
-  // Only before anything has been shown: a reload while searching must not replace the open picker.
-  if (state.loading && !state.data && !kept) return <Empty><Spinner /> loading investigations…</Empty>;
+  if (nodes.loading && !nodes.data) return <Empty><Spinner /> loading hosts…</Empty>;
+  if (nodes.error && !nodes.data) {
+    return <ErrorPanel title="The list of hosts could not be loaded" onRetry={nodes.refresh}><p>{nodes.error}</p></ErrorPanel>;
+  }
+  if (hosts.length === 0) return <div className="ev-empty"><Empty>No host with a collector is registered yet. Add a host to see its network evidence.</Empty></div>;
+  if (!selected) {
+    return (
+      <div className="ev-empty">
+        <Empty>Host #{selectedId} is not available here. It may be deactivated or have no collector.</Empty>
+        <div className="ev-actions" style={{ justifyContent: 'center', marginTop: 10 }}>
+          <button type="button" className="btn sm" onClick={() => choose(hosts[0].id)}>Open {hosts[0].hostname}</button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="ev-page">
-      {state.error && <ErrorLine>{state.error}</ErrorLine>}
-      {selected ? (
-        <EvidenceWorkspace
-          key={selected.id}
-          investigation={selected}
-          route={route.inv === selected.id ? route : null}
-          onRoute={(next) => setHash(evidenceHash({ inv: selected.id, evidence: next.evidence ?? route.evidence, stage: next.stage }))}
-          refreshMs={refreshMs}
-          onPivot={onPivot}
-          onOpenInvestigations={onOpenInvestigations}
-          picker={(
-            <InvestigationPicker
-              current={selected} items={investigations} shown={shown}
-              search={search} onSearch={setSearch} includeEmpty={includeEmpty} onIncludeEmpty={setIncludeEmpty} onSelect={choose}
-            />
-          )}
-        />
-      ) : (
-        <div className="ev-empty">
-          <Empty>{search.trim() ? 'No investigation matches your search.' : 'No investigation has a capture yet. Take a snapshot from an investigation to see its network evidence here.'}</Empty>
-          <div className="ev-actions" style={{ justifyContent: 'center', marginTop: 10 }}>
-            {searching && <button type="button" className="btn sm" onClick={() => setSearch('')}>Clear search</button>}
-            {!includeEmpty && <button type="button" className="btn sm" onClick={() => setIncludeEmpty(true)}>Show investigations without captures</button>}
-            {onOpenInvestigations && <button type="button" className="btn sm" onClick={onOpenInvestigations}>Open Investigations</button>}
-          </div>
-        </div>
-      )}
+      <EvidenceWorkspace
+        key={selected.id}
+        host={selected}
+        route={route.host === selected.id ? route : null}
+        onRoute={(next) => setHash(evidenceHash({ host: selected.id, evidence: next.evidence ?? route.evidence, stage: next.stage }))}
+        refreshMs={refreshMs}
+        onPivot={onPivot}
+        onBack={onBack}
+        onOpenHost={onOpenHost}
+        onOpenInvestigations={onOpenInvestigations}
+        // Opened from a host's own tab, the host is already chosen; from the sidebar the page offers every host.
+        picker={fromHost ? null : <HostPicker current={selected} hosts={hosts} onSelect={choose} />}
+      />
     </div>
   );
 }
