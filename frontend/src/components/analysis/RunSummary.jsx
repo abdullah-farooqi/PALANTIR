@@ -28,21 +28,36 @@ export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
   );
 }
 
+const BANDS = [['Low', 0, 25, '#4a515b'], ['Medium', 25, 50, '#F5A524'], ['High', 50, 75, '#E5484D'], ['Critical', 75, 100, '#B4232A']];
+
+// The verdict in one strip: the score, what it means, and where it sits on the scale.
 export function RiskSummary({ detail }) {
   const severity = detail?.severity;
   const color = SEVERITY[severity?.overall_severity] || '#8B93A0';
   const score = severity?.hero_score;
+  const marker = Number.isFinite(Number(score)) ? Math.max(0, Math.min(100, Number(score))) : null;
   return (
-    <section aria-label="Risk summary" style={{ ...PANEL, borderLeft: `4px solid ${color}`, display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
-      <div style={{ textAlign: 'center', minWidth: 92 }}>
-        <div style={{ ...MONO, fontSize: 36, fontWeight: 600, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</div>
-        <div style={MUTED}>risk out of 100</div>
-      </div>
-      <div style={{ flex: 1, minWidth: 220 }}>
-        <span style={{ ...MONO, fontSize: 12, fontWeight: 600, padding: '2px 8px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', }}>
+    <section aria-label="Risk summary" style={{ ...PANEL, borderLeft: `4px solid ${color}`, display: 'flex', gap: 24, alignItems: 'center', flexWrap: 'wrap', padding: '16px 20px' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+        <span style={{ ...MONO, fontSize: 40, fontWeight: 600, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</span>
+        <span style={MUTED}>/ 100 risk</span>
+        <span style={{ ...MONO, marginLeft: 8, fontSize: 12, fontWeight: 600, padding: '3px 9px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', textTransform: 'capitalize' }}>
           {severity?.overall_severity || 'not scored'}
         </span>
-        <p style={{ margin: '8px 0 0', color: '#E8EAED', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
+      </div>
+      <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+        <p style={{ margin: 0, color: '#E8EAED', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
+        {marker !== null && (
+          <div role="img" aria-label={`Risk ${marker} out of 100`} style={{ marginTop: 10 }}>
+            <div style={{ position: 'relative', display: 'flex', height: 8, gap: 2 }}>
+              {BANDS.map(([name, from, to, band]) => <span key={name} style={{ flex: to - from, background: band, opacity: 0.55, borderRadius: 2 }} />)}
+              <span style={{ position: 'absolute', top: -4, bottom: -4, left: `${marker}%`, width: 3, marginLeft: -1, background: '#FFFFFF', borderRadius: 1 }} />
+            </div>
+            <div style={{ display: 'flex', marginTop: 4, ...MUTED }}>
+              {BANDS.map(([name, from, to]) => <span key={name} style={{ flex: to - from }}>{name}</span>)}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

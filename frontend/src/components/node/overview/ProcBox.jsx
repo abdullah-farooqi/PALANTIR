@@ -6,6 +6,7 @@ import { formatBytes, formatNumber } from '../../../lib/format';
 import { api } from '../../../api';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import { clickable } from '../../../lib/a11y';
+import { useRecentChanges } from '../../../hooks/useRecentChanges';
 
 // Helper for mapping numeric UIDs to clean usernames
 const mapUsername = (user) => {
@@ -59,8 +60,10 @@ const renderStateBadge = (stateStr) => {
 
 const cpuText = (cpu) => (cpu === null || cpu === undefined ? '—' : `${cpu > 0 && cpu < 0.1 ? cpu.toFixed(2) : formatNumber(cpu, 1)}%`);
 
-export function ProcBox({ data, nodeId, onToast, onRefresh }) {
+export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
   const proc = useMemo(() => processSummary(data.latest), [data.latest]);
+  // A process the host has just confirmed it terminated leaves the list at once, not at the next collection.
+  const recent = useRecentChanges();
   const [mode, setMode] = useState('tree');
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState(new Set());
@@ -77,8 +80,9 @@ export function ProcBox({ data, nodeId, onToast, onRefresh }) {
     });
   };
 
-  const hostProcList = proc.host;
-  const tree = useMemo(() => processTree(proc.host, collapsed), [proc.host, collapsed]);
+  const hostProcList = useMemo(() => proc.host.filter((p) => recent.current(p.pid, updatedAt) !== 'gone'), [proc.host, recent, updatedAt]);
+  const hiddenCount = proc.host.length - hostProcList.length;
+  const tree = useMemo(() => processTree(hostProcList, collapsed), [hostProcList, collapsed]);
 
   const askKill = (r) => {
     const parent = tree.byPid.get(r.ppid);
@@ -86,7 +90,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh }) {
     setPendingKill({ ...r, parent, descendants: descendantsOf(r.pid, tree.kids) });
   };
 
-  const totalProcCount = proc.count ?? proc.host.length;
+  const totalProcCount = Math.max(0, (proc.count ?? proc.host.length) - hiddenCount);
   const oomKillsCount = Object.values(proc.oom || {}).reduce((a, b) => a + (Number(b) || 0), 0);
 
   const terminateCol = {
@@ -258,7 +262,9 @@ export function ProcBox({ data, nodeId, onToast, onRefresh }) {
       const res = await api.killProcess(nodeId, target.pid, killSignal, killTree);
       const count = res?.descendants_signaled;
       const extra = !killTree ? '' : typeof count === 'number' ? ` and ${count} descendant processes` : ' (the host did not confirm its descendants; update the collector)';
-      if (onToast) onToast(`${killSignal} sent to ${target.name} (PID ${target.pid})${extra}. They leave the list once the host reports them gone.`);
+      if (onToast) onToast(`${killSignal} sent to ${target.name} (PID ${target.pid})${extra}. They are removed from the list.`);
+      const leaving = [target.pid, ...(killTree ? (target.descendants || []).map((d) => (typeof d === 'object' ? d.pid : d)) : [])];
+      recent.mark(leaving, 'gone');
       setPendingKill(null);
       if (onRefresh) onRefresh();
     } catch (err) {

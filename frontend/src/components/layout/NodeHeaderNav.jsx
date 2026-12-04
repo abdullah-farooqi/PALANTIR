@@ -9,7 +9,8 @@ const TABS = [
   { key: 'pcap', label: 'Network Evidence' },
 ];
 
-export default function NodeHeaderNav({ node, currentView, onViewChange, onBack }) {
+// `picker` replaces the plain host name with a menu for switching host (Network Evidence).
+export default function NodeHeaderNav({ node, currentView, onViewChange, onBack, picker = null }) {
   const rawAddr = node?.collector_url ? node.collector_url.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '';
   const hostIp = rawAddr.endsWith(':20000') ? rawAddr.replace(':20000', '') : rawAddr;
 
@@ -29,9 +30,11 @@ export default function NodeHeaderNav({ node, currentView, onViewChange, onBack 
             </svg>
           </button>
         )}
-        <span className="node-header-hostname">
-          {node?.hostname || 'Host Details'}
-        </span>
+        {picker || (
+          <span className="node-header-hostname">
+            {node?.hostname || 'Host Details'}
+          </span>
+        )}
         {hostIp && (
           <span className="node-header-address">
             {hostIp}

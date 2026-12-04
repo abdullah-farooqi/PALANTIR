@@ -153,6 +153,7 @@ class AgentCollectorClient:
             "collector_version": envelope.get("collector_version"),
             "observed_at": envelope.get("collected_at"),
             "collected_at": envelope.get("collected_at"),
+            "served_at": envelope.get("served_at"),
             "status": legacy_status,
             "status_detail": status,
             "data": data,

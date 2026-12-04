@@ -167,6 +167,13 @@ function Dashboard() {
     changeView('overview');
   }, [changeView]);
 
+  // From Network Evidence back to one of the host's own tabs.
+  const openHostView = useCallback((hostId, nextView) => {
+    setSelectedId(hostId);
+    setScope('node');
+    changeView(nextView);
+  }, [changeView]);
+
   // ---- actions ----------------------------------------------------------------
   const onInvestigate = useCallback(async (type, id, existing, nodeId) => {
     if (existing) {
@@ -274,7 +281,7 @@ function Dashboard() {
   } else if (view === 'fleet-overview') {
     body = <FleetOverviewTab fleet={fleet} nodes={nodes} query={query} onSelectNode={selectNodeDetail} onChangeView={changeView} onShowHosts={showHosts} onSelectInvestigation={openInvestigation} onAddNode={() => setShowAdd(true)} canWrite={CAN_WRITE} refreshMs={refreshMs} onPivot={openPivot} />;
   } else if (view === 'pcap') {
-    body = <EvidencePage nodeId={selectedId} onOpenInvestigations={() => navigateShell('investigations')} refreshMs={refreshMs} onPivot={openPivot} />;
+    body = <EvidencePage nodeId={selectedId} fromHost={scope === 'node'} onOpenHost={openHostView} onBack={goBack} onOpenInvestigations={() => navigateShell('investigations')} refreshMs={refreshMs} onPivot={openPivot} />;
   } else if (view === 'agent') {
     body = <AgentChatbotTab onToast={notify} />;
   } else if (view === 'fleet') {

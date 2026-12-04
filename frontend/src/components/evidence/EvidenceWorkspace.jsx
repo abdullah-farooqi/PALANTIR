@@ -8,6 +8,7 @@ import { resultLimitMessages, trimNote } from '../../lib/analysis';
 import { runChoice } from '../../lib/snapshots';
 import { COLLECTION_SUBS, NEEDS_RUN, STAGE_FOR_TAB, TABS, TAB_FOR_STAGE, defaultSubs, locate, threatCount } from '../../lib/evidenceTabs';
 import { Badge, ErrorLine } from '../ui/ui';
+import NodeHeaderNav from '../layout/NodeHeaderNav';
 import ReRunAnalysisModal from '../analysis/ReRunAnalysisModal';
 import ArtifactQuarantineModal from '../analysis/ArtifactQuarantineModal';
 import AnalysisToast from '../analysis/AnalysisToast';
@@ -41,7 +42,7 @@ function download(blob, name) {
   URL.revokeObjectURL(url);
 }
 
-export default function EvidenceWorkspace({ host, picker, route, onRoute, refreshMs, onPivot, onOpenInvestigations }) {
+export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, route, onRoute, refreshMs, onPivot, onOpenInvestigations }) {
   const data = useEvidenceData(host, refreshMs);
   const { runs, selectedRun, selectedEvidence, detail, completeEvidence, isActiveRun, investigationId } = data;
   const origin = selectedEvidence?.origin ?? null;
@@ -196,29 +197,25 @@ export default function EvidenceWorkspace({ host, picker, route, onRoute, refres
 
   return (
     <section aria-label="Network evidence" className="ev-workspace">
-      <div className="node-header-nav ev-header">
-        <div className="node-header-identity">
-          {picker}
-          <span className="node-header-hostname">{host.hostname}</span>
-          <Badge tone={host.reachability === 'reachable' ? 'green' : host.reachability === 'stale' ? 'yellow' : 'red'}>{host.reachability || 'unknown'}</Badge>
-          <span className="node-header-address">{host.os_type}{origin ? ` · ${origin === 'host' ? 'taken by hand' : `for INV #${selectedEvidence.investigation_id} (${origin})`}` : ''}</span>
-        </div>
-        <div className="node-header-tabs" role="tablist" aria-label="Network evidence sections">
-          {TABS.map((item, index) => {
-            const active = tab === item.key;
-            return (
-              <button
-                key={item.key} id={`ev-tab-${item.key}`} ref={(node) => { tabButtons.current[item.key] = node; }}
-                type="button" role="tab" aria-selected={active} aria-controls="ev-panel" tabIndex={active ? 0 : -1}
-                className={`node-header-tab ${active ? 'active' : ''}`}
-                onClick={() => changeTab(item.key)} onKeyDown={(event) => onTabKey(event, index)}
-              >
-                {item.label}
-                {item.key === 'threats' && threats > 0 && <span className="ev-tab-count bad" title={`${threats} signature or threat-intelligence match${threats === 1 ? '' : 'es'}`}>{threats}</span>}
-              </button>
-            );
-          })}
-        </div>
+      <NodeHeaderNav
+        node={host} currentView="pcap" picker={picker} onBack={onBack}
+        onViewChange={(key) => { if (key !== 'pcap') onOpenHost?.(host.id, key); }}
+      />
+      <div className="ev-sections" role="tablist" aria-label="Network evidence sections">
+        {TABS.map((item, index) => {
+          const active = tab === item.key;
+          return (
+            <button
+              key={item.key} id={`ev-tab-${item.key}`} ref={(node) => { tabButtons.current[item.key] = node; }}
+              type="button" role="tab" aria-selected={active} aria-controls="ev-panel" tabIndex={active ? 0 : -1}
+              className={`chip-btn ${active ? 'on' : ''}`}
+              onClick={() => changeTab(item.key)} onKeyDown={(event) => onTabKey(event, index)}
+            >
+              {item.label}
+              {item.key === 'threats' && threats > 0 && <span className="ev-chip-count bad" title={`${threats} signature or threat-intelligence match${threats === 1 ? '' : 'es'}`}>{threats}</span>}
+            </button>
+          );
+        })}
       </div>
 
       {(runs.length > 0 || data.evidence.length > 0) && (

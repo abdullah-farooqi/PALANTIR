@@ -10,7 +10,7 @@ import HostPicker from './HostPicker';
 
 // Network Evidence: one host at a time, split into tabs. Captures and their analysis describe the host,
 // whoever asked for them; alerts and anomalies open investigations that point at the same evidence.
-export default function EvidencePage({ nodeId, onOpenInvestigations, refreshMs, onPivot }) {
+export default function EvidencePage({ nodeId, fromHost = false, onOpenHost, onBack, onOpenInvestigations, refreshMs, onPivot }) {
   const nodes = usePolling(() => api.listNodes(), [], 0, true);
   const hosts = (Array.isArray(nodes.data) ? nodes.data : nodes.data?.items || []).filter((host) => host.active && host.collector_url);
   // A shared link opens that host and tab; choosing a host here updates the address, so Back and refresh work.
@@ -45,8 +45,11 @@ export default function EvidencePage({ nodeId, onOpenInvestigations, refreshMs, 
         onRoute={(next) => setHash(evidenceHash({ host: selected.id, evidence: next.evidence ?? route.evidence, stage: next.stage }))}
         refreshMs={refreshMs}
         onPivot={onPivot}
+        onBack={onBack}
+        onOpenHost={onOpenHost}
         onOpenInvestigations={onOpenInvestigations}
-        picker={<HostPicker current={selected} hosts={hosts} onSelect={choose} />}
+        // Opened from a host's own tab, the host is already chosen; from the sidebar the page offers every host.
+        picker={fromHost ? null : <HostPicker current={selected} hosts={hosts} onSelect={choose} />}
       />
     </div>
   );

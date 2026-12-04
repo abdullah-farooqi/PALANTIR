@@ -176,3 +176,47 @@ def test_network_alert_values_take_the_busiest_real_interface_and_counted_half_o
     assert alert_values("storage", {"filesystems": [{"mountpoint": "/boot", "percent": 99},
                                                     {"mountpoint": "/", "percent": 46.3}]}, {}) == {
         "root_used_pct": 46.3, "max_disk_used_pct": 99.0}
+
+
+def test_hosts_that_answer_are_polled_apart_from_hosts_that_do_not():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    now = datetime.now(timezone.utc)
+    node = lambda ident, seen: SimpleNamespace(id=ident, hostname=f"h{ident}", collector_url=f"http://h{ident}", last_seen_at=seen)  # noqa: E731
+    fast, slow = metrics_tasks._split_by_reachability(
+        [node(1, now - timedelta(seconds=30)), node(2, now - timedelta(hours=1)), node(3, None)], now)
+    assert [item[0] for item in fast] == [1]
+    assert [item[0] for item in slow] == [2, 3]
+
+
+def test_the_offline_hosts_poll_does_not_hold_back_the_main_poll():
+    from datetime import datetime, timedelta, timezone
+    from core.database import get_sync_session
+    from models.service_heartbeat import ServiceHeartbeat
+
+    now = datetime.now(timezone.utc)
+    with get_sync_session() as session:
+        for name in (metrics_tasks.HEARTBEAT, metrics_tasks.SLOW_HEARTBEAT):
+            session.merge(ServiceHeartbeat(name=name, last_started_at=now - timedelta(seconds=40), last_completed_at=None, status="running"))
+        session.commit()
+        # The offline hosts' poll is still running (it can take 12 s per host), the main one finished long ago.
+        row = session.get(ServiceHeartbeat, metrics_tasks.HEARTBEAT)
+        row.last_completed_at = now - timedelta(seconds=39)
+        session.commit()
+        assert metrics_tasks.claim_poll(session, now, interval=10) is True
+        assert metrics_tasks.claim_poll(session, now, name=metrics_tasks.SLOW_HEARTBEAT, interval=60) is False
+
+
+def test_readings_are_stamped_with_when_they_were_taken_not_when_they_were_fetched():
+    from datetime import datetime, timedelta, timezone
+    from services.metrics import _data_time
+
+    now = datetime(2026, 12, 4, 12, 0, 0, tzinfo=timezone.utc)
+    # Taken 40 s before the collector answered, on a collector whose clock is an hour fast: still 40 s old here.
+    stale = {"collected_at": "2026-12-04T13:00:00Z", "served_at": "2026-12-04T13:00:40Z"}
+    assert _data_time(stale, now) == now - timedelta(seconds=40)
+    assert _data_time({"collected_at": "2026-12-04T13:00:40Z", "served_at": "2026-12-04T13:00:40Z"}, now) == now
+    assert _data_time({"collected_at": "2026-12-04T13:00:00Z"}, now) == now  # an older collector: taken as fresh
+    assert _data_time({"collected_at": "not a time", "served_at": "2026-12-04T13:00:40Z"}, now) == now
+    assert _data_time({"collected_at": "2026-12-04T13:00:40Z", "served_at": "2026-12-04T13:00:00Z"}, now) == now  # never in the future

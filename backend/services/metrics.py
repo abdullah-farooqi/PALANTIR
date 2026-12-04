@@ -151,6 +151,23 @@ def top_processes_from_payload(data: Dict[str, Any], limit: int = 25) -> Optiona
     return cleaned[:limit]
 
 
+def _data_time(payload: Dict[str, Any], now: Optional[datetime] = None) -> datetime:
+    """When the readings in ``payload`` were taken, on this machine's clock.
+
+    A collector reuses a category for a few seconds, so a snapshot can hold readings older than the poll that fetched
+    it. The age comes from the collector's own two timestamps, so a host whose clock is off still gets the right age.
+    Without them (older collectors) the readings are taken as fresh.
+    """
+    now = now or datetime.now(timezone.utc)
+    try:
+        taken = datetime.fromisoformat(str(payload["collected_at"]).replace("Z", "+00:00"))
+        served = datetime.fromisoformat(str(payload["served_at"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError):
+        return now
+    age = (served - taken).total_seconds()
+    return now - timedelta(seconds=age) if 0 <= age <= 3600 else now
+
+
 class MetricsService:
     """
     Pull flow - business logic for metric collection.
@@ -367,7 +384,7 @@ class MetricsService:
             elif category == "processes":
                 top_processes = top_processes_from_payload(payload_data)
 
-            collected_at = datetime.now(timezone.utc)
+            collected_at = _data_time(payload)
             if floor is not None and floor > collected_at:
                 collected_at = floor
             session.add(MetricSnapshot(

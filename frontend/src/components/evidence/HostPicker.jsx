@@ -26,8 +26,9 @@ export default function HostPicker({ current, hosts, onSelect }) {
   return (
     <div className="ev-picker" ref={root}>
       <button ref={button} type="button" className="ev-picker-button" aria-expanded={open} aria-controls="ev-picker-panel" onClick={() => setOpen((value) => !value)}>
+        <i aria-hidden="true" className={`ev-dot-host ${REACH[current.reachability] || ''}`} />
         <span className="ev-picker-id">{current.hostname}</span>
-        <ChevronDown size={14} aria-hidden="true" />
+        <ChevronDown size={16} aria-hidden="true" />
         <span className="sr-only">Change host</span>
       </button>
       {open && (
@@ -44,7 +45,7 @@ export default function HostPicker({ current, hosts, onSelect }) {
                 <button type="button" aria-current={host.id === current.id ? 'true' : undefined} className={`ev-picker-item ${host.id === current.id ? 'active' : ''}`} onClick={() => { onSelect(host.id); setOpen(false); setSearch(''); }}>
                   <span className="ev-picker-row">
                     <span className="ev-picker-host">{host.hostname}</span>
-                    <span className={`ev-reach ${REACH[host.reachability] || ''}`}>{host.reachability || 'unknown'}</span>
+                    <span className={`ev-reach ${REACH[host.reachability] || ''}`}><i aria-hidden="true" className={`ev-dot-host ${REACH[host.reachability] || ''}`} />{host.reachability || 'unknown'}</span>
                   </span>
                   <span className="ev-picker-meta">{host.os_type}</span>
                 </button>

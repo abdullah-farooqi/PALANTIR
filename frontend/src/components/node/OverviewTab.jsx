@@ -28,7 +28,7 @@ export default function OverviewTab({ node, state, range, setRange, onBack, onCh
           </div>
         </div>
         <div className="a-net"><NetBox data={data} /></div>
-        <ProcBox data={data} nodeId={node?.id} onToast={onToast} onRefresh={onRefresh} />
+        <ProcBox data={data} nodeId={node?.id} onToast={onToast} onRefresh={onRefresh} updatedAt={state.updatedAt} />
       </div>
     </>
   );
