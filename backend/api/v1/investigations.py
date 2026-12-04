@@ -120,8 +120,12 @@ class InvestigationEvidenceItem(BaseModel):
     # Present when older traffic was cut to fit the host's history (per-connection totals omitted here).
     trim: Optional[Dict[str, Any]] = None
     dropped_packets: Optional[int] = None
-    # The files of one snapshot share this id; the page groups them under one heading.
+    # One snapshot reaches the master as several files. "combined" is the one merged capture that is analysed;
+    # the others are its parts. snapshot_files counts the parts, so a lone file reads as 1.
     snapshot_id: Optional[str] = None
+    combined: bool = False
+    part_of_combined: bool = False
+    snapshot_files: int = 1
 
 
 class InvestigationEvidenceResponse(BaseModel):
@@ -375,10 +379,23 @@ async def list_investigation_evidence(
         for run in run_rows:
             latest_runs.setdefault(run.evidence_id, run)
 
+    parts_per_snapshot: dict[str, int] = {}
+    combined_snapshots: set[str] = set()
+    for row in rows:
+        if not row.capture_snapshot_id:
+            continue
+        if row.evidence_type == "pcap_snapshot":
+            combined_snapshots.add(row.capture_snapshot_id)
+        else:
+            parts_per_snapshot[row.capture_snapshot_id] = parts_per_snapshot.get(row.capture_snapshot_id, 0) + 1
     items: list[dict[str, Any]] = []
     for row in rows:
         analysis = latest_runs.get(row.id)
         items.append({
+            "snapshot_id": row.capture_snapshot_id,
+            "combined": row.evidence_type == "pcap_snapshot",
+            "part_of_combined": row.evidence_type != "pcap_snapshot" and row.capture_snapshot_id in combined_snapshots,
+            "snapshot_files": parts_per_snapshot.get(row.capture_snapshot_id, 1) if row.capture_snapshot_id else 1,
             "file_id": row.id,
             "evidence_type": row.evidence_type,
             "collector_file_id": row.collector_file_id,
@@ -411,9 +428,31 @@ async def list_investigation_evidence(
             "analysis_error_message": _safe_evidence_error(analysis.error_message) if analysis else None,
             "trim": {k: v for k, v in row.capture_trim.items() if k != "connections"} if row.capture_trim else None,
             "dropped_packets": row.capture_dropped_packets,
-            "snapshot_id": row.capture_snapshot_id,
         })
     return {"schema_version": 1, "investigation_id": investigation_id, "items": items}
+
+
+@router.post("/{investigation_id}/snapshots/{snapshot_id}/combine", status_code=status.HTTP_202_ACCEPTED)
+async def combine_snapshot(
+    investigation_id: int = Path(..., ge=1),
+    snapshot_id: str = Path(..., pattern=r"^[0-9a-f]{32}$"),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_admin),
+) -> dict[str, Any]:
+    """Merge a snapshot's files into one capture and analyse it once (for snapshots taken before this existed)."""
+    files = (await session.execute(
+        select(func.count(InvestigationEvidence.id)).where(
+            InvestigationEvidence.investigation_id == investigation_id,
+            InvestigationEvidence.capture_snapshot_id == snapshot_id,
+            InvestigationEvidence.evidence_type != "pcap_snapshot",
+        )
+    )).scalar_one()
+    if not files:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Snapshot not found in this investigation")
+    from workers.pcap_tasks import merge_snapshot_task
+
+    merge_snapshot_task.delay(investigation_id, snapshot_id)
+    return {"status": "queued", "snapshot_id": snapshot_id, "files": files}
 
 
 @router.post("/{investigation_id}/evidence/capture", status_code=status.HTTP_202_ACCEPTED)
@@ -1184,7 +1223,7 @@ async def trigger_pcap_analysis_endpoint(
 
     if (
         ev.status != "complete"
-        or ev.evidence_type != "pcap_collection"
+        or ev.evidence_type not in ("pcap_collection", "pcap_snapshot")
         or not _evidence_download_available(ev)
     ):
         raise HTTPException(

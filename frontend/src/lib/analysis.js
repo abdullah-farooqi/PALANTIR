@@ -58,7 +58,7 @@ export function resultLimitMessages(limits) {
     limits?.artifacts_dropped && `${limits.artifacts_dropped} artifact record(s) were not stored (per-run ceiling)`,
     limits?.packets_over_connection_cap && `${limits.packets_over_connection_cap} packet(s) from connections beyond the per-run connection ceiling were not inspected`,
     limits?.capped_streams && `${limits.capped_streams} TCP stream(s) hit the memory ceiling and were only partly inspected`,
-    limits?.ooo_dropped_bytes && `${formatBytes(limits.ooo_dropped_bytes)} of data that came after a gap in a connection could not be placed and was left out (the gap is usually older traffic that was trimmed, or packets the capture missed)`,
+    limits?.ooo_dropped_bytes && `${formatBytes(limits.ooo_dropped_bytes)} of data that came after a gap in a connection could not be placed and was left out`,
   ].filter(Boolean);
 }
 

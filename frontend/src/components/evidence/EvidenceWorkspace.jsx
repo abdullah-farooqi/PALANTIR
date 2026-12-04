@@ -220,7 +220,7 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
       {(runs.length > 0 || data.evidence.length > 0) && (
         <div className="ev-toolbar">
           {runs.length > 0 ? (
-            <label className="analysis-run-picker ev-run-picker">
+            <label className="ev-run">
               <span>Analysis run</span>
               <select aria-label="Analysis run" value={run?.run_id || ''} onChange={(event) => data.selectRun(event.target.value)}>
                 {runs.map((item) => <option key={item.run_id} value={item.run_id}>{captureName(item)} · {item.status} · analysed {formatRelative(item.started_at)} · {item.run_id.slice(0, 8)}</option>)}
@@ -247,10 +247,12 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
       )}
 
       {error && <ErrorLine>{error}</ErrorLine>}
-      {showBanners && run && (isActiveRun || detail) && (detail?.scope?.is_truncated || limits.length > 0) && (
-        <SnaplenTruncationBanner snaplen={detail?.scope?.snaplen ?? null} isTruncated={detail?.scope?.is_truncated ?? false} limits={limits} />
+      {showBanners && (
+        <SnaplenTruncationBanner
+          snaplen={detail?.scope?.snaplen ?? null} isTruncated={Boolean(run && detail?.scope?.is_truncated)}
+          limits={run && (isActiveRun || detail) ? limits : []} trim={evidenceTrim}
+        />
       )}
-      {showBanners && evidenceTrim && <div role="note" className="ev-note warn">{evidenceTrim}</div>}
 
       <div ref={panel} id="ev-panel" role="tabpanel" aria-labelledby={`ev-tab-${tab}`} className="ev-panel">{body}</div>
 

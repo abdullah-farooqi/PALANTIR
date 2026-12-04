@@ -15,8 +15,7 @@ export function rangeLabel(from, to) {
   return `${DAY.format(start)} ${CLOCK.format(start)} – ${DAY.format(end)} ${CLOCK.format(end)}`;
 }
 
-// shortcut: the Combine button needs the server's snapshot merge, which is not on this branch; turn on when it is.
-export const SNAPSHOT_COMBINE = false;
+export const SNAPSHOT_COMBINE = true;
 
 const waiting = (item) => ['queued', 'uploading'].includes(item.status);
 const analysing = (status) => ['pending', 'running'].includes(status);

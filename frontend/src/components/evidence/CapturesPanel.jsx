@@ -226,19 +226,32 @@ export default function CapturesPanel({ investigation, data, onViewResults, onSe
                 </button>
               )}
             </div>
-            <div className="ev-table-wrap">
-              <table className="ev-table">
-                <caption className="sr-only">Packet capture files of {snapshotTitle(group)}, investigation {investigation.id}</caption>
-                <thead>
-                  <tr>{['Capture', 'Stored size', 'Duration', 'Captured', 'Transfer', 'Analysis', 'Actions'].map((label) => <th key={label} scope="col">{label}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {[...(group.combined ? [group.combined] : []), ...group.parts].map((item) => (
-                    <FileRow key={item.file_id} item={item} investigation={investigation} runs={runs} busy={busy} combinedId={group.combined?.file_id} onAnalyse={analyse} onRetry={retry} onViewResults={onViewResults} />
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {[group.combined, group.parts].map((rows, index) => {
+              const items = index === 0 ? (rows ? [rows] : []) : rows;
+              if (!items.length) return null;
+              const table = (
+                <div className="ev-table-wrap">
+                  <table className="ev-table">
+                    <caption className="sr-only">Packet capture files of {snapshotTitle(group)}, investigation {investigation.id}</caption>
+                    <thead>
+                      <tr>{['Capture', 'Stored size', 'Duration', 'Captured', 'Transfer', 'Analysis', 'Actions'].map((label) => <th key={label} scope="col">{label}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {items.map((item) => (
+                        <FileRow key={item.file_id} item={item} investigation={investigation} runs={runs} busy={busy} combinedId={group.combined?.file_id} onAnalyse={analyse} onRetry={retry} onViewResults={onViewResults} />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+              // The combined capture is the result. Its source files are kept for download but are not separate results.
+              return index === 1 && group.combined ? (
+                <details className="ev-parts" key="parts">
+                  <summary>{items.length} source {items.length === 1 ? 'file' : 'files'} <span className="ev-dim">kept for download, analysed inside the combined capture</span></summary>
+                  {table}
+                </details>
+              ) : <div key={index}>{table}</div>;
+            })}
           </div>
         ))}
       </section>

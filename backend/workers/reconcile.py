@@ -19,7 +19,7 @@ from services.timeline import AFTER_MINUTES, build_timeline
 from workers.celery_app import celery_app
 from workers.hash_reputation import check_file_hashes
 from workers.investigation_tasks import run_investigation
-from workers.pcap_tasks import _UPLOAD_LEASE, transfer_pcap_artifact
+from workers.pcap_tasks import _UPLOAD_LEASE, merge_snapshot_task, transfer_pcap_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,36 @@ def reconcile_investigations(session, now: datetime, active: str, queue_idle: bo
     return requeue
 
 
+def stuck_snapshots(now: datetime) -> list[tuple[int, str]]:
+    """Snapshots whose files all arrived, but that never got a merge or an analysis (a worker died, or a
+    file failed for good). Older snapshots, and ones already analysed file by file, are left alone."""
+    from workers.pcap.snapshot import snapshot_parts
+
+    with get_sync_session() as session:
+        candidates = session.execute(
+            select(InvestigationEvidence.investigation_id, InvestigationEvidence.capture_snapshot_id).where(
+                InvestigationEvidence.status == "complete",
+                InvestigationEvidence.evidence_type != "pcap_snapshot",
+                InvestigationEvidence.capture_snapshot_id.is_not(None),
+                InvestigationEvidence.uploaded_at < now - STUCK_AFTER,
+                InvestigationEvidence.uploaded_at > now - timedelta(days=2),
+            ).group_by(InvestigationEvidence.investigation_id, InvestigationEvidence.capture_snapshot_id).limit(100)
+        ).all()
+        stuck: list[tuple[int, str]] = []
+        for investigation_id, snapshot_id in candidates:
+            parts, merged = snapshot_parts(session, investigation_id, snapshot_id)
+            if (merged is not None and merged.status == "complete") or any(p.status in ("queued", "uploading") for p in parts):
+                continue
+            analysed = session.execute(
+                select(PcapAnalysisRuns.id).where(PcapAnalysisRuns.evidence_id.in_([p.id for p in parts])).limit(1)
+            ).first()
+            if analysed is None:
+                stuck.append((investigation_id, snapshot_id))
+            if len(stuck) >= 10:
+                break
+        return stuck
+
+
 def stalled_file_checks(now: datetime) -> list[str]:
     """Pending hash lookups that have not moved, so their next round was probably lost."""
     checks = PcapAnalysisRuns.engine_versions["file_checks"]
@@ -173,8 +203,11 @@ def reconcile_interrupted_work():
         transfer_pcap_artifact.apply_async(args=[evidence_id], countdown=countdown)
     for investigation_id, job_id in investigations:
         run_investigation.apply_async(args=[investigation_id], task_id=job_id)
-    if transfers or investigations:
-        logger.warning("Recovered %d transfer(s) and %d investigation(s)", len(transfers), len(investigations))
+    snapshots = stuck_snapshots(now) if queue_idle else []
+    for investigation_id, snapshot_id in snapshots:
+        merge_snapshot_task.delay(investigation_id, snapshot_id)
+    if transfers or investigations or snapshots:
+        logger.warning("Recovered %d transfer(s), %d investigation(s) and %d snapshot(s)", len(transfers), len(investigations), len(snapshots))
     for run_id in stalled_file_checks(now):
         check_file_hashes.delay(run_id)
     save_due_timelines(now)

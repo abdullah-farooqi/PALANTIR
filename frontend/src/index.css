@@ -1463,8 +1463,22 @@ button.fleet-stat-card { cursor: pointer; }
 .ev-tab-count.bad { background: rgba(229, 72, 77, 0.18); color: #FFA4A7; }
 
 .ev-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid #262B32; border-radius: 5px; background: #101215; }
-.ev-run-picker { max-width: 100%; }
-.ev-run-picker select { max-width: min(46vw, 420px); }
+.ev-run { position: relative; display: flex; align-items: center; gap: 10px; flex: 1 1 320px; min-width: 0; max-width: 640px; }
+.ev-run > span { color: #8B93A0; font-size: 12px; white-space: nowrap; }
+.ev-run select { appearance: none; -webkit-appearance: none; flex: 1; min-width: 0; height: 34px; padding: 0 32px 0 12px; border: 1px solid #30363d; border-radius: 5px; background: #0A0B0D; color: #E8EAED; font: 12px 'JetBrains Mono', monospace; text-overflow: ellipsis; cursor: pointer; }
+.ev-run select:hover { border-color: #4c6b20; }
+.ev-run select:focus-visible { outline: none; box-shadow: none !important; border-color: var(--color-lime); }
+.ev-run select option { background: #14171B; color: #E8EAED; }
+.ev-run svg { position: absolute; right: 11px; pointer-events: none; color: #8B93A0; }
+.ev-notice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border: 1px solid #4a3a14; border-left: 3px solid #F5A524; border-radius: 5px; background: rgba(245, 165, 36, 0.06); color: #E8EAED; font-size: 12px; line-height: 1.5; }
+.ev-notice > svg { flex-shrink: 0; margin-top: 2px; color: #F5A524; }
+.ev-notice strong { font-weight: 600; }
+.ev-notice ul { margin: 4px 0 0; padding-left: 16px; color: #C9CFD6; }
+.ev-notice p { margin: 6px 0 0; color: #8B93A0; }
+.ev-parts { margin-top: 10px; border: 1px solid #262B32; border-radius: 5px; background: #0D0F12; }
+.ev-parts > summary { padding: 9px 12px; cursor: pointer; font-size: 12px; font-weight: 600; color: #E8EAED; }
+.ev-parts > summary .ev-dim { margin-left: 8px; font-weight: 400; }
+.ev-parts[open] > summary { border-bottom: 1px solid #262B32; }
 .ev-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .ev-actions .btn { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; }
 .ev-select { min-height: 30px; padding: 0 8px; border: 1px solid #30363d; border-radius: 4px; background: #101215; color: #E8EAED; font: 12px 'JetBrains Mono', monospace; }
@@ -1513,7 +1527,7 @@ button.fleet-stat-card { cursor: pointer; }
 @media (max-width: 900px) {
   .ev-split, .ev-split.even { grid-template-columns: minmax(0, 1fr); }
   .ev-toolbar { align-items: stretch; }
-  .ev-run-picker select { max-width: 60vw; }
+  .ev-run { flex-basis: 100%; max-width: none; }
 }
 @media (max-width: 520px) {
   .ev-picker-panel { position: fixed; top: 96px; left: 12px; right: 12px; width: auto; }
