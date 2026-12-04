@@ -354,12 +354,56 @@ export function processSummary(latest) {
   const a = agentData(latest, 'processes');
   const host = a
     ? (a.top_by_rss || []).map((x) => ({
-        pid: x.pid, name: x.name, user: x.username, status: x.status,
+        pid: x.pid, ppid: num(x.ppid), name: x.name, user: x.username, status: x.status,
+        command: x.command || '', elevated: typeof x.elevated === 'boolean' ? x.elevated : null,
         threads: num(x.threads), rss: num(x.rss_bytes), cpuTime: num(x.cpu_time_seconds),
         cpu: num(x.cpu_pct), // null = not measured yet (never shown as 0)
       }))
     : [];
   return { apps: [], host, count: a ? num(a.process_count) : null, oom: a ? a.oom_counters || {} : {} };
+}
+
+/** Parent/child tree like Process Hacker: roots are processes whose parent is not listed (or PID 0). */
+export function processTree(list, collapsed) {
+  const byPid = new Map(list.map((p) => [p.pid, p]));
+  const kids = new Map();
+  list.forEach((p) => {
+    if (p.ppid !== null && p.ppid !== undefined && byPid.has(p.ppid) && p.ppid !== p.pid) {
+      if (!kids.has(p.ppid)) kids.set(p.ppid, []);
+      kids.get(p.ppid).push(p);
+    }
+  });
+  const byPidAsc = (a, b) => a.pid - b.pid;
+  const rows = [];
+  const seen = new Set();
+  const walk = (p, depth) => {
+    if (seen.has(p.pid)) return; // a reused PID could form a loop
+    seen.add(p.pid);
+    const children = (kids.get(p.pid) || []).sort(byPidAsc);
+    rows.push({ ...p, depth, childCount: children.length, collapsed: collapsed.has(p.pid) });
+    if (!collapsed.has(p.pid)) children.forEach((c) => walk(c, depth + 1));
+  };
+  list.filter((p) => !byPid.has(p.ppid) || p.ppid === p.pid).sort(byPidAsc).forEach((p) => walk(p, 0));
+  return { rows, kids, byPid };
+}
+
+/** Every listed descendant of a process, for the "terminate tree" confirmation. */
+export const descendantsOf = (pid, kids) => {
+  const out = [];
+  const stack = [...(kids.get(pid) || [])];
+  while (stack.length && out.length < 1000) {
+    const p = stack.pop();
+    out.push(p);
+    stack.push(...(kids.get(p.pid) || []));
+  }
+  return out;
+};
+
+/** Why a socket shows no owning process. */
+export function ownerGap(socket, denied) {
+  if (socket.state === 'TIME_WAIT') return { text: 'kernel', why: 'Closed by its program; the kernel keeps it for a short while, so no process owns it.' };
+  if (denied > 0) return { text: 'hidden', why: 'The collector is not allowed to read which process holds this socket (see the notice above).' };
+  return { text: '—', why: 'No process was found holding this socket; it may have closed between reads.' };
 }
 
 // ---- inventories -----------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import ipaddress
 import logging
 import re
@@ -34,6 +35,7 @@ from models.pcap_analysis import (
     PcapDetections,
 )
 from core.storage import compression_for_path, get_storage_backend, validate_pcap_magic
+from workers.pcap.detections import is_ioc_allowlisted
 from workers.pcap_pipeline import start_pcap_analysis
 from services.nodes import NodeService
 from services.investigations import enqueue_investigation_async
@@ -117,6 +119,7 @@ class InvestigationEvidenceItem(BaseModel):
     analysis_error_message: Optional[str] = None
     # Present when older traffic was cut to fit the host's history (per-connection totals omitted here).
     trim: Optional[Dict[str, Any]] = None
+    dropped_packets: Optional[int] = None
 
 
 class InvestigationEvidenceResponse(BaseModel):
@@ -405,6 +408,7 @@ async def list_investigation_evidence(
             "analysis_current_step": analysis.current_step if analysis else None,
             "analysis_error_message": _safe_evidence_error(analysis.error_message) if analysis else None,
             "trim": {k: v for k, v in row.capture_trim.items() if k != "connections"} if row.capture_trim else None,
+            "dropped_packets": row.capture_dropped_packets,
         })
     return {"schema_version": 1, "investigation_id": investigation_id, "items": items}
 
@@ -1355,10 +1359,25 @@ async def add_ioc_allowlist(
     session: AsyncSession = Depends(get_session),
     _role: None = Depends(require_admin),
 ) -> Dict[str, Any]:
+    ioc_type, pattern = req.ioc_type, req.pattern.strip()
+    try:
+        if ioc_type in ("cidr", "ipv4", "ipv6"):  # a network is stored under the address family detection compares against
+            network = ipaddress.ip_network(pattern, strict=False)
+            if ioc_type != "cidr" and f"ipv{network.version}" != ioc_type:
+                raise ValueError("address family does not match the type")
+            ioc_type, pattern = f"ipv{network.version}", str(network) if "/" in pattern else str(network.network_address)
+        elif ioc_type == "sha256":
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", pattern):
+                raise ValueError("a SHA-256 is 64 hexadecimal characters")
+            pattern = pattern.lower()
+        elif ioc_type == "port" and not (pattern.isdigit() and 0 < int(pattern) < 65536):
+            raise ValueError("a port is a number from 1 to 65535")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid {req.ioc_type} entry: {exc}") from exc
     existing = (await session.execute(
         select(PcapIocAllowlist).where(
-            PcapIocAllowlist.ioc_type == req.ioc_type,
-            PcapIocAllowlist.pattern == req.pattern,
+            PcapIocAllowlist.ioc_type == ioc_type,
+            PcapIocAllowlist.pattern == pattern,
         )
     )).scalar_one_or_none()
     if existing:
@@ -1371,8 +1390,8 @@ async def add_ioc_allowlist(
         }
 
     row = PcapIocAllowlist(
-        ioc_type=req.ioc_type,
-        pattern=req.pattern,
+        ioc_type=ioc_type,
+        pattern=pattern,
         description=req.description,
         created_at=datetime.now(timezone.utc),
     )
@@ -1427,6 +1446,14 @@ def _defang(val: str) -> str:
     return s
 
 
+def _ipv6_or_none(text: str):
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    return address if address.version == 6 else None
+
+
 @router.get("/forensics/pivot")
 async def get_forensic_pivot_data(
     query: str = Query(..., min_length=1, max_length=512),
@@ -1451,6 +1478,11 @@ async def get_forensic_pivot_data(
             inferred_type = "IPv4 (Local)"
         else:
             inferred_type = "IPv4 (External)"
+    elif ":" in clean_query and _ipv6_or_none(clean_query):
+        # Before the "Socket" guess below: 2001:db8::7 also ends in ":<digits>".
+        is_ip = True
+        is_private_ip = _ipv6_or_none(clean_query).is_private
+        inferred_type = "IPv6 (Local)" if is_private_ip else "IPv6 (External)"
     elif re.match(r"^[0-9a-fA-F]{64}$", clean_query):
         inferred_type = "SHA-256"
     elif clean_query.upper().startswith("CVE-"):
@@ -1483,20 +1515,29 @@ async def get_forensic_pivot_data(
         sess_stmt = sess_stmt.where(TcpSessions.run_id == run_id)
     matched_sessions = (await session.execute(sess_stmt)).scalars().all()
 
-    # Query Correlated IOCs
-    ioc_stmt = select(PcapIocs).where(PcapIocs.ioc_value.ilike(f"%{clean_query}%")).limit(20)
-    matched_iocs = (await session.execute(ioc_stmt)).scalars().all()
-
-    # Query Correlated CVEs
+    # The indicator itself, never a longer one that contains it ("8.8.8.8" is not "18.8.8.80").
+    in_scope = None
+    if run_id:
+        in_scope = PcapAnalysisRuns.run_id == run_id
+    elif investigation_id:
+        in_scope = PcapAnalysisRuns.investigation_id == investigation_id
+    spellings = {clean_query, clean_query.lower(), address} - {None}
+    ioc_stmt = select(PcapIocs).where(PcapIocs.ioc_value.in_(spellings)).limit(20)
     cve_stmt = select(PcapCveMatches).where(
-        or_(PcapCveMatches.cve_id.ilike(f"%{clean_query}%"), PcapCveMatches.description.ilike(f"%{clean_query}%"))
+        func.upper(PcapCveMatches.cve_id) == clean_query.upper() if inferred_type == "CVE" else false()
     ).limit(10)
+    if in_scope is not None:
+        run_ids = select(PcapAnalysisRuns.run_id).where(in_scope)
+        ioc_stmt, cve_stmt = ioc_stmt.where(PcapIocs.run_id.in_(run_ids)), cve_stmt.where(PcapCveMatches.run_id.in_(run_ids))
+    matched_iocs = (await session.execute(ioc_stmt)).scalars().all()
     matched_cves = (await session.execute(cve_stmt)).scalars().all()
 
-    # Check Allowlist
-    allow_entry = (await session.execute(
-        select(PcapIocAllowlist).where(PcapIocAllowlist.pattern.ilike(f"%{clean_query}%")).limit(1)
-    )).scalar_one_or_none()
+    # The same allowlist rules the analysis applied. A private address keeps its own label below.
+    allow_reason = None
+    kind = {"IPv4 (External)": "ipv4", "IPv6 (External)": "ipv6", "FQDN": "domain", "SHA-256": "sha256"}.get(inferred_type)
+    if kind:
+        rules = [(r.ioc_type, r.pattern, r.description or "") for r in (await session.execute(select(PcapIocAllowlist))).scalars()]
+        allow_reason = is_ioc_allowlisted(kind, clean_query.lower(), rules)[1]
 
     # Hosts whose captures contain the matched flows
     nodes = []
@@ -1519,8 +1560,8 @@ async def get_forensic_pivot_data(
     elif intel_hit:
         classification = intel_hit.threat_intel_match.get("description") or f"Threat intel hit ({intel_hit.ioc_type})"
         threat_level = "WARNING"
-    elif allow_entry:
-        classification = f"Allowlisted: {allow_entry.description or allow_entry.pattern}"
+    elif allow_reason:
+        classification = f"Allowlisted: {allow_reason}"
         threat_level = "NEUTRAL"
     elif is_ip:
         classification = "Private network address" if is_private_ip else "Public IP"
@@ -1554,7 +1595,7 @@ async def get_forensic_pivot_data(
         "first_seen": min(f.first_seen for f in matched_flows).isoformat() if matched_flows else None,
         "last_seen": max(f.last_seen for f in matched_flows).isoformat() if matched_flows else None,
         "hits": len(matched_flows),
-        "is_allowlisted": bool(allow_entry),
+        "is_allowlisted": bool(allow_reason),
         "flows": formatted_flows,
         "sessions": [
             {
@@ -1629,6 +1670,11 @@ async def export_investigation_report(
             .limit(1)
         )).scalar_one_or_none()
 
+    detections = (await session.execute(
+        select(PcapDetections).where(PcapDetections.run_id.in_(run_ids)).order_by(PcapDetections.score.desc().nulls_last(), PcapDetections.id)
+    )).scalars().all() if run_ids else []
+    scored_run = next((r for r in latest_runs.values() if score_row and r.run_id == score_row.run_id), None)
+
     now_iso = datetime.now(timezone.utc).isoformat()
 
     if format_type == "stix":
@@ -1693,14 +1739,37 @@ async def export_investigation_report(
         "severity": {
             "overall_score": _nullable_float(score_row.overall_score) if score_row else None,
             "overall_severity": score_row.overall_severity if score_row else None,
+            "evidence_id": score_row.evidence_id if score_row else None,
             "top_risk_factors": getattr(score_row, "top_risk_factors", None) or [] if score_row else [],
         } if score_row else None,
         "iocs": [{"type": i.ioc_type, "value": i.ioc_value, "allowlisted": i.is_allowlisted,
                   "threat_intel_match": i.threat_intel_match} for i in iocs],
         "cve_matches": [
-            {"cve_id": c.cve_id, "cvss": float(c.cvss_score) if c.cvss_score is not None else None, "severity": c.severity}
+            {"cve_id": c.cve_id, "cvss": float(c.cvss_score) if c.cvss_score is not None else None, "severity": c.severity,
+             "location": (c.matched_data or {}).get("location")}
             for c in cves
         ],
+        "evidence": [
+            {"id": e.id, "file_name": e.file_name, "size_bytes": e.size_bytes, "sha256": e.sha256,
+             "collector_sha256": e.collector_sha256, "hash_status": e.hash_status, "packet_count": e.packet_count,
+             "capture_started_at": e.capture_started_at.isoformat() if e.capture_started_at else None,
+             "capture_finished_at": e.capture_finished_at.isoformat() if e.capture_finished_at else None,
+             "uploaded_at": e.uploaded_at.isoformat() if e.uploaded_at else None, "capture_interface": e.capture_interface,
+             "snaplen": e.snaplen, "dropped_packets": e.capture_dropped_packets, "status": e.status}
+            for e in evidence
+        ],
+        "detections": [
+            {"severity": d.severity, "category": d.category, "description": d.description, "confidence": d.confidence,
+             "mitre_technique": d.mitre_technique}
+            for d in detections
+        ],
+        "analysis": {
+            "engine": (scored_run.engine_versions or {}).get("display_string") if scored_run else None,
+            "completed_at": scored_run.completed_at.isoformat() if scored_run and scored_run.completed_at else None,
+            "intel_sources": [s["name"] for s in (scored_run.engine_versions or {}).get("intel_sources") or []] if scored_run else [],
+            "limits": [f"Analysis limit reached: {name.replace('_', ' ')} ({value})"
+                       for name, value in (scored_run.result_limits or {}).items() if value] if scored_run else [],
+        },
         "artifacts": [
             {"type": a.artifact_type, "sha256": a.sha256, "size_bytes": a.size_bytes}
             for a in artifacts
@@ -1708,12 +1777,14 @@ async def export_investigation_report(
     }
 
     if format_type == "pdf":
-        pdf_bytes = build_investigation_pdf(bundle)
+        pdf_bytes = await asyncio.to_thread(build_investigation_pdf, bundle)  # CPU work: keep the event loop free
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
             headers={
                 "Content-Disposition": f'attachment; filename="investigation-{inv.id}.pdf"',
+                "X-Content-SHA256": hashlib.sha256(pdf_bytes).hexdigest(),  # lets the receiver verify the file
+                "Cache-Control": "no-store",
             },
         )
 

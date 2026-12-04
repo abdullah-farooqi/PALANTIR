@@ -142,3 +142,11 @@ def test_recovery_is_scheduled_and_survives_redelivery_settings():
     assert celery_app.conf.beat_schedule["reconcile-interrupted-work-5min"]["task"] == "workers.reconcile.reconcile_interrupted_work"
     assert celery_app.conf.broker_transport_options["visibility_timeout"] > min(3 * celery_app.conf.task_time_limit, 3300)
     assert celery_app.conf.task_acks_late and celery_app.conf.task_reject_on_worker_lost
+
+
+def test_a_queued_transfer_that_lost_its_message_is_picked_up_within_minutes(tmp_path, monkeypatch):
+    four_minutes_ago = datetime.now(timezone.utc) - timedelta(minutes=4)
+    ev_id, _ = _evidence(tmp_path, monkeypatch, status="queued", captured_at=four_minutes_ago)
+    assert _transfers(ev_id, idle=True)[0] == [(ev_id, 60)]
+    fresh, _ = _evidence(tmp_path, monkeypatch, status="queued", captured_at=datetime.now(timezone.utc))
+    assert _transfers(fresh, idle=True)[0] == []

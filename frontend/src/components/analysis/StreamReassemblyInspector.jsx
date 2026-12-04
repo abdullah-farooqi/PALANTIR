@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,24 +17,33 @@ export default function StreamReassemblyInspector({
   onSelectSession,
   onPivot,
   onNavigateTab,
+  total,
+  filter = '',
+  setFilter,
+  searchText = '',
+  setSearchText,
+  submitSearch,
+  searching = false,
+  hasMore = false,
+  loadMore,
+  loadingMore = false,
 }) {
-  const [filterMode, setFilterMode] = useState('all');
-  const [searchQuery, setSearchQuery] = useState('');
-
+  // A capture can hold tens of thousands of sessions: filters and search run on the server, rows load a page at a time.
   const active = selectedSession || sessions[0] || null;
-
-  const filteredSessions = sessions.filter((s) => {
-    if (filterMode === 'good' && (s.reassembly_quality == null || s.reassembly_quality < 0.7)) return false;
-    if (filterMode === 'low' && (s.reassembly_quality ?? 1) >= 0.7) return false;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      const matchIp = (s.src_ip || '').toLowerCase().includes(q) || (s.dst_ip || '').toLowerCase().includes(q);
-      const matchPort = String(s.src_port || '').includes(q) || String(s.dst_port || '').includes(q);
-      const matchState = (s.state || '').toLowerCase().includes(q);
-      if (!matchIp && !matchPort && !matchState) return false;
-    }
-    return true;
-  });
+  const narrowed = Boolean(filter || searching);
+  const chip = (value, label, tone = '#C6FF00') => {
+    const on = filter === value;
+    return (
+      <button
+        type="button"
+        aria-pressed={on}
+        onClick={() => setFilter(value)}
+        style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", padding: '3px 8px', borderRadius: 4, border: `1px solid ${on ? tone : '#262B32'}`, background: on ? '#1F2022' : 'transparent', color: on ? tone : '#8B93A0', cursor: 'pointer', whiteSpace: 'nowrap' }}
+      >
+        {label}
+      </button>
+    );
+  };
 
   const percent = (value) => (value == null ? null : Math.round(value * 100));
   const qualityScore = percent(active?.reassembly_quality);
@@ -70,73 +78,25 @@ export default function StreamReassemblyInspector({
               TCP Sessions
             </span>
             <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#8B93A0', background: '#0D0E10', border: '1px solid #262B32', padding: '2px 6px', borderRadius: 4 }}>
-              {sessions.length} total
+              {narrowed ? `${formatNumber(sessions.length, 0)}${hasMore ? '+' : ''} match` : total != null ? `${formatNumber(sessions.length, 0)} of ${formatNumber(total, 0)} loaded` : `${formatNumber(sessions.length, 0)} loaded`}
             </span>
           </div>
 
-          {/* Filter Chips */}
-          <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }}>
-            <button
-              type="button"
-              onClick={() => setFilterMode('all')}
-              style={{
-                fontSize: 12,
-                fontFamily: "'JetBrains Mono', monospace",
-                padding: '3px 8px',
-                borderRadius: 4,
-                border: filterMode === 'all' ? '1px solid #C6FF00' : '1px solid #262B32',
-                background: filterMode === 'all' ? '#1F2022' : 'transparent',
-                color: filterMode === 'all' ? '#C6FF00' : '#8B93A0',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              All ({sessions.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode('good')}
-              style={{
-                fontSize: 12,
-                fontFamily: "'JetBrains Mono', monospace",
-                padding: '3px 8px',
-                borderRadius: 4,
-                border: filterMode === 'good' ? '1px solid #C6FF00' : '1px solid #262B32',
-                background: filterMode === 'good' ? '#1F2022' : 'transparent',
-                color: filterMode === 'good' ? '#C6FF00' : '#8B93A0',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              Good quality
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode('low')}
-              style={{
-                fontSize: 12,
-                fontFamily: "'JetBrains Mono', monospace",
-                padding: '3px 8px',
-                borderRadius: 4,
-                border: filterMode === 'low' ? '1px solid #E5484D' : '1px solid #262B32',
-                background: filterMode === 'low' ? 'rgba(229, 72, 77, 0.15)' : 'transparent',
-                color: filterMode === 'low' ? '#FFA4A7' : '#8B93A0',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              Low confidence
-            </button>
+          <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }} role="group" aria-label="Filter sessions by confidence">
+            {chip('', 'All')}
+            {chip('confidence:high', 'High confidence')}
+            {chip('confidence:low', 'Low confidence', '#E5484D')}
           </div>
 
           {/* Search box */}
-          <div style={{ position: 'relative' }}>
+          <form role="search" onSubmit={submitSearch} style={{ position: 'relative' }}>
             <Search size={13} style={{ position: 'absolute', left: 8, top: 9, color: '#8B93A0' }} />
             <input
-              type="text"
-              placeholder="Search session IP, port or state..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              type="search"
+              aria-label="Search sessions by IP, port, state or confidence (press Enter)"
+              placeholder="Search IP, port or state, then press Enter"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
               style={{
                 width: '100%',
                 boxSizing: 'border-box',
@@ -150,12 +110,12 @@ export default function StreamReassemblyInspector({
                 outline: 'none',
               }}
             />
-          </div>
+          </form>
         </div>
 
         {/* Sessions List */}
         <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 600, overflowY: 'auto' }}>
-          {filteredSessions.map((s) => {
+          {sessions.map((s) => {
             const isSelected = active?.id === s.id;
             const sQuality = percent(s.reassembly_quality);
             const sLow = sQuality != null && sQuality < 70;
@@ -172,6 +132,7 @@ export default function StreamReassemblyInspector({
                   cursor: 'pointer',
                   display: 'flex',
                   flexDirection: 'column',
+                  flexShrink: 0, // rows sit in a fixed-height scroller; shrinking them made the rows overlap
                   gap: 4,
                 }}
               >
@@ -203,10 +164,15 @@ export default function StreamReassemblyInspector({
               </div>
             );
           })}
-          {filteredSessions.length === 0 && (
+          {sessions.length === 0 && (
             <div style={{ padding: 14, fontSize: 12, color: '#8B93A0' }}>
-              {sessions.length ? 'No session matches this filter.' : 'No TCP sessions were reconstructed from this capture.'}
+              {narrowed ? 'No session matches this filter or search.' : 'No TCP sessions were reconstructed from this capture.'}
             </div>
+          )}
+          {hasMore && (
+            <button type="button" className="btn sm" onClick={loadMore} disabled={loadingMore} style={{ flexShrink: 0, margin: 10 }}>
+              {loadingMore ? 'Loading…' : 'Load more sessions'}
+            </button>
           )}
         </div>
       </div>

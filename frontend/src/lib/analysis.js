@@ -13,27 +13,9 @@ export const PIPELINE_STEPS = [
   { key: 'score_severity', label: 'Score severity' },
 ];
 
-// state: done | active | failed | pending. seconds is null unless the worker measured it.
-export function pipelineSteps({ status, currentStep, errorStep, durations } = {}) {
-  return PIPELINE_STEPS.map((step) => {
-    const seconds = durations?.[step.key] ?? null;
-    let state = 'pending';
-    if (seconds != null) state = 'done';
-    else if (status === 'running' && currentStep === step.key) state = 'active';
-    else if ((status === 'failed' || status === 'rolled_back') && errorStep === step.key) state = 'failed';
-    return { ...step, seconds, state };
-  });
-}
-
 export function formatStepSeconds(seconds) {
   if (seconds == null) return '—';
   return seconds < 0.01 ? '<0.01s' : `${Number(seconds.toFixed(2))}s`;
-}
-
-// Keep a valid user selection, otherwise prefer the newest investigation that has capture evidence.
-export function pickInvestigation(items, selectedId) {
-  if (items.some((item) => item.id === selectedId)) return selectedId;
-  return (items.find((item) => item.evidence_count > 0) || items[0])?.id ?? null;
 }
 
 export function artifactLabel(artifact) {
@@ -132,11 +114,12 @@ export function intelStatus(detail) {
   const hits = detail?.metrics_summary?.iocs?.threats || 0;
   const onlyAddresses = sources.every((s) => s.covers === 'IP addresses');
   const credits = [...new Set(sources.map((s) => s.credit).filter(Boolean))];
+  const skipped = sources.reduce((total, s) => total + (s.unchecked || 0), 0);
   return {
     checked: true,
-    value: hits ? `${hits} match${hits === 1 ? '' : 'es'}` : 'No matches',
+    value: hits ? `${hits} match${hits === 1 ? '' : 'es'}` : skipped ? 'No matches so far' : 'No matches',
     short: `${sources.map((s) => s.name).join(', ')}${onlyAddresses ? ' (IP addresses only)' : ''}`,
-    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only. Domains and files are not checked, apart from the harmless EICAR test file' : ''}.${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
+    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only. Domains and files are not checked, apart from the harmless EICAR test file' : ''}.${skipped ? ` ${plural(skipped, 'lookup')} did not fit in the time limit, so some indicators were not checked.` : ''}${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
   };
 }
 
@@ -210,6 +193,9 @@ export function historySummary(history) {
       ? `${minutes(history.full_covered_seconds)} in full detail, older traffic trimmed`
       : 'all in full detail (trimming is off)',
     space: `${megabytes(history.stored_bytes)} of ${megabytes(history.limit_bytes)}`,
+    dropped: history.dropped_packets > 0
+      ? `The host dropped ${history.dropped_packets.toLocaleString('en-US')} packets while recording this history (it could not keep up with the traffic), so captures from it are incomplete.`
+      : null,
     warning: history.removed_for_space > 0
       ? 'This host hit its space limit and removed its oldest minutes early, so it keeps less history than configured. Raise PCAP_MAX_TOTAL_SIZE_MB on the host to keep more.'
       : null,
@@ -217,41 +203,54 @@ export function historySummary(history) {
 }
 
 /** "4 min before", "30 s after" or "at the alert". */
-export function offsetLabel(seconds) {
-  if (Math.abs(seconds) < 5) return 'at the alert';
+// anchor: what the timeline is centred on, as the API names it (alert, anomaly or investigation start).
+export function offsetLabel(seconds, anchor = 'alert') {
+  if (Math.abs(seconds) < 5) return anchor === 'investigation start' ? 'at the start' : `at the ${anchor}`;
   const size = Math.abs(seconds) < 60 ? `${Math.abs(seconds)} s` : `${Math.round(Math.abs(seconds) / 60)} min`;
   return `${size} ${seconds < 0 ? 'before' : 'after'}`;
 }
 
-// The operator's five stages; each owns real worker steps (see lib/analysis.js) so nothing is guessed.
-const STAGES = [
-  { key: 'capture', label: 'Capture evidence', steps: [] },
-  { key: 'parse', label: 'Parse packets and flows', steps: ['validate', 'extract_flows'] },
-  { key: 'rebuild', label: 'Rebuild sessions and files', steps: ['reconstruct_sessions', 'carve_artifacts'] },
-  { key: 'intel', label: 'Threat intelligence and detections', steps: ['extract_iocs', 'enrich_iocs', 'match_cve'] },
-  { key: 'score', label: 'Score severity and report', steps: ['score_severity'] },
+// A gap worth reporting: well past the usual time between samples (older saved timelines assume a minute).
+export function sampleGapNote(coverage) {
+  const gap = coverage?.largest_sample_gap_seconds;
+  const usual = coverage?.typical_sample_gap_seconds || 60;
+  if (gap == null || gap <= Math.max(2.5 * usual, usual + 30)) return null;
+  return gap >= 120 ? `${Math.round(gap / 60)} min` : `${gap} s`;
+}
+
+// The pipeline, one screen per stage. Worker stages own real worker steps, so nothing is guessed.
+export const STAGES = [
+  { key: 'trigger', label: 'Trigger', steps: [], tabs: [], explainer: 'An alert, an anomaly or a person opened this investigation. The timeline shows what the host was doing around that moment.' },
+  { key: 'capture', label: 'Capture on host', steps: [], tabs: [], explainer: 'The collector records packets with tcpdump and keeps a rolling history. A snapshot cuts that history into a file for this investigation.' },
+  { key: 'transfer', label: 'Transfer to master', steps: [], tabs: [], explainer: 'The capture file is copied from the collector to the master, compressed and checked against its SHA-256 hash.' },
+  { key: 'parse', label: 'Parse packets and flows', steps: ['validate', 'extract_flows'], tabs: ['flows', 'connections'], explainer: 'Packets are read and grouped into flows: who talked to whom, over which protocol, and how much.' },
+  { key: 'rebuild', label: 'Rebuild sessions and files', steps: ['reconstruct_sessions', 'carve_artifacts'], tabs: ['sessions', 'http', 'artifacts'], explainer: 'TCP streams are put back in order, then HTTP requests, DNS answers, TLS server names and files are pulled out of them.' },
+  { key: 'intel', label: 'Threat intelligence', steps: ['extract_iocs', 'enrich_iocs', 'match_cve'], tabs: ['iocs', 'cve_matches'], explainer: 'Addresses, domains and file hashes are checked against threat lists, and payloads against built-in attack signatures.' },
+  { key: 'score', label: 'Score and verdict', steps: ['score_severity'], tabs: [], explainer: 'Everything found is weighed into one risk score, with the reasons that added points.' },
 ];
 const STEP_LABEL = Object.fromEntries(PIPELINE_STEPS.map((s) => [s.key, s.label]));
 
-function captureState(evidence) {
-  const status = evidence?.status;
+function collectorState(key, status) {
+  if (!status) return 'pending';
+  if (status === 'unavailable') return key === 'capture' ? 'failed' : 'pending';
+  if (key === 'capture') return 'done';
   if (status === 'complete') return 'done';
-  if (['queued', 'uploading'].includes(status)) return 'active';
-  if (['failed', 'unavailable'].includes(status)) return 'failed';
-  return 'pending';
+  if (status === 'failed') return 'failed';
+  return ['queued', 'uploading'].includes(status) ? 'active' : 'pending';
 }
-
 
 export function buildStages({ evidence, run, detail }) {
   const status = run?.status;
   const durations = detail?.step_durations || {};
   const failedStep = detail?.rollback_info?.error_step || run?.error_step || run?.current_step;
   const stages = STAGES.map((stage) => {
-    if (stage.key === 'capture') return { ...stage, state: captureState(evidence), seconds: null, substeps: [] };
+    if (stage.key === 'trigger') return { ...stage, state: 'done', seconds: null, substeps: [] };
+    if (!stage.steps.length) return { ...stage, state: collectorState(stage.key, evidence?.status), seconds: null, substeps: [] };
     const substeps = stage.steps.map((key) => {
       const seconds = durations[key] ?? null;
       let state = 'pending';
       if (seconds != null) state = 'done';
+      else if (status === 'complete') state = 'done'; // runs from before step timings were recorded
       else if (status === 'running' && run?.current_step === key) state = 'active';
       else if (['failed', 'rolled_back'].includes(status) && failedStep === key) state = 'failed';
       return { key, label: STEP_LABEL[key], seconds, state };
@@ -264,11 +263,36 @@ export function buildStages({ evidence, run, detail }) {
     const measured = substeps.every((s) => s.seconds != null);
     return { ...stage, state, substeps, seconds: measured ? substeps.reduce((sum, s) => sum + s.seconds, 0) : null };
   });
-  // A failure outside the worker steps (e.g. the queue refused the job) stops at the first stage that never ran.
+  // A failure outside the worker steps (e.g. the queue refused the job) stops at the first worker stage that never ran.
   if (['failed', 'rolled_back'].includes(status) && !stages.some((s) => s.state === 'failed')) {
-    const stopped = stages.find((s) => s.key !== 'capture' && s.state !== 'done');
+    const stopped = stages.find((s) => s.steps.length && s.state !== 'done');
     if (stopped) stopped.state = 'failed';
   }
   return stages;
+}
+
+// Open where the operator has something to look at: the first stage not done, or the verdict.
+export function defaultStage(stages) {
+  return (stages.find((s) => s.state !== 'done') || stages[stages.length - 1]).key;
+}
+
+export function stageForTab(tab) {
+  return STAGES.find((s) => s.tabs.includes(tab))?.key || 'score';
+}
+
+// #/evidence[/<investigation>[/<capture file id>][/<stage>]]
+export function parseEvidenceRoute(hash) {
+  const m = /^#\/evidence(?:\/(\d+)(?:\/(\d+))?(?:\/([a-z]+))?)?\/?$/.exec(hash || '');
+  if (!m) return null;
+  return {
+    inv: m[1] ? Number(m[1]) : null,
+    evidence: m[2] ? Number(m[2]) : null,
+    stage: STAGES.some((s) => s.key === m[3]) ? m[3] : null,
+  };
+}
+
+export function evidenceHash({ inv, evidence, stage } = {}) {
+  if (!inv) return '#/evidence';
+  return ['#/evidence', inv, evidence, stage].filter(Boolean).join('/');
 }
 

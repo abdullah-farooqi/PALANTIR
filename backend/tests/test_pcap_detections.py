@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from core.database import get_sync_session
-from models.pcap_analysis import PcapArtifacts, PcapDetections, PcapFlows, PcapIocs, PcapSeverityScores, TcpSessions
+from models.pcap_analysis import PcapArtifacts, PcapCveMatches, PcapDetections, PcapFlows, PcapIocs, PcapSeverityScores, TcpSessions
 from services.threat_feeds import TEST_FILES
 from tests.test_pcap_forensics import _seed_run
 from tests.test_pcap_pipeline import make_custom_pcap
@@ -115,3 +115,25 @@ def test_the_eicar_test_file_is_recognised_offline_without_any_key(tmp_path, mon
     score, found = _stored(run_id)
     assert found == [("known_malware", "high")] and score.overall_severity == "high"
     assert "EICAR" in score.top_risk_factors[0]["title"]
+
+
+def _cve(ev_id, run_id, cve, cvss, *, where="HTTP request URI", kind="payload_signature", confidence="high"):
+    return PcapCveMatches(run_id=run_id, evidence_id=ev_id, cve_id=cve, cvss_score=cvss, severity="critical", match_type=kind,
+                          confidence=confidence, description="d", matched_data={"title": f"{cve} title", "location": where})
+
+
+def test_an_exploit_attempt_in_a_request_is_high_risk_even_though_cvss_alone_scores_medium(tmp_path, monkeypatch):
+    run_id, (score, found) = _score(tmp_path, monkeypatch, lambda ev, run: [
+        _cve(ev, run, "CVE-2021-44228", 10.0), _cve(ev, run, "CVE-2021-44228", 10.0, where="HTTP request header x"),
+        _cve(ev, run, "CVE-2014-6271", 9.8)])
+    assert found == [("exploit_attempt", "high"), ("exploit_attempt", "high")]  # one per CVE, not per request
+    assert (float(score.overall_score), score.overall_severity) == (7.0, "high")  # 0.45 x 10 = 4.5 "medium" before
+    assert "CVE-2021-44228" in score.top_risk_factors[0]["title"] and "2 request" in score.top_risk_factors[0]["title"]
+    assert sum(f["points"] for f in score.top_risk_factors) == 70
+
+
+def test_a_banner_or_a_response_that_mentions_a_signature_is_not_an_exploit_attempt(tmp_path, monkeypatch):
+    _run, (score, found) = _score(tmp_path, monkeypatch, lambda ev, run: [
+        _cve(ev, run, "CVE-2014-0160", 7.5, where="HTTP response header server", kind="banner", confidence="medium"),
+        _cve(ev, run, "CVE-2021-44228", 10.0, where="HTTP response header x-echo")])
+    assert found == [] and score.overall_severity == "medium"

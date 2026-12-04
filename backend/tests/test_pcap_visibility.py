@@ -186,3 +186,89 @@ def test_cut_supported_groups_keep_the_sni_and_ja3():
     hello = b"\x01" + len(body).to_bytes(3, "big") + body
     info = parse_tls_client_hello(b"\x16\x03\x01" + struct.pack("!H", len(hello)) + hello)
     assert info["sni"] == "evil.test" and info["ja3_hash"]
+
+
+def _frames(frames, gap_us=10):
+    """Ethernet capture whose packets are gap_us apart, like a busy link."""
+    out = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+    for index, frame in enumerate(frames):
+        at = index * gap_us
+        out += struct.pack("<IIII", 1700000000 + at // 1_000_000, at % 1_000_000, len(frame), len(frame)) + frame
+    return out
+
+
+def _parse(tmp_path, monkeypatch, capture):
+    ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, capture)
+    result = pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    with get_sync_session() as session:
+        run = session.execute(select(PcapAnalysisRuns).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+        flows = session.execute(select(PcapFlows).where(PcapFlows.run_id == run_id)).scalars().all()
+    return result, run, flows
+
+
+def _ipv4(protocol, body, ident, fragment_field, src="10.0.0.1", dst="10.0.0.2"):
+    import socket
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(body), ident, fragment_field, 64, protocol, 0,
+                     socket.inet_aton(src), socket.inet_aton(dst))
+    return b"\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\x08\x00" + ip + body
+
+
+def test_duplicate_acks_in_a_burst_are_all_counted(tmp_path, monkeypatch):
+    ack = build_custom_tcp_packet("10.0.0.1", "10.0.0.2", 40000, 80, 1, 5000, 0x10)
+    result, _run, flows = _parse(tmp_path, monkeypatch, _frames([ack] * 10, gap_us=20))
+    assert result["packet_count"] == 10
+    assert [f.packet_count for f in flows] == [10]
+
+
+def test_every_fragment_of_a_datagram_counts_in_the_flow_of_its_first_fragment(tmp_path, monkeypatch):
+    datagram = struct.pack("!HHHH", 5000, 53, 8 + 5900, 0) + b"A" * 5900
+    frames = [
+        _ipv4(17, datagram[i:i + 1480], 777, (i // 1480 * 185) | (0x2000 if i + 1480 < len(datagram) else 0))
+        for i in range(0, len(datagram), 1480)
+    ]
+    _result, _run, flows = _parse(tmp_path, monkeypatch, _frames(frames))
+    assert [(f.src_port, f.dst_port, f.packet_count, f.fragment_count) for f in flows] == [(5000, 53, 4, 4)]
+
+
+def test_packets_of_kinds_the_parser_does_not_read_are_counted_not_hidden(tmp_path, monkeypatch):
+    arp = b"\xff" * 6 + b"\x00\x11\x22\x33\x44\x55" + b"\x08\x06" + b"\x00" * 28
+    esp = _ipv4(50, b"\x00" * 40, 1, 0)
+    udp = _ipv4(17, struct.pack("!HHHH", 1, 2, 8, 0), 4, 0)
+    _result, run, _flows = _parse(tmp_path, monkeypatch, _frames([arp, esp, udp]))
+    assert run.capture_summary["packets_not_decoded"] == 2
+    assert run.capture_summary["packets_in_file"] == 3
+    assert run.capture_summary["packets_analysed"] == 1
+
+
+def test_a_first_fragment_reports_its_own_payload_not_the_whole_datagram(tmp_path, monkeypatch):
+    from workers.pcap.capture import iter_capture_packets
+
+    datagram = struct.pack("!HHHH", 5000, 53, 8 + 5900, 0) + b"A" * 5900
+    first = _ipv4(17, datagram[:1480], 777, 0x2000)
+    path = tmp_path / "frag.pcap"
+    path.write_bytes(_frames([first]))
+    (packet,) = list(iter_capture_packets(path))
+    assert packet["wire_payload_len"] == len(packet["payload"]) == 1472
+
+
+def test_packets_the_host_dropped_are_carried_into_the_parse_summary(tmp_path, monkeypatch):
+    ack = build_custom_tcp_packet("10.0.0.1", "10.0.0.2", 40000, 80, 1, 5000, 0x10)
+    ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, _frames([ack]))
+    with get_sync_session() as session:
+        from models.investigation_evidence import InvestigationEvidence
+        session.get(InvestigationEvidence, ev_id).capture_dropped_packets = 12
+        session.commit()
+    pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    with get_sync_session() as session:
+        run = session.execute(select(PcapAnalysisRuns).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+    assert run.capture_summary["host_dropped_packets"] == 12
+
+
+def test_a_stream_of_start_lines_without_a_blank_line_parses_in_linear_time():
+    import time
+
+    from workers.pcap.artifacts import parse_http_messages
+
+    started = time.monotonic()
+    parse_http_messages(b"GET / HTTP/1.1\r\n" * 300_000)  # 4.8 MB; each start line used to rescan 64 KB
+    assert time.monotonic() - started < 3

@@ -188,9 +188,14 @@ export const api = {
   // ---- system settings -------------------------------------------------------
   getThresholds: () => request('/settings/thresholds'),
   updateThreshold: (id, data) => request(`/settings/thresholds/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  createThreshold: (data) => request('/settings/thresholds', { method: 'POST', body: JSON.stringify(data) }),
+  deleteThreshold: (id) => request(`/settings/thresholds/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getThresholdMetrics: () => request('/settings/metrics'),
+  getCollectionSettings: () => request('/settings/collection'),
+  updateCollectionSettings: (data) => request('/settings/collection', { method: 'PUT', body: JSON.stringify(data) }),
   // ---- process / container / vm management ----------------------------------
-  killProcess: (nodeId, pid, signalType = 'SIGTERM') =>
-    request(`/nodes/${nodeId}/processes/${pid}/kill${qs({ signal_type: signalType })}`, { method: 'POST' }),
+  killProcess: (nodeId, pid, signalType = 'SIGTERM', tree = false) =>
+    request(`/nodes/${nodeId}/processes/${pid}/kill${qs({ signal_type: signalType, tree: tree || undefined })}`, { method: 'POST' }),
   stopContainer: (nodeId, containerId, timeoutSeconds = 10) =>
     request(`/nodes/${nodeId}/containers/${encodeURIComponent(containerId)}/stop${qs({ timeout_seconds: timeoutSeconds })}`, { method: 'POST' }),
   startContainer: (nodeId, containerId) =>

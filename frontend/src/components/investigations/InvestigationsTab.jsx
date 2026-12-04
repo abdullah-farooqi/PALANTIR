@@ -3,8 +3,7 @@ import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { Badge, Box, Chips, DataTable, Empty, ErrorLine, Spinner } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
-import NetworkEvidence from './NetworkEvidence';
-import InvestigationAnalysis from './InvestigationAnalysis';
+import PipelineLinks from '../evidence/PipelineLinks';
 import DeleteInvestigationModal from '../modals/DeleteInvestigationModal';
 import { CAN_WRITE } from '../../lib/role';
 import { describeTrigger, severityTone, statusTone } from '../../lib/events';
@@ -225,7 +224,6 @@ function Evidence({ inv }) {
 export default function InvestigationsTab({ node, scope, setScope, refreshMs, focusId, onToast, onBack, onChangeView, fleet, onPivot }) {
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState(null);
-  const [detailSection, setDetailSection] = useState('summary');
   const [creating, setCreating] = useState(false);
 
   const params = { node_id: scope === 'node' && node ? node.id : '', status, limit: 100 };
@@ -239,7 +237,6 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
   useEffect(() => { if (!selected && items.length > 0) setSelected(items[0].id); }, [items, selected]);
 
   const current = items.find((i) => i.id === selected) || null;
-  useEffect(() => { setDetailSection('summary'); }, [current?.id]);
 
   async function create() {
     if (!node) return;
@@ -335,7 +332,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
     <>
       {scope === 'node' && node && <NodeHeaderNav node={node} currentView="investigations" onViewChange={onChangeView} onBack={onBack} />}
 
-      <div className={`two-col investigation-layout ${detailSection === 'analysis' ? 'analysis-active' : ''}`} style={{ alignItems: 'start' }}>
+      <div className="two-col investigation-layout" style={{ alignItems: 'start' }}>
         {/* Left Box: Investigations List */}
         <Box
           n={5}
@@ -426,20 +423,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
             <Empty>Select an investigation to view incident evidence.</Empty>
           ) : (
             <div className="box-scroll" style={{ maxHeight: 'calc(100vh - 210px)' }}>
-              <div className="investigation-detail-tabs" role="tablist" aria-label="Investigation detail">
-                {[
-                  ['summary', 'Summary'],
-                  ['evidence', 'Capture evidence'],
-                  ['analysis', 'Analysis'],
-                ].map(([key, label]) => (
-                  <button type="button" role="tab" aria-selected={detailSection === key} className={detailSection === key ? 'active' : ''} key={key} onClick={() => setDetailSection(key)}>{label}</button>
-                ))}
-              </div>
-              {detailSection === 'analysis' ? (
-                <InvestigationAnalysis investigation={current} refreshMs={refreshMs} onToast={onToast} onPivot={onPivot} />
-              ) : detailSection === 'evidence' ? (
-                <NetworkEvidence investigation={current} refreshMs={refreshMs} />
-              ) : (
+              <PipelineLinks key={current.id} investigation={current} refreshMs={refreshMs} />
               <div className="investigation-summary-detail">
               <div
                 style={{
@@ -535,7 +519,6 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                 </details>
               )}
               </div>
-              )}
 
               {/* Bottom Right Actions */}
               {CAN_WRITE && (
