@@ -209,7 +209,7 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
                 onClick={() => changeTab(item.key)} onKeyDown={(event) => onTabKey(event, index)}
               >
                 {item.label}
-                {item.key === 'captures' && data.evidence.length > 0 && <span className="ev-tab-count">{data.evidence.length}</span>}
+                {item.key === 'captures' && data.groups.length > 0 && <span className="ev-tab-count">{data.groups.length}</span>}
                 {item.key === 'threats' && threats > 0 && <span className="ev-tab-count bad" title={`${threats} signature or threat-intelligence match${threats === 1 ? '' : 'es'}`}>{threats}</span>}
               </button>
             );

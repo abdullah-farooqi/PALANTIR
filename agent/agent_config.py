@@ -196,10 +196,11 @@ PCAP_SNAPLEN = int(os.getenv("PCAP_SNAPLEN", "262144"))
 PCAP_ROTATION_SECONDS = int(os.getenv("PCAP_ROTATION_SECONDS", "60"))
 
 
-PCAP_HISTORY_SECONDS = int(os.getenv("PCAP_HISTORY_SECONDS", "3600"))
+PCAP_HISTORY_SECONDS = int(os.getenv("PCAP_HISTORY_SECONDS", "900"))
 
 
-PCAP_FULL_SECONDS = min(PCAP_HISTORY_SECONDS, int(os.getenv("PCAP_FULL_SECONDS", "300")))
+# Everything in the window stays in full detail; the oldest minutes are trimmed early only when the size cap is reached.
+PCAP_FULL_SECONDS = min(PCAP_HISTORY_SECONDS, int(os.getenv("PCAP_FULL_SECONDS", str(PCAP_HISTORY_SECONDS))))
 
 
 PCAP_TRIM_ENABLED = os.getenv("PCAP_TRIM_ENABLED", "1") != "0"

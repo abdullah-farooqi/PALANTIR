@@ -216,7 +216,7 @@ export function historySummary(history) {
       ? `The host dropped ${history.dropped_packets.toLocaleString('en-US')} packets while recording this history (it could not keep up with the traffic), so captures from it are incomplete.`
       : null,
     warning: history.removed_for_space > 0
-      ? 'This host hit its space limit and removed its oldest minutes early, so it keeps less history than configured. Raise PCAP_MAX_TOTAL_SIZE_MB on the host to keep more.'
+      ? 'This host hit its space limit and removed its oldest minutes early, so it keeps less history than configured. Raise its size limit in Settings, under Collector, to keep more.'
       : null,
   };
 }

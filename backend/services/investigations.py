@@ -348,7 +348,10 @@ async def capture_trigger_evidence(
     the same moment. The host can only supply what it has not yet deleted.
     """
     now = time.time()
-    since = since if since is not None else now - settings.PCAP_ALERT_HISTORY_MINUTES * 60
+    if since is None:
+        # Ask for as much as the host is set to keep; a host without its own setting uses the default.
+        kept = (await _execute(session, select(MonitoredNode.pcap_history_minutes).where(MonitoredNode.id == node_id))).scalar_one_or_none()
+        since = now - (kept or settings.PCAP_ALERT_HISTORY_MINUTES) * 60
     # Drop the notes left by earlier failed attempts; this attempt records its own result.
     stale = (await _execute(session, select(InvestigationEvidence).where(
         InvestigationEvidence.investigation_id == investigation_id,

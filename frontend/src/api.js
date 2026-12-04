@@ -133,6 +133,7 @@ export const api = {
   investigationEvidenceDownloadUrl: (id, fileId) =>
     `${BASE}/investigations/${id}/evidence/${encodeURIComponent(fileId)}/download`,
   getNodeCaptureStatus: (id) => request(`/nodes/${id}/capture/status`),
+  setNodeCaptureSettings: (id, body) => request(`/nodes/${id}/capture/settings`, { method: 'PUT', body: JSON.stringify(body) }),
   startNodeCapture: (id) => request(`/nodes/${id}/capture/start`, { method: 'POST' }),
   stopNodeCapture: (id) => request(`/nodes/${id}/capture/stop`, { method: 'POST' }),
   getInvestigationAnalysisRuns: (id) => request(`/investigations/${id}/analysis`),

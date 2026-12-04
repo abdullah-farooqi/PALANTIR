@@ -179,6 +179,9 @@ export default function CapturesPanel({ investigation, data, onViewResults, onSe
   const [error, setError] = useState('');
   const { evidence, evidenceState, runs, groups, selectedRun, selectedEvidence, detail, runsState } = data;
 
+  // The combined capture is built from the others, so it is not counted as a file of its own.
+  const sourceFiles = groups.reduce((total, group) => total + group.files, 0);
+
   async function run(kind, fileId, work, done) {
     setBusy(`${kind}-${fileId}`);
     setMessage('');
@@ -206,7 +209,7 @@ export default function CapturesPanel({ investigation, data, onViewResults, onSe
 
       <section className="ev-card" aria-labelledby="ev-files-title">
         <header className="ev-card-head">
-          <h3 id="ev-files-title" className="ev-card-title">Snapshots <span className="ev-count">{groups.length}</span><span className="ev-dim">{evidence.length} {evidence.length === 1 ? 'file' : 'files'}</span></h3>
+          <h3 id="ev-files-title" className="ev-card-title">Snapshots <span className="ev-count">{groups.length}</span><span className="ev-dim">{sourceFiles} {sourceFiles === 1 ? 'file' : 'files'}</span></h3>
           {evidenceState.refreshing && <span className="ev-dim">Updating…</span>}
         </header>
         {evidenceState.error && <ErrorLine>{evidenceState.error}</ErrorLine>}

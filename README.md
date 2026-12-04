@@ -220,8 +220,10 @@ Packet capture is opt-in. To enable it on a monitored Linux host, set `PCAP_ENAB
 
 | Layer | Contents | Default |
 | --- | --- | --- |
-| Full | Every captured packet | Newest 5 minutes (`PCAP_FULL_SECONDS`) |
-| Trimmed | Each connection's first 16 KB (encrypted) or 1 MB (unencrypted) of data, its start and end packets, and all DNS. Copies that `-i any` records on a second interface are removed. | Up to 60 minutes (`PCAP_HISTORY_SECONDS`) |
+| Full | Every captured packet | The whole window by default (`PCAP_FULL_SECONDS` = `PCAP_HISTORY_SECONDS` = 15 minutes) |
+| Trimmed | Each connection's first 16 KB (encrypted) or 1 MB (unencrypted) of data, its start and end packets, and all DNS. Copies that `-i any` records on a second interface are removed. | Only when the size limit is reached, or when `PCAP_FULL_SECONDS` is set below the window |
+
+**How much history a host keeps** is set per host in Settings, under Collector: the window (default 15 minutes) and a size limit (default 300 MB). The master sends it to the collector, which checks it against its own free disk (at most 80%) and keeps it across restarts. Everything in the window stays in full detail; the oldest minutes are trimmed early only when the size limit is reached. Alert captures ask for as much as the host is set to keep. The environment values below are the defaults for a host that has not been changed in Settings.
 
 Segments are removed by age. `PCAP_MAX_TOTAL_SIZE_MB` (300) caps the history: at the cap the collector first trims minutes early, then removes the oldest, and the UI shows how much history is really held. Trimming records how many bytes each cut connection really moved. Files larger than the limit cannot be rebuilt from trimmed minutes.
 

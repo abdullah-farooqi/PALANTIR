@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS monitored_nodes (
     hostname        TEXT        NOT NULL,
     collector_url   TEXT        NOT NULL,
     capabilities    JSONB,
+    pcap_history_minutes INT,
+    pcap_max_size_mb INT,
     os_type         TEXT        NOT NULL DEFAULT 'linux',
     active          BOOLEAN     NOT NULL DEFAULT TRUE,
     context_count   INT,                        -- set on registration
@@ -51,6 +53,8 @@ ALTER TABLE metric_snapshots ADD COLUMN IF NOT EXISTS top_processes JSONB;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS machine_id TEXT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS collector_url TEXT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS capabilities JSONB;
+ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS pcap_history_minutes INT;
+ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS pcap_max_size_mb INT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS last_collection_at TIMESTAMPTZ;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='monitored_nodes' AND column_name='netdata_url') THEN ALTER TABLE monitored_nodes ALTER COLUMN netdata_url DROP NOT NULL; END IF; END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_monitored_nodes_machine_id ON monitored_nodes(machine_id) WHERE machine_id IS NOT NULL;
