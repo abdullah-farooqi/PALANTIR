@@ -75,7 +75,7 @@ systemctl status palantir-collector
 ```
 It needs `python3`, `python3-venv` and `tcpdump`, and runs as root because it reads other processes and opens capture sockets. Measured memory with capture off: about 71 MB; `tcpdump` adds to that. It does not fit in 25 MB.
 
-Docker alternative: `sudo bash scripts/Automatic-Host-Setup.sh` (uses a rootless Docker socket when one exists). Run one or the other, not both.
+Docker alternative: `bash scripts/Automatic-Host-Setup.sh`, without sudo (uses a rootless Docker socket when one exists). Run one or the other, not both.
 
 ## 3. Changing IP addresses
 

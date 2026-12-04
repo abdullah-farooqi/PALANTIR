@@ -12,7 +12,7 @@ export default function AttentionPanel({ detail, onOpen }) {
   const findings = captureFindings(detail);
   if (!findings.length) return null;
   return (
-    <section aria-labelledby="attention-heading" style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14, marginBottom: 16 }}>
+    <section aria-labelledby="attention-heading" style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14 }}>
       <h3 id="attention-heading" style={{ margin: '0 0 8px', fontSize: 13, color: '#FFFFFF' }}>What needs attention</h3>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
         {findings.map(({ tone, title, text, tab, view }) => {

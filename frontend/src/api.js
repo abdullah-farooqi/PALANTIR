@@ -16,6 +16,8 @@
 //   GET    /logs                                    fleet log search (cursor paged)
 //   GET    /investigations/search | POST /investigations
 //   GET    /fleet/summary  /health/operations       fleet + pipeline health
+import { describeFailure, reportDown, reportUp } from './lib/connection.js';
+
 const BASE = (import.meta.env?.VITE_API_BASE || '') + '/api/v1';
 
 export class ApiError extends Error {
@@ -33,19 +35,6 @@ function readDetail(body) {
   if (Array.isArray(d)) return d.map((x) => x.msg || JSON.stringify(x)).join('; ');
   if (d && typeof d === 'object') return d.message || JSON.stringify(d);
   return '';
-}
-
-function friendly(status, detail) {
-  if (status === 401) {
-    return 'API token missing or wrong. Set PALANTIR_API_READ_TOKEN / PALANTIR_API_ADMIN_TOKEN in the repo .env (same values as the backend) and restart `npm run dev`.';
-  }
-  if (status === 403) {
-    return detail || 'This action needs the admin token. Start the UI with PALANTIR_UI_ROLE=admin.';
-  }
-  if (status === 503 && /not configured|distinct/i.test(detail || '')) {
-    return `Backend auth is not configured: ${detail}. Fill the API tokens in the backend .env and recreate the backend container.`;
-  }
-  return detail || '';
 }
 
 function qs(params) {
@@ -68,23 +57,24 @@ async function request(path, options = {}, { base = BASE, signal } = {}) {
     });
   } catch (err) {
     if (err && err.name === 'AbortError') throw err;
-    throw new ApiError('Cannot reach the PALANTIR backend. Is it running (docker compose ps) on port 8000?', 0);
+    reportDown();
+    throw new ApiError(describeFailure(0), 0);
   }
 
   if (!res.ok) {
     let detail = '';
+    let answered = false;
     try {
       detail = readDetail(await res.json());
+      answered = true; // JSON with a detail comes from the API itself, so the server is up
     } catch (err) {
-      // body was not JSON (Caddy "Read access required" text etc.)
+      // not JSON: the proxy's own error page when nothing answers, or Caddy's text
     }
-    const message =
-      friendly(res.status, detail) ||
-      (res.status >= 500
-        ? `Backend error (${res.status}). Check \`docker compose logs backend\`.`
-        : `Request failed (${res.status} ${res.statusText})`);
-    throw new ApiError(message, res.status);
+    if (answered || res.status < 500) reportUp();
+    else reportDown();
+    throw new ApiError(describeFailure(res.status, detail), res.status);
   }
+  reportUp();
   if (res.status === 204) return null;
   return res.json();
 }
@@ -128,11 +118,19 @@ export const api = {
     request(`/investigations/${id}/evidence/capture${qs({ history_minutes: historyMinutes })}`, { method: 'POST' }),
   combineSnapshot: (id, snapshotId) => request(`/investigations/${id}/snapshots/${snapshotId}/combine`, { method: 'POST' }),
   getInvestigationTimeline: (id) => request(`/investigations/${id}/timeline`),
+  // ---- network evidence by host ---------------------------------------------
+  getHostEvidence: (nodeId) => request(`/nodes/${nodeId}/evidence`),
+  getHostAnalysisRuns: (nodeId) => request(`/nodes/${nodeId}/analysis`),
+  captureHostEvidence: (nodeId, historyMinutes) =>
+    request(`/nodes/${nodeId}/evidence/capture${qs({ history_minutes: historyMinutes })}`, { method: 'POST' }),
+  getHostTimeline: (nodeId, { at, investigationId } = {}) =>
+    request(`/nodes/${nodeId}/timeline${qs({ at, investigation_id: investigationId })}`),
   retryInvestigationEvidenceTransfer: (id, fileId) =>
     request(`/investigations/${id}/evidence/${encodeURIComponent(fileId)}/retry`, { method: 'POST' }),
   investigationEvidenceDownloadUrl: (id, fileId) =>
     `${BASE}/investigations/${id}/evidence/${encodeURIComponent(fileId)}/download`,
   getNodeCaptureStatus: (id) => request(`/nodes/${id}/capture/status`),
+  setNodeCaptureSettings: (id, body) => request(`/nodes/${id}/capture/settings`, { method: 'PUT', body: JSON.stringify(body) }),
   startNodeCapture: (id) => request(`/nodes/${id}/capture/start`, { method: 'POST' }),
   stopNodeCapture: (id) => request(`/nodes/${id}/capture/stop`, { method: 'POST' }),
   getInvestigationAnalysisRuns: (id) => request(`/investigations/${id}/analysis`),
@@ -156,9 +154,13 @@ export const api = {
   deleteIocAllowlist: (id) => request(`/investigations/allowlist/${id}`, { method: 'DELETE' }),
   exportInvestigation: (id, format = 'json') => request(`/investigations/${id}/export${qs({ format })}`),
   exportInvestigationPdf: async (id) => {
-    const res = await fetch(`${BASE}/investigations/${id}/export${qs({ format: 'pdf' })}`, {
-      headers: { Accept: 'application/pdf' },
-    });
+    let res;
+    try {
+      res = await fetch(`${BASE}/investigations/${id}/export${qs({ format: 'pdf' })}`, { headers: { Accept: 'application/pdf' } });
+    } catch (err) {
+      reportDown();
+      throw new ApiError(describeFailure(0), 0);
+    }
     if (!res.ok) {
       let detail = '';
       try {
@@ -166,7 +168,7 @@ export const api = {
       } catch (err) {
         // non-JSON error body
       }
-      throw new ApiError(friendly(res.status, detail) || `PDF export failed (${res.status})`, res.status);
+      throw new ApiError(describeFailure(res.status, detail), res.status);
     }
     return res.blob();
   },

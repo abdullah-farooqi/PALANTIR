@@ -8,6 +8,7 @@ import { humanizeName, statusTone } from '../../lib/events';
 import { thresholdLock } from '../../lib/a11y';
 import { CAN_WRITE } from '../../lib/role';
 import AllowlistPanel from './AllowlistPanel';
+import CaptureHistoryCard from './CaptureHistoryCard';
 
 const TABS = [
   { key: 'thresholds', label: 'Alert thresholds' },
@@ -350,7 +351,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
     </Card>
   );
 
-  const collectorPanel = <div className="ev-stack">{intervalCard}{collectorCard}</div>;
+  const collectorPanel = <div className="ev-stack"><CaptureHistoryCard node={node} onToast={onToast} />{intervalCard}{collectorCard}</div>;
 
   const healthPanel = fleet?.data ? (
     <Card

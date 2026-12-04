@@ -3,11 +3,12 @@ import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { snapshotGroups, visibleRuns } from '../../lib/snapshots';
 
-// Capture files, analysis runs and the selected run's summary for one investigation.
-export function useEvidenceData(investigation, refreshMs) {
-  const id = investigation.id;
-  const evidenceState = usePolling(() => api.getInvestigationEvidence(id), [id], refreshMs, Boolean(id));
-  const runsState = usePolling(() => api.getInvestigationAnalysisRuns(id), [id], 5000, Boolean(id));
+// Capture files, analysis runs and the selected run's summary for one host, whoever the captures were taken for.
+// Every run carries its own investigation, which the analysis routes still need.
+export function useEvidenceData(host, refreshMs) {
+  const id = host.id;
+  const evidenceState = usePolling(() => api.getHostEvidence(id), [id], refreshMs, Boolean(id));
+  const runsState = usePolling(() => api.getHostAnalysisRuns(id), [id], 5000, Boolean(id));
   const [selectedRunId, setSelectedRunId] = useState('');
 
   const evidence = useMemo(() => evidenceState.data?.items || [], [evidenceState.data]);
@@ -24,7 +25,7 @@ export function useEvidenceData(investigation, refreshMs) {
   const selectedEvidence = evidence.find((item) => item.file_id === selectedRun?.evidence_id) || null;
 
   const detailState = usePolling(
-    () => (selectedRun ? api.getInvestigationAnalysisDetail(id, selectedRun.run_id, false) : Promise.resolve(null)),
+    () => (selectedRun ? api.getInvestigationAnalysisDetail(selectedRun.investigation_id, selectedRun.run_id, false) : Promise.resolve(null)),
     [id, selectedRun?.run_id],
     isActiveRun ? 5000 : 15000,
     Boolean(selectedRun),
@@ -33,7 +34,7 @@ export function useEvidenceData(investigation, refreshMs) {
   return {
     evidenceState, runsState, detailState,
     evidence, runs, groups, completeEvidence, inFlightEvidence,
-    selectedRun, selectedEvidence, isActiveRun,
+    selectedRun, selectedEvidence, isActiveRun, investigationId: selectedRun?.investigation_id ?? null,
     detail: detailState.data,
     selectRun: setSelectedRunId,
   };
