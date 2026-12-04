@@ -1,26 +1,39 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { REFRESH_OPTIONS } from '../layout/Layout';
-import { Box, Dot, Empty, ErrorLine, Spinner } from '../ui/ui';
+import { Badge, Dot, Empty, ErrorLine, Spinner } from '../ui/ui';
 import { AGENT } from '../../lib/metrics';
-import { formatRelative } from '../../lib/format';
-import { statusTone } from '../../lib/events';
+import { formatAgo } from '../../lib/format';
+import { humanizeName, statusTone } from '../../lib/events';
 import { thresholdLock } from '../../lib/a11y';
 import { CAN_WRITE } from '../../lib/role';
 import AllowlistPanel from './AllowlistPanel';
 
-const INPUT_STYLE = {
-  width: 72,
-  background: '#0A0B0D',
-  border: '1px solid #21262D',
-  padding: '4px 8px',
-  color: '#fff',
-  borderRadius: 6,
-  fontFamily: 'JetBrains Mono, monospace',
-  fontSize: 12,
-};
+const TABS = [
+  { key: 'thresholds', label: 'Alert thresholds' },
+  { key: 'screen', label: 'Screen & shortcuts' },
+  { key: 'allowlist', label: 'IOC allowlist' },
+  { key: 'collector', label: 'Collector' },
+  { key: 'health', label: 'System health' },
+];
+
+const HEALTHY = ['healthy', 'running'];
+
+function Card({ id, title, right, children }) {
+  return (
+    <section className="ev-card" aria-labelledby={id}>
+      <header className="ev-card-head">
+        <h3 id={id} className="ev-card-title">{title}</h3>
+        {right}
+      </header>
+      {children}
+    </section>
+  );
+}
 
 export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs, onRefresh, refreshing, onBack, onToast }) {
+  const [tab, setTab] = useState('thresholds');
+  const tabButtons = useRef({});
   const [thresholds, setThresholds] = useState([]);
   const [loadingThresholds, setLoadingThresholds] = useState(false);
   const [savingId, setSavingId] = useState(null);
@@ -47,18 +60,11 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
         if (!mounted) return;
         setThresholds(items || []);
         const initial = {};
-        (items || []).forEach((t) => {
-          initial[t.id] = { warn: t.warning_val, crit: t.critical_val };
-        });
+        (items || []).forEach((t) => { initial[t.id] = { warn: t.warning_val, crit: t.critical_val }; });
         setEditValues(initial);
       })
-      .catch((err) => {
-        if (!mounted) return;
-        onToast && onToast(err.message || 'Failed to load alert thresholds', true);
-      })
-      .finally(() => {
-        if (mounted) setLoadingThresholds(false);
-      });
+      .catch((err) => { if (mounted) onToast && onToast(err.message || 'Failed to load alert thresholds', true); })
+      .finally(() => { if (mounted) setLoadingThresholds(false); });
     api.getThresholdMetrics().then((items) => mounted && setMetrics(items || [])).catch(() => {});
     api.getCollectionSettings()
       .then((cfg) => { if (mounted) { setIntervalValue(cfg.interval_seconds); setIntervalDraft(String(cfg.interval_seconds)); } })
@@ -127,18 +133,9 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
     if (!vals) return;
     const warn = parseFloat(vals.warn);
     const crit = parseFloat(vals.crit);
-    if (Number.isNaN(warn) || Number.isNaN(crit)) {
-      onToast && onToast('Threshold values must be valid numbers', true);
-      return;
-    }
-    if (warn > crit) {
-      onToast && onToast('The warning level cannot be above the critical level', true);
-      return;
-    }
-    if (warn < 0 || crit < 0) {
-      onToast && onToast('Threshold values cannot be negative', true);
-      return;
-    }
+    if (Number.isNaN(warn) || Number.isNaN(crit)) { onToast && onToast('Threshold values must be valid numbers', true); return; }
+    if (warn > crit) { onToast && onToast('The warning level cannot be above the critical level', true); return; }
+    if (warn < 0 || crit < 0) { onToast && onToast('Threshold values cannot be negative', true); return; }
     setSavingId(id);
     try {
       const updated = await api.updateThreshold(id, { warning_val: warn, critical_val: crit });
@@ -162,7 +159,8 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
     { label: 'Metrics collection', health: ops?.tasks?.metrics_collection },
     { label: 'Anomaly evaluation', health: ops?.tasks?.anomaly_evaluation },
   ];
-  const age = (iso) => (iso ? formatRelative(iso) : '—');
+  const needAttention = fleet?.data ? healthCards.filter(({ health }) => !HEALTHY.includes(health?.status || 'unknown')).length : 0;
+  const age = (iso) => (iso ? formatAgo(iso) : '—');
 
   const cell = (c, source) => {
     const s = (c.sources || []).find((x) => x.source === source);
@@ -176,449 +174,251 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
     );
   };
 
+  function onTabKey(event, index) {
+    const last = TABS.length - 1;
+    const next = { ArrowRight: index === last ? 0 : index + 1, ArrowLeft: index === 0 ? last : index - 1, Home: 0, End: last }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setTab(TABS[next].key);
+    tabButtons.current[TABS[next].key]?.focus();
+  }
+
+  const setValue = (id, field, value) => setEditValues((prev) => ({ ...prev, [id]: { ...prev[id], [field]: value } }));
+
+  const thresholdsPanel = (
+    <Card id="set-thresholds" title={<>Alert thresholds <span className="ev-count">{thresholds.length}</span></>}>
+      <p className="ev-note" style={{ marginTop: 0, marginBottom: 12 }}>
+        Levels at which every host raises a warning or critical alert. Add a threshold on any listed metric. An alert can start an investigation and fetch captures.
+      </p>
+      {loadingThresholds ? (
+        <p className="ev-note"><Spinner /> loading thresholds…</p>
+      ) : thresholds.length === 0 ? (
+        <Empty>No configurable thresholds found.</Empty>
+      ) : (
+        <div className="ev-table-wrap">
+          <table className="ev-table set-table">
+            <caption className="sr-only">Alert thresholds</caption>
+            <thead>
+              <tr>
+                <th scope="col">Rule</th>
+                <th scope="col">Chart</th>
+                <th scope="col"><span className="set-warn">Warning at or above</span></th>
+                <th scope="col"><span className="set-crit">Critical at or above</span></th>
+                <th scope="col">Apply</th>
+                <th scope="col"><span className="sr-only">Delete</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {thresholds.map((t) => {
+                const current = editValues[t.id] || { warn: t.warning_val, crit: t.critical_val };
+                const dirty = Number(current.warn) !== Number(t.warning_val) || Number(current.crit) !== Number(t.critical_val);
+                const saving = savingId === t.id;
+                const lock = thresholdLock(t, CAN_WRITE);
+                const title = humanizeName(t.name) || t.name;
+                return (
+                  <tr key={t.id} className={dirty ? 'ev-row-active' : ''}>
+                    <td className="ev-file">
+                      <div><strong>{title}</strong> <span className="ev-mono ev-dim">{t.id}</span></div>
+                      {t.description && <div className="ev-dim">{t.description}</div>}
+                      {lock && <div className="threshold-lock">{lock}</div>}
+                    </td>
+                    <td className="ev-mono ev-dim">{t.chart}</td>
+                    <td>
+                      <label className="set-field">
+                        <input type="number" aria-label={`${title}: warning level in ${t.units}`} disabled={Boolean(lock)} value={current.warn} onChange={(e) => setValue(t.id, 'warn', e.target.value)} />
+                        <span className="ev-dim">{t.units}</span>
+                      </label>
+                    </td>
+                    <td>
+                      <label className="set-field">
+                        <input type="number" aria-label={`${title}: critical level in ${t.units}`} disabled={Boolean(lock)} value={current.crit} onChange={(e) => setValue(t.id, 'crit', e.target.value)} />
+                        <span className="ev-dim">{t.units}</span>
+                      </label>
+                    </td>
+                    <td>
+                      <button type="button" className={`btn sm ${dirty ? 'primary' : ''}`} disabled={!dirty || saving || Boolean(lock)} onClick={() => handleSaveThreshold(t.id)}>
+                        {saving ? 'Saving…' : dirty ? 'Apply changes' : 'Saved'}
+                      </button>
+                    </td>
+                    <td>
+                      <button type="button" className="btn sm" disabled={saving || !CAN_WRITE} onClick={() => handleDeleteThreshold(t)} aria-label={`Delete threshold ${title}`}>Delete</button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {CAN_WRITE && (
+        <div className="ev-actions" style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--line, #262B32)' }}>
+          <label className="set-field"><input type="text" aria-label="New threshold name" placeholder="Name, e.g. high load" maxLength={64} value={newRule.name} onChange={(e) => setNewRule((r) => ({ ...r, name: e.target.value }))} style={{ width: 170 }} /></label>
+          <select className="ev-select" aria-label="Metric to watch" value={newRule.metric_key} onChange={(e) => setNewRule((r) => ({ ...r, metric_key: e.target.value }))}>
+            <option value="">Metric…</option>
+            {metrics.map((m) => <option key={m.key} value={m.key}>{m.label} ({m.units})</option>)}
+          </select>
+          <label className="set-field"><input type="number" aria-label="New threshold warning level" placeholder="warn ≥" value={newRule.warn} onChange={(e) => setNewRule((r) => ({ ...r, warn: e.target.value }))} /></label>
+          <label className="set-field"><input type="number" aria-label="New threshold critical level" placeholder="crit ≥" value={newRule.crit} onChange={(e) => setNewRule((r) => ({ ...r, crit: e.target.value }))} /></label>
+          <button type="button" className="btn sm primary" disabled={adding} onClick={handleAddThreshold}>{adding ? 'Adding…' : 'Add threshold'}</button>
+        </div>
+      )}
+    </Card>
+  );
+
+  const intervalCard = (
+    <Card id="set-interval" title="Host collection interval">
+      <p className="ev-note" style={{ marginTop: 0, marginBottom: 12 }}>
+        How often the server collects every host, from 10 to 120 seconds. Shorter means fresher stats, more load on the hosts and more database space.
+      </p>
+      <div className="ev-actions">
+        <label className="set-field">
+          <input type="number" min={10} max={120} step={1} aria-label="Host collection interval in seconds" disabled={!CAN_WRITE || interval === null} value={intervalDraft} onChange={(e) => setIntervalDraft(e.target.value)} />
+          <span className="ev-dim">seconds</span>
+        </label>
+        <button type="button" className="btn sm primary" disabled={!CAN_WRITE || savingInterval || interval === null || Number(intervalDraft) === interval} onClick={handleSaveInterval}>
+          {savingInterval ? 'Saving…' : 'Save interval'}
+        </button>
+      </div>
+      {!CAN_WRITE && <div className="threshold-lock">Changing the collection interval needs the admin role.</div>}
+    </Card>
+  );
+
+  const screenPanel = (
+    <div className="ev-stack">
+      <Card id="set-refresh" title="Screen refresh">
+        <p className="ev-note" style={{ marginTop: 0, marginBottom: 12 }}>
+          How often this browser reloads what it shows. It does not change how often the server collects from hosts, and nothing is reloaded while this tab is hidden.
+        </p>
+        <div className="ev-subtabs" role="group" aria-label="Refresh interval" style={{ marginBottom: 10 }}>
+          {REFRESH_OPTIONS.map((option) => (
+            <button key={option.value} type="button" className={`chip-btn ${refreshMs === option.value ? 'on' : ''}`} aria-pressed={refreshMs === option.value} onClick={() => setRefreshMs(option.value)}>
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p className="ev-dim" style={{ margin: '0 0 12px' }}>
+          {refreshMs === 0 ? 'Paused: this screen only reloads when you press Reload now.' : `This screen reloads every ${refreshMs / 1000} seconds.`}
+        </p>
+        <div className="ev-actions">
+          <button type="button" className="btn sm primary" onClick={onRefresh}>{refreshing ? 'Reloading…' : 'Reload now'}</button>
+        </div>
+      </Card>
+      <Card id="set-keys" title="Keyboard shortcuts">
+        <label className="settings-switch" style={{ marginTop: 0 }}>
+          <input type="checkbox" checked={singleKeys} onChange={(e) => toggleSingleKeys(e.target.checked)} />
+          <span>Single-key shortcuts (1–4, r, t, a, [ ]). Switch off if you use speech input. Alt+1 to Alt+9, Ctrl+K, / and Esc keep working.</span>
+        </label>
+      </Card>
+    </div>
+  );
+
+  const collectorCard = node ? (
+    <Card id="set-collector" title="Collector status & sources" right={<span className="ev-dim ev-mono">{node.hostname}</span>}>
+      <p className="ev-note" style={{ marginTop: 0, marginBottom: 12 }}>
+        Status of telemetry categories actively collected by the PALANTIR host collector on <b>{node.hostname}</b>.
+      </p>
+      {data && data.errors && data.errors.status && <ErrorLine warn>collection-status: {data.errors.status}</ErrorLine>}
+      {cats.length === 0 ? (
+        <Empty>No collection status telemetry available yet.</Empty>
+      ) : (
+        <div className="ev-table-wrap" style={{ marginBottom: 14 }}>
+          <table className="ev-table">
+            <thead>
+              <tr>
+                <th scope="col"><span className="sr-only">Source</span></th>
+                {cats.map((c) => <th key={c.category} scope="col">{c.label || c.category}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row" className="ev-dim">collector</th>
+                {cats.map((c) => <td key={c.category}>{cell(c, AGENT)}</td>)}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+      <dl className="ev-facts">
+        <div className="ev-fact"><dt>Last contact</dt><dd>{node.last_seen_at ? formatAgo(node.last_seen_at) : '—'}</dd></div>
+        <div className="ev-fact"><dt>Last collection</dt><dd>{node.last_collection_at ? formatAgo(node.last_collection_at) : '—'}</dd></div>
+        <div className="ev-fact"><dt>Collector endpoint</dt><dd>{node.collector_url || 'not configured'}</dd></div>
+      </dl>
+    </Card>
+  ) : (
+    <Card id="set-collector" title="Collector status & sources">
+      <Empty>No host is selected. Open Hosts, choose a host, then come back here to see its collector status.</Empty>
+    </Card>
+  );
+
+  const collectorPanel = <div className="ev-stack">{intervalCard}{collectorCard}</div>;
+
+  const healthPanel = fleet?.data ? (
+    <Card
+      id="set-health"
+      title="Background pipeline & operational health"
+      right={<Badge tone={ops?.status === 'healthy' ? 'green' : ops?.status ? 'yellow' : 'dim'}>{ops?.status ? ops.status.charAt(0).toUpperCase() + ops.status.slice(1) : 'Health unknown'}</Badge>}
+    >
+      <p className="ev-note" style={{ marginTop: 0, marginBottom: 12 }}>
+        Status of backend core services, message brokers, and background worker task dispatchers.
+      </p>
+      <div className="settings-health-grid">
+        {healthCards.map(({ label, health }) => {
+          const status = health?.status || 'unknown';
+          const tone = HEALTHY.includes(status) ? 'green' : ['stale', 'unknown'].includes(status) ? 'yellow' : 'red';
+          return (
+            <div className="settings-health-card" key={label} title={health?.error_code || undefined}>
+              <span>{label}</span>
+              <span className={`settings-health-status ${tone}`}><Dot tone={tone} />{status.toUpperCase()}</span>
+            </div>
+          );
+        })}
+        <div className="settings-health-card">
+          <span>Queue depth{ops?.celery?.default_queue ? ` · ${ops.celery.default_queue}` : ''}</span>
+          <strong>{ops?.celery?.queue_depth ?? '—'}</strong>
+        </div>
+      </div>
+    </Card>
+  ) : (
+    <Card id="set-health" title="Background pipeline & operational health">
+      <Empty>{fleet?.error ? `Health is unavailable: ${fleet.error}` : <><Spinner /> Loading health…</>}</Empty>
+    </Card>
+  );
+
+  const panels = { thresholds: thresholdsPanel, screen: screenPanel, allowlist: <AllowlistPanel onToast={onToast} />, collector: collectorPanel, health: healthPanel };
+
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Top Header Bar matching Cyber Theme */}
-      <div
-        className="overview-header-bar"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '10px 16px',
-          background: '#080d09',
-          borderRadius: 10,
-          border: '1.5px solid #21262D',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+    <div className="ev-workspace">
+      <div className="node-header-nav ev-header">
+        <div className="node-header-identity">
           {onBack && (
-            <button
-              className="btn primary"
-              onClick={onBack}
-              title="Go back"
-              style={{
-                width: 38,
-                height: 38,
-                padding: 0,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: 8,
-                fontSize: 20,
-                fontWeight: 'bold',
-              }}
-            >
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="19" y1="12" x2="5" y2="12"></line>
-                <polyline points="12 19 5 12 12 5"></polyline>
+            <button type="button" className="node-header-back" onClick={onBack} aria-label="Go back" title="Go back">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="19" y1="12" x2="5" y2="12" />
+                <polyline points="12 19 5 12 12 5" />
               </svg>
             </button>
           )}
-          <span style={{ fontSize: '1.25rem', fontWeight: 600, color: '#fff' }}>
-            System settings
-          </span>
-          <span className="tone-dim" style={{ fontSize: '0.9rem', fontFamily: 'JetBrains Mono, monospace' }}>
-            Configuration & sensors
-          </span>
+          <span className="node-header-hostname">Settings</span>
+          <span className="node-header-address">Configuration &amp; sensors</span>
         </div>
-
-      </div>
-
-      {/* Grid: Alert Thresholds & Telemetry Refresh */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 520px), 1fr))', gap: 14 }}>
-        {/* Box 1: Alert Thresholds */}
-        <Box
-          n={1}
-          title="Alert thresholds"
-          hot
-        >
-          <div style={{ padding: '6px 4px' }}>
-            <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 14 }}>
-              Levels at which every host raises a warning or critical alert. Add a threshold on any listed metric. An alert can start an investigation and fetch captures.
-            </p>
-
-            {loadingThresholds ? (
-              <div style={{ padding: 20, textAlign: 'center' }}>
-                <Spinner /> <span className="tone-dim">loading thresholds…</span>
-              </div>
-            ) : thresholds.length === 0 ? (
-              <Empty>No configurable thresholds found.</Empty>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {thresholds.map((t) => {
-                  const currentVals = editValues[t.id] || { warn: t.warning_val, crit: t.critical_val };
-                  const isDirty =
-                    Number(currentVals.warn) !== Number(t.warning_val) ||
-                    Number(currentVals.crit) !== Number(t.critical_val);
-                  const isSaving = savingId === t.id;
-                  const lock = thresholdLock(t, CAN_WRITE);
-
-                  return (
-                    <div
-                      key={t.id}
-                      style={{
-                        background: '#101215',
-                        border: isDirty ? '1px solid #4CC38A' : '1px solid #21262D',
-                        borderRadius: 8,
-                        padding: '12px 14px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 10,
-                        transition: 'border 0.2s ease',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <div>
-                          <span
-                            style={{
-                              color: '#E8EAED',
-                              fontWeight: 600,
-                              fontSize: 12,
-                              fontFamily: 'JetBrains Mono, monospace',
-                              marginRight: 8,
-                            }}
-                          >
-                            {t.id}
-                          </span>
-                          <span style={{ color: '#E8EAED', fontWeight: 600, fontSize: 12 }}>
-                            {t.name}
-                          </span>
-                        </div>
-                        <span className="tone-dim" style={{ fontSize: 12, fontFamily: 'JetBrains Mono, monospace' }}>
-                          chart: {t.chart}
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-                        {/* WARNING threshold input */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span
-                            style={{
-                              background: 'rgba(251, 191, 36, 0.14)',
-                              border: '1px solid #78350f',
-                              color: '#F5A524',
-                              fontSize: 12,
-                              fontWeight: 600,
-                              padding: '2px 6px',
-                              borderRadius: 4,
-                            }}
-                          >
-                            WARN ≥
-                          </span>
-                          <input
-                            type="number"
-                            aria-label={`${t.name}: warning level in ${t.units}`}
-                            disabled={Boolean(lock)}
-                            className="in"
-                            style={{
-                              width: 72,
-                              background: '#0A0B0D',
-                              border: '1px solid #21262D',
-                              padding: '4px 8px',
-                              color: '#fff',
-                              borderRadius: 6,
-                              fontFamily: 'JetBrains Mono, monospace',
-                              fontSize: 12,
-                            }}
-                            value={currentVals.warn}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setEditValues((prev) => ({
-                                ...prev,
-                                [t.id]: { ...prev[t.id], warn: val },
-                              }));
-                            }}
-                          />
-                          <span className="tone-dim">{t.units}</span>
-                        </div>
-
-                        {/* CRITICAL threshold input */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span
-                            style={{
-                              background: 'rgba(229, 72, 77, 0.14)',
-                              border: '1px solid #3A1F21',
-                              color: '#E5484D',
-                              fontSize: 12,
-                              fontWeight: 600,
-                              padding: '2px 6px',
-                              borderRadius: 4,
-                            }}
-                          >
-                            CRIT ≥
-                          </span>
-                          <input
-                            type="number"
-                            aria-label={`${t.name}: critical level in ${t.units}`}
-                            disabled={Boolean(lock)}
-                            className="in"
-                            style={{
-                              width: 72,
-                              background: '#0A0B0D',
-                              border: '1px solid #21262D',
-                              padding: '4px 8px',
-                              color: '#fff',
-                              borderRadius: 6,
-                              fontFamily: 'JetBrains Mono, monospace',
-                              fontSize: 12,
-                            }}
-                            value={currentVals.crit}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setEditValues((prev) => ({
-                                ...prev,
-                                [t.id]: { ...prev[t.id], crit: val },
-                              }));
-                            }}
-                          />
-                          <span className="tone-dim">{t.units}</span>
-                        </div>
-
-                        {/* Save Action Button */}
-                        <div style={{ marginLeft: 'auto' }}>
-                          <button
-                            className="btn primary sm"
-                            disabled={!isDirty || isSaving || Boolean(lock)}
-                            onClick={() => handleSaveThreshold(t.id)}
-                            style={{
-                              padding: '4px 12px',
-                              fontSize: 12,
-                              borderRadius: 6,
-                              opacity: !isDirty ? 0.45 : 1,
-                              cursor: !isDirty ? 'default' : 'pointer',
-                            }}
-                          >
-                            {isSaving ? 'Saving…' : isDirty ? 'Apply Changes' : 'Saved'}
-                          </button>
-                          <button
-                            className="btn sm"
-                            disabled={isSaving || !CAN_WRITE}
-                            onClick={() => handleDeleteThreshold(t)}
-                            aria-label={`Delete threshold ${t.name}`}
-                            style={{ padding: '4px 12px', fontSize: 12, borderRadius: 6, marginLeft: 8 }}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </div>
-
-                      {lock && <div className="threshold-lock">{lock}</div>}
-
-                      {t.description && (
-                        <div style={{ fontSize: 12, color: '#8B93A0' }}>
-                          {t.description}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {CAN_WRITE && (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 14, paddingTop: 14, borderTop: '1px solid #1D2126' }}>
-                <input
-                  className="in"
-                  aria-label="New threshold name"
-                  placeholder="Name, e.g. high load"
-                  maxLength={64}
-                  value={newRule.name}
-                  onChange={(e) => setNewRule((r) => ({ ...r, name: e.target.value }))}
-                  style={{ ...INPUT_STYLE, width: 170 }}
-                />
-                <select
-                  className="in"
-                  aria-label="Metric to watch"
-                  value={newRule.metric_key}
-                  onChange={(e) => setNewRule((r) => ({ ...r, metric_key: e.target.value }))}
-                  style={{ ...INPUT_STYLE, width: 210 }}
-                >
-                  <option value="">Metric…</option>
-                  {metrics.map((m) => <option key={m.key} value={m.key}>{m.label} ({m.units})</option>)}
-                </select>
-                <input type="number" className="in" aria-label="New threshold warning level" placeholder="warn ≥"
-                  value={newRule.warn} onChange={(e) => setNewRule((r) => ({ ...r, warn: e.target.value }))} style={INPUT_STYLE} />
-                <input type="number" className="in" aria-label="New threshold critical level" placeholder="crit ≥"
-                  value={newRule.crit} onChange={(e) => setNewRule((r) => ({ ...r, crit: e.target.value }))} style={INPUT_STYLE} />
-                <button className="btn primary sm" disabled={adding} onClick={handleAddThreshold} style={{ padding: '4px 12px', fontSize: 12, borderRadius: 6 }}>
-                  {adding ? 'Adding…' : 'Add threshold'}
-                </button>
-              </div>
-            )}
-          </div>
-        </Box>
-
-        {/* Box 2: Telemetry Refresh Settings */}
-        <Box
-          n={2}
-          title="Screen refresh"
-          hot
-        >
-          <div style={{ padding: '6px 4px' }}>
-            <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 14 }}>
-              How often this browser reloads what it shows. It does not change how often the server collects from hosts, and nothing is reloaded while this tab is hidden.
-            </p>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 10, marginBottom: 16 }}>
-              {REFRESH_OPTIONS.map((option) => {
-                const isSelected = refreshMs === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => setRefreshMs(option.value)}
-                    style={{
-                      background: isSelected ? 'rgba(76, 195, 138, 0.12)' : '#101215',
-                      border: isSelected ? '1.5px solid #4CC38A' : '1px solid #21262D',
-                      borderRadius: 8,
-                      padding: '12px 8px',
-                      cursor: 'pointer',
-                      textAlign: 'center',
-                      transition: 'all 0.15s ease',
-                      boxShadow: isSelected ? '0 0 10px rgba(76, 195, 138, 0.2)' : 'none',
-                    }}
-                  >
-                    <div style={{ fontSize: 16, fontWeight: 600, color: isSelected ? '#4CC38A' : '#fff', marginBottom: 2 }}>
-                      {option.label}
-                    </div>
-                    <div style={{ fontSize: 12, color: isSelected ? '#a3e635' : '#6a8a71', fontWeight: 600 }}>
-                      {option.value === 0 ? 'Manual Only' : `${option.value / 1000}s Interval`}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, borderTop: '1px solid #1D2126' }}>
-              <span style={{ color: '#8aa690', fontSize: 12 }}>Reload this screen now:</span>
+        <div className="node-header-tabs" role="tablist" aria-label="Settings sections">
+          {TABS.map((item, index) => {
+            const active = tab === item.key;
+            return (
               <button
-                className="btn primary sm"
-                onClick={onRefresh}
-                style={{ padding: '6px 14px', fontSize: 12, borderRadius: 6 }}
+                key={item.key} id={`set-tab-${item.key}`} ref={(el) => { tabButtons.current[item.key] = el; }}
+                type="button" role="tab" aria-selected={active} aria-controls="set-panel" tabIndex={active ? 0 : -1}
+                className={`node-header-tab ${active ? 'active' : ''}`}
+                onClick={() => setTab(item.key)} onKeyDown={(event) => onTabKey(event, index)}
               >
-                {refreshing ? 'Reloading…' : 'Reload now'}
+                {item.label}
+                {item.key === 'health' && needAttention > 0 && <span className="ev-tab-count bad" title={`${needAttention} service${needAttention === 1 ? '' : 's'} not healthy`}>{needAttention}</span>}
               </button>
-            </div>
-            <div style={{ paddingTop: 14, marginTop: 14, borderTop: '1px solid #1D2126' }}>
-              <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 10 }}>
-                How often the server collects every host, from 10 to 120 seconds. Shorter means fresher stats, more load on the hosts and more database space.
-              </p>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input
-                  type="number"
-                  className="in"
-                  min={10}
-                  max={120}
-                  step={1}
-                  aria-label="Host collection interval in seconds"
-                  disabled={!CAN_WRITE || interval === null}
-                  value={intervalDraft}
-                  onChange={(e) => setIntervalDraft(e.target.value)}
-                  style={INPUT_STYLE}
-                />
-                <span className="tone-dim">seconds</span>
-                <button
-                  className="btn primary sm"
-                  disabled={!CAN_WRITE || savingInterval || interval === null || Number(intervalDraft) === interval}
-                  onClick={handleSaveInterval}
-                  style={{ padding: '4px 12px', fontSize: 12, borderRadius: 6, marginLeft: 'auto' }}
-                >
-                  {savingInterval ? 'Saving…' : 'Save interval'}
-                </button>
-              </div>
-              {!CAN_WRITE && <div className="threshold-lock">Changing the collection interval needs the admin role.</div>}
-            </div>
-            <label className="settings-switch">
-              <input type="checkbox" checked={singleKeys} onChange={(e) => toggleSingleKeys(e.target.checked)} />
-              <span>Single-key shortcuts (1–4, r, t, a, [ ]). Switch off if you use speech input. Alt+1 to Alt+9, Ctrl+K, / and Esc keep working.</span>
-            </label>
-          </div>
-        </Box>
+            );
+          })}
+        </div>
       </div>
-
-      <AllowlistPanel onToast={onToast} />
-
-      {/* Box 3: Host Telemetry Sources Status (when a node is selected) */}
-      {node && (
-        <Box
-          n={3}
-          title="Collector status & sources"
-          hot
-          right={<span className="tone-dim">{node.hostname}</span>}
-        >
-          <div style={{ padding: '6px 4px' }}>
-            <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 12 }}>
-              Status of telemetry categories actively collected by the PALANTIR host collector on <b>{node.hostname}</b>.
-            </p>
-
-            {data && data.errors && data.errors.status && <ErrorLine warn>collection-status: {data.errors.status}</ErrorLine>}
-
-            {cats.length === 0 ? (
-              <Empty>No collection status telemetry available yet.</Empty>
-            ) : (
-              <div className="box-scroll" style={{ overflowX: 'auto', marginBottom: 14 }}>
-                <table className="tbl">
-                  <thead>
-                    <tr>
-                      <th />
-                      {cats.map((c) => <th key={c.category}>{c.label || c.category}</th>)}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td className="tone-dim" style={{ fontWeight: 600, color: '#8B93A0' }}>collector</td>
-                      {cats.map((c) => <td key={c.category}>{cell(c, AGENT)}</td>)}
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            <div style={{ paddingTop: 10, borderTop: '1px solid #1D2126', color: '#8B93A0', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' }}>
-              <div>
-                last contact: <span style={{ color: '#E8EAED' }}>{formatRelative(node.last_seen_at)}</span> • last collection: <span style={{ color: '#E8EAED' }}>{formatRelative(node.last_collection_at)}</span>
-              </div>
-              <div style={{ marginTop: 4 }}>
-                collector endpoint: <span style={{ color: '#E8EAED' }}>{node.collector_url || 'not configured'}</span>
-              </div>
-            </div>
-          </div>
-        </Box>
-      )}
-
-      {/* Box 4: Background Workers & Operational Health */}
-      {fleet?.data && (
-        <Box
-          n={4}
-          title="Background pipeline & operational health"
-          hot
-          right={<span className="tone-dim">{ops?.status ? ops.status.charAt(0).toUpperCase() + ops.status.slice(1) : 'Health unknown'}</span>}
-        >
-          <div style={{ padding: '6px 4px' }}>
-            <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 14 }}>
-              Status of backend core services, message brokers, and background worker task dispatchers.
-            </p>
-
-            <div className="settings-health-grid">
-              {healthCards.map(({ label, health }) => {
-                const status = health?.status || 'unknown';
-                const tone = ['healthy', 'running'].includes(status) ? 'green' : ['stale', 'unknown'].includes(status) ? 'yellow' : 'red';
-                return (
-                  <div className="settings-health-card" key={label} title={health?.error_code || undefined}>
-                    <span>{label}</span>
-                    <span className={`settings-health-status ${tone}`}><Dot tone={tone} />{status.toUpperCase()}</span>
-                  </div>
-                );
-              })}
-              <div className="settings-health-card">
-                <span>Queue depth{ops?.celery?.default_queue ? ` · ${ops.celery.default_queue}` : ''}</span>
-                <strong>{ops?.celery?.queue_depth ?? '—'}</strong>
-              </div>
-            </div>
-          </div>
-        </Box>
-      )}
+      <div id="set-panel" role="tabpanel" aria-labelledby={`set-tab-${tab}`} className="ev-panel">{panels[tab]}</div>
     </div>
   );
 }

@@ -126,6 +126,7 @@ export const api = {
   getInvestigationEvidence: (id) => request(`/investigations/${id}/evidence`),
   captureInvestigationEvidence: (id, historyMinutes) =>
     request(`/investigations/${id}/evidence/capture${qs({ history_minutes: historyMinutes })}`, { method: 'POST' }),
+  combineSnapshot: (id, snapshotId) => request(`/investigations/${id}/snapshots/${snapshotId}/combine`, { method: 'POST' }),
   getInvestigationTimeline: (id) => request(`/investigations/${id}/timeline`),
   retryInvestigationEvidenceTransfer: (id, fileId) =>
     request(`/investigations/${id}/evidence/${encodeURIComponent(fileId)}/retry`, { method: 'POST' }),

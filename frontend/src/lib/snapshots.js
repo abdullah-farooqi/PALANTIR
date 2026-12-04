@@ -1,0 +1,97 @@
+// A snapshot reaches the master as several capture files. The server merges them into one combined
+// capture that is analysed once; the page shows each snapshot as one thing. Pure helpers, no fetching.
+
+const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const CLOCK = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+// "4 Dec 11:03–11:19", or both dates when it crosses midnight.
+export function rangeLabel(from, to) {
+  if (!from) return 'time not recorded';
+  const start = new Date(from);
+  const end = to ? new Date(to) : null;
+  if (!end) return `${DAY.format(start)} ${CLOCK.format(start)}`;
+  if (sameDay(start, end)) return `${DAY.format(start)} ${CLOCK.format(start)}–${CLOCK.format(end)}`;
+  return `${DAY.format(start)} ${CLOCK.format(start)} – ${DAY.format(end)} ${CLOCK.format(end)}`;
+}
+
+// shortcut: the Combine button needs the server's snapshot merge, which is not on this branch; turn on when it is.
+export const SNAPSHOT_COMBINE = false;
+
+const waiting = (item) => ['queued', 'uploading'].includes(item.status);
+const analysing = (status) => ['pending', 'running'].includes(status);
+const earliest = (items, key) => items.map((item) => item[key]).filter(Boolean).sort()[0] || null;
+const latest = (items, key) => items.map((item) => item[key]).filter(Boolean).sort().slice(-1)[0] || null;
+
+// state: receiving | combining | analysing | ready | failed | legacy | single
+// legacy: several files that were analysed one by one (before snapshots were combined); the person can combine them.
+export function snapshotGroups(evidence) {
+  const byKey = new Map();
+  for (const item of evidence) {
+    const key = item.snapshot_id || `file-${item.file_id}`;
+    if (!byKey.has(key)) byKey.set(key, { key, snapshotId: item.snapshot_id || null, parts: [], combined: null });
+    const group = byKey.get(key);
+    if (item.combined) group.combined = item;
+    else group.parts.push(item);
+  }
+  const groups = [...byKey.values()].map((group) => {
+    group.parts.sort((a, b) => String(a.capture_started_at).localeCompare(String(b.capture_started_at)) || a.file_id - b.file_id);
+    const all = group.combined ? [...group.parts, group.combined] : group.parts;
+    const received = group.parts.filter((part) => part.status === 'complete').length;
+    const settled = !group.parts.some(waiting);
+    const main = group.combined || (group.parts.length === 1 ? group.parts[0] : null);
+    const files = group.parts.length;
+    const failedFiles = group.parts.filter((part) => ['failed', 'unavailable'].includes(part.status)).length;
+    let state;
+    if (!settled) state = 'receiving';
+    else if (main) {
+      const status = main.analysis_status;
+      state = analysing(status) ? 'analysing' : ['failed', 'rolled_back'].includes(status) ? 'failed' : main.analysis_run_id ? 'ready' : files > 1 ? 'combining' : 'single';
+    } else if (group.parts.some((part) => part.analysis_run_id)) state = 'legacy';
+    else state = received > 1 ? 'combining' : 'single';
+    return {
+      ...group, files, received, settled, main, state, failedFiles,
+      from: earliest(all, 'capture_started_at'), to: latest(all, 'capture_finished_at'),
+      createdAt: group.combined?.snapshot_created_at || latest(group.parts, 'snapshot_created_at'),
+    };
+  });
+  // Newest snapshot first.
+  return groups.sort((a, b) => String(b.createdAt || b.from).localeCompare(String(a.createdAt || a.from)));
+}
+
+// What to tell the person about a snapshot, in one line.
+export function snapshotStatus(group) {
+  switch (group.state) {
+    case 'receiving': return `Receiving files: ${group.received} of ${group.files} arrived`;
+    case 'combining': return `Combining ${group.received} files into one capture…`;
+    case 'analysing': return group.files > 1 ? `Analysing the combined capture of ${group.files} files…` : 'Analysing…';
+    case 'ready': return group.files > 1 ? `Analysed as one capture of ${group.files} files` : 'Analysed';
+    case 'failed': return 'Analysis failed';
+    case 'legacy': return `${group.files} files, analysed one by one`;
+    default: return group.files > 1 ? `${group.files} files` : 'Not analysed yet';
+  }
+}
+
+export function snapshotTitle(group) {
+  return `Snapshot ${rangeLabel(group.from, group.to)}`;
+}
+
+// Runs of a snapshot's own files are replaced by the run of its combined capture.
+export function visibleRuns(runs, evidence) {
+  const hidden = new Set(evidence.filter((item) => item.part_of_combined).map((item) => item.file_id));
+  return runs.filter((run) => !hidden.has(run.evidence_id));
+}
+
+// The name of a run in lists: the snapshot's date and range, never just a clock time.
+export function runLabel(run, evidence) {
+  const item = evidence.find((entry) => entry.file_id === run.evidence_id);
+  if (!item) return `Evidence #${run.evidence_id}`;
+  const range = rangeLabel(item.capture_started_at, item.capture_finished_at);
+  if (item.combined) return `Snapshot ${range} · ${item.snapshot_files} files`;
+  if (item.snapshot_files > 1) {
+    const parts = evidence.filter((entry) => !entry.combined && entry.snapshot_id === item.snapshot_id)
+      .sort((a, b) => String(a.capture_started_at).localeCompare(String(b.capture_started_at)));
+    return `File ${parts.findIndex((entry) => entry.file_id === item.file_id) + 1} of ${parts.length} · ${range}`;
+  }
+  return `Capture ${range}`;
+}
