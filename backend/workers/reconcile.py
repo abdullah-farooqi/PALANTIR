@@ -170,6 +170,7 @@ def save_due_timelines(now: datetime, only: set[int] | None = None) -> int:
     """Keep each alert's timeline once its window has closed; host samples are deleted after a day."""
     statement = select(AgentInvestigation).where(
         AgentInvestigation.timeline.is_(None),
+        AgentInvestigation.is_workspace.is_(False),
         AgentInvestigation.queued_at < now - timedelta(minutes=AFTER_MINUTES + 1),
         AgentInvestigation.queued_at > now - timedelta(hours=settings.METRICS_RETENTION_HOURS),
     )

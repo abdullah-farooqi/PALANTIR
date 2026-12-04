@@ -6,6 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from core.config import settings
 from integrations.agent.client import AgentCollectorClient
@@ -35,6 +36,26 @@ def _enqueue(investigation_id: int, job_id: str) -> None:
     from workers.investigation_tasks import run_investigation
 
     run_investigation.apply_async(args=[investigation_id], task_id=job_id)
+
+
+async def host_workspace(session, node_id: int) -> AgentInvestigation:
+    """The internal record that owns captures taken by hand for a host, created on first use."""
+    lookup = select(AgentInvestigation).where(AgentInvestigation.node_id == node_id, AgentInvestigation.is_workspace.is_(True))
+    row = (await _execute(session, lookup)).scalar_one_or_none()
+    if row is not None:
+        return row
+    now = datetime.now(timezone.utc)
+    row = AgentInvestigation(
+        node_id=node_id, queued_at=now, started_at=now, completed_at=now, trigger_type="manual", status="complete",
+        progress=100, summary="Network evidence taken for this host by hand.", is_workspace=True,
+    )
+    session.add(row)
+    try:
+        await _maybe_await(session.commit())
+    except IntegrityError:  # another request created it first
+        await _maybe_await(session.rollback())
+        row = (await _execute(session, lookup)).scalar_one()
+    return row
 
 
 async def enqueue_investigation_async(

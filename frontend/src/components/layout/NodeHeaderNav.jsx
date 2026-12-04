@@ -6,6 +6,7 @@ const TABS = [
   { key: 'events', label: 'Alerts & events' },
   { key: 'logs', label: 'Logs' },
   { key: 'investigations', label: 'Investigations' },
+  { key: 'pcap', label: 'Network Evidence' },
 ];
 
 export default function NodeHeaderNav({ node, currentView, onViewChange, onBack }) {

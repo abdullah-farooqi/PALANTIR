@@ -15,6 +15,9 @@ import InvestigationsTab from './components/investigations/InvestigationsTab';
 import SettingsTab from './components/settings/SettingsTab';
 import AddNodeModal from './components/modals/AddNodeModal';
 import { Empty, ErrorLine, Toast } from './components/ui/ui';
+import ConnectionBanner from './components/ui/ConnectionBanner';
+import ErrorPanel from './components/ui/ErrorPanel';
+import { DOWN_MESSAGE, useConnection } from './lib/connection';
 import EvidencePage from './components/evidence/EvidencePage';
 import AgentChatbotTab from './components/node/AgentChatbotTab';
 import FleetGridTab from './components/fleet/FleetGridTab';
@@ -241,20 +244,18 @@ function Dashboard() {
   const removeRef = useDialog(Boolean(pendingRemoveNode), () => setPendingRemoveNode(null));
 
   // ---- render -------------------------------------------------------------------
+  const connection = useConnection();
   let body;
   if (fleet.loading && !fleet.data) {
     body = <Empty><span className="spinner" /> connecting to the PALANTIR API…</Empty>;
   } else if (!fleet.data) {
-    body = (
-      <div style={{ maxWidth: 760, marginTop: 20 }}>
-        <ErrorLine>{fleet.error || 'Cannot load nodes'}</ErrorLine>
-        <div className="tone-dim" style={{ marginTop: 8 }}>
-          Checklist: <br />
-          1. backend up: <span className="tone-fg">docker compose ps</span> (backend on 127.0.0.1:8000) <br />
-          2. tokens: PALANTIR_API_READ_TOKEN / PALANTIR_API_ADMIN_TOKEN set in the repo <span className="tone-fg">.env</span> <br />
-          3. restart the UI after editing .env: <span className="tone-fg">cd frontend && npm run dev</span>
-        </div>
-      </div>
+    // The server not answering has its own screen with the commands to bring it back; anything else it said is shown as it is.
+    body = connection.down || fleet.error === DOWN_MESSAGE ? (
+      <ConnectionBanner screen />
+    ) : (
+      <ErrorPanel title="The server could not load the fleet" onRetry={fleet.refresh}>
+        <p>{fleet.error || 'It did not say why.'}</p>
+      </ErrorPanel>
     );
   } else if (view === 'settings') {
     body = (
@@ -273,7 +274,7 @@ function Dashboard() {
   } else if (view === 'fleet-overview') {
     body = <FleetOverviewTab fleet={fleet} nodes={nodes} query={query} onSelectNode={selectNodeDetail} onChangeView={changeView} onShowHosts={showHosts} onSelectInvestigation={openInvestigation} onAddNode={() => setShowAdd(true)} canWrite={CAN_WRITE} refreshMs={refreshMs} onPivot={openPivot} />;
   } else if (view === 'pcap') {
-    body = <EvidencePage onOpenInvestigations={() => navigateShell('investigations')} refreshMs={refreshMs} onPivot={openPivot} />;
+    body = <EvidencePage nodeId={selectedId} onOpenInvestigations={() => navigateShell('investigations')} refreshMs={refreshMs} onPivot={openPivot} />;
   } else if (view === 'agent') {
     body = <AgentChatbotTab onToast={notify} />;
   } else if (view === 'fleet') {
@@ -335,6 +336,7 @@ function Dashboard() {
         setQuery={setQuery}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
       >
+        {fleet.data && <ConnectionBanner />}
         {nodeData.error && node && nodeData.data && ['overview', 'inventory', 'events'].includes(view) && <ErrorLine warn>{nodeData.error}</ErrorLine>}
         {nodeData.error && node && !nodeData.data && ['overview', 'inventory', 'events'].includes(view) && <ErrorLine>{nodeData.error}</ErrorLine>}
         {body}

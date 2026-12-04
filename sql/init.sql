@@ -226,6 +226,8 @@ ALTER TABLE agent_investigations ADD COLUMN IF NOT EXISTS error_code VARCHAR(64)
 ALTER TABLE agent_investigations ADD COLUMN IF NOT EXISTS error_message TEXT;
 ALTER TABLE agent_investigations ALTER COLUMN started_at DROP NOT NULL;
 ALTER TABLE agent_investigations ALTER COLUMN started_at DROP DEFAULT;
+ALTER TABLE agent_investigations ADD COLUMN IF NOT EXISTS is_workspace BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_investigation_host_workspace ON agent_investigations(node_id) WHERE is_workspace;
 ALTER TABLE agent_investigations ALTER COLUMN status SET DEFAULT 'queued';
 ALTER TABLE agent_investigations DROP CONSTRAINT IF EXISTS agent_investigations_status_check;
 ALTER TABLE agent_investigations ADD CONSTRAINT agent_investigations_status_check

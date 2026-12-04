@@ -37,7 +37,7 @@ function Strip({ data }) {
   const peak = Math.max(1, ...buckets.map((bucket) => bucket.count));
   const marker = anchorAt == null ? null : ((anchorAt - from) / span) * 100;
   if (!data.events.length) return null;
-  const anchorName = data.anchor_kind === 'investigation start' ? 'Investigation queued' : `The ${data.anchor_kind}`;
+  const anchorName = data.anchor_kind === 'investigation start' ? 'Investigation queued' : data.anchor_kind === 'now' ? 'Now' : `The ${data.anchor_kind}`;
   const bucketMinutes = Math.max(1, Math.round(span / BUCKETS / 60000));
   const ticks = [0, 25, 50, 75, 100].map((percent) => new Date(from + (span * percent) / 100));
   const yLabels = [peak, Math.round(peak / 2), 0];
@@ -76,12 +76,13 @@ function Card({ title, note, children }) {
   );
 }
 
-export default function InvestigationTimeline({ investigation }) {
+// The host around a moment: the end of a capture, now, or the alert or anomaly an investigation was opened for.
+export default function InvestigationTimeline({ nodeId, investigation = null, at = null }) {
   const [hidden, setHidden] = useState(() => new Set(['log']));
   const [closed, setClosed] = useState(false);
   // Each request rebuilds the timeline from host samples; once its window has closed only new capture results change it.
-  const state = usePolling(() => api.getInvestigationTimeline(investigation.id), [investigation.id], closed ? 120000 : 20000, Boolean(investigation.id));
-  const data = state.data?.investigation_id === investigation.id ? state.data : null;
+  const state = usePolling(() => api.getHostTimeline(nodeId, { at, investigationId: investigation?.id }), [nodeId, investigation?.id, at], closed ? 120000 : 20000, Boolean(nodeId));
+  const data = state.data?.node_id === nodeId ? state.data : null;
   useEffect(() => { setClosed(Boolean(data?.window?.complete)); }, [data?.window?.complete]);
 
   if (!data) {
@@ -99,7 +100,8 @@ export default function InvestigationTimeline({ investigation }) {
     if (!next.delete(kind)) next.add(kind);
     return next;
   });
-  const title = data.anchor_kind === 'investigation start' ? 'What happened before this investigation' : `What happened around this ${data.anchor_kind}`;
+  const title = data.anchor_kind === 'investigation start' ? 'What happened before this investigation'
+    : data.anchor_kind === 'now' ? 'What happened on this host recently' : `What happened around this ${data.anchor_kind}`;
   const facts = [
     ['Window', `${formatTime(span.start)} – ${formatTime(span.end)}${span.complete ? '' : ' (still collecting)'}`],
     ['Samples', `${coverage.process_samples} process · ${coverage.connection_samples} connection`],
@@ -127,7 +129,7 @@ export default function InvestigationTimeline({ investigation }) {
             {trigger.detail && <p className="ev-mono">{trigger.detail}</p>}
           </div>
         </div>
-      ) : investigation.trigger_type !== 'manual' && data.anchor_kind === 'investigation start' && (
+      ) : investigation && investigation.trigger_type !== 'manual' && data.anchor_kind === 'investigation start' && (
         <p role="note" className="ev-note">The {investigation.trigger_type} that started this investigation is no longer stored, so the timeline is centred on when the investigation was queued.</p>
       )}
 

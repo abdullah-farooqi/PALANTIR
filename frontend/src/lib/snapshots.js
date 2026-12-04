@@ -50,6 +50,8 @@ export function snapshotGroups(evidence) {
     else state = received > 1 ? 'combining' : 'single';
     return {
       ...group, files, received, settled, main, state, failedFiles,
+      investigationId: (group.combined || group.parts[0])?.investigation_id ?? null,
+      origin: (group.combined || group.parts[0])?.origin ?? null,
       from: earliest(all, 'capture_started_at'), to: latest(all, 'capture_finished_at'),
       createdAt: group.combined?.snapshot_created_at || latest(group.parts, 'snapshot_created_at'),
     };
@@ -71,6 +73,12 @@ export function snapshotStatus(group) {
   }
 }
 
+// Who the snapshot was taken for: the host alone, or an investigation.
+export function originLabel(group) {
+  if (!group.origin || group.origin === 'host') return 'Taken by hand';
+  return `For INV #${group.investigationId} (${group.origin})`;
+}
+
 export function snapshotTitle(group) {
   return `Snapshot ${rangeLabel(group.from, group.to)}`;
 }
@@ -79,6 +87,20 @@ export function snapshotTitle(group) {
 export function visibleRuns(runs, evidence) {
   const hidden = new Set(evidence.filter((item) => item.part_of_combined).map((item) => item.file_id));
   return runs.filter((run) => !hidden.has(run.evidence_id));
+}
+
+// How a run reads in a menu: when the snapshot was, who it was for, and which analysis of it this is.
+export function runChoice(run, evidence, runs) {
+  const item = evidence.find((entry) => entry.file_id === run.evidence_id);
+  if (!item) return `Capture ${run.evidence_id}`;
+  const who = !item.origin || item.origin === 'host' ? 'by hand' : `INV #${item.investigation_id}`;
+  const base = item.snapshot_files > 1 && !item.combined
+    ? runLabel(run, evidence)
+    : `${rangeLabel(item.capture_started_at, item.capture_finished_at)} · ${who}${item.combined ? ` · ${item.snapshot_files} files` : ''}`;
+  const same = runs.filter((entry) => entry.evidence_id === run.evidence_id).sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
+  const again = same.length > 1 ? ` · analysis ${same.findIndex((entry) => entry.run_id === run.run_id) + 1} of ${same.length}` : '';
+  const state = run.status === 'complete' ? '' : ` · ${String(run.status).replaceAll('_', ' ')}`;
+  return `${base}${again}${state}`;
 }
 
 // The name of a run in lists: the snapshot's date and range, never just a clock time.

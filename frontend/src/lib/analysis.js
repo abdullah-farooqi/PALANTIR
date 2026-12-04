@@ -224,7 +224,7 @@ export function historySummary(history) {
 /** "4 min before", "30 s after" or "at the alert". */
 // anchor: what the timeline is centred on, as the API names it (alert, anomaly or investigation start).
 export function offsetLabel(seconds, anchor = 'alert') {
-  if (Math.abs(seconds) < 5) return anchor === 'investigation start' ? 'at the start' : `at the ${anchor}`;
+  if (Math.abs(seconds) < 5) return anchor === 'investigation start' ? 'at the start' : anchor === 'now' ? 'just now' : `at the ${anchor}`;
   const size = Math.abs(seconds) < 60 ? `${Math.abs(seconds)} s` : `${Math.round(Math.abs(seconds) / 60)} min`;
   return `${size} ${seconds < 0 ? 'before' : 'after'}`;
 }
@@ -299,19 +299,19 @@ export function stageForTab(tab) {
   return STAGES.find((s) => s.tabs.includes(tab))?.key || 'score';
 }
 
-// #/evidence[/<investigation>[/<capture file id>][/<stage>]]
+// #/evidence[/<host id>[/<capture file id>][/<stage>]]
 export function parseEvidenceRoute(hash) {
   const m = /^#\/evidence(?:\/(\d+)(?:\/(\d+))?(?:\/([a-z]+))?)?\/?$/.exec(hash || '');
   if (!m) return null;
   return {
-    inv: m[1] ? Number(m[1]) : null,
+    host: m[1] ? Number(m[1]) : null,
     evidence: m[2] ? Number(m[2]) : null,
     stage: STAGES.some((s) => s.key === m[3]) ? m[3] : null,
   };
 }
 
-export function evidenceHash({ inv, evidence, stage } = {}) {
-  if (!inv) return '#/evidence';
-  return ['#/evidence', inv, evidence, stage].filter(Boolean).join('/');
+export function evidenceHash({ host, evidence, stage } = {}) {
+  if (!host) return '#/evidence';
+  return ['#/evidence', host, evidence, stage].filter(Boolean).join('/');
 }
 

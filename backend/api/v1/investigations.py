@@ -39,9 +39,9 @@ from workers.pcap.detections import is_ioc_allowlisted
 from workers.pcap_pipeline import start_pcap_analysis
 from services.nodes import NodeService
 from services.investigations import enqueue_investigation_async
-from services.investigations import request_pcap_evidence_for_investigation
+from services.investigations import host_workspace, request_pcap_evidence_for_investigation
 from services.investigations import _enqueue_pcap_transfer
-from services.timeline import timeline_for
+from services.timeline import build_timeline, timeline_for
 from services.pcap_report_pdf import build_investigation_pdf
 from services import pcap_views
 
@@ -123,6 +123,9 @@ class InvestigationEvidenceItem(BaseModel):
     # One snapshot reaches the master as several files. "combined" is the one merged capture that is analysed;
     # the others are its parts. snapshot_files counts the parts, so a lone file reads as 1.
     snapshot_id: Optional[str] = None
+    # Which investigation the file was taken for. "host" means it was taken by hand, for the host alone.
+    investigation_id: Optional[int] = None
+    origin: Optional[str] = None
     combined: bool = False
     part_of_combined: bool = False
     snapshot_files: int = 1
@@ -243,6 +246,7 @@ async def list_investigations(
     stmt = (
         select(AgentInvestigation)
         .options(selectinload(AgentInvestigation.node))
+        .where(AgentInvestigation.is_workspace.is_(False))
         .order_by(func.coalesce(AgentInvestigation.started_at, AgentInvestigation.queued_at).desc(), AgentInvestigation.id.desc())
         .limit(limit)
     )
@@ -281,7 +285,7 @@ async def search_investigations(
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "Cursor is invalid") from exc
 
-    statement = select(AgentInvestigation).options(selectinload(AgentInvestigation.node))
+    statement = select(AgentInvestigation).options(selectinload(AgentInvestigation.node)).where(AgentInvestigation.is_workspace.is_(False))
     if node_id is not None:
         statement = statement.where(AgentInvestigation.node_id == node_id)
     if status_filter is not None:
@@ -352,20 +356,11 @@ async def get_investigation_timeline(
     return result
 
 
-@router.get("/{investigation_id}/evidence", response_model=InvestigationEvidenceResponse)
-async def list_investigation_evidence(
-    investigation_id: int = Path(..., ge=1),
-    session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_read),
-) -> dict[str, Any]:
-    investigation = (await session.execute(
-        select(AgentInvestigation.id).where(AgentInvestigation.id == investigation_id)
-    )).scalar_one_or_none()
-    if investigation is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found")
+async def _evidence_items(session: AsyncSession, condition) -> list[dict[str, Any]]:
+    """The capture files matching ``condition``, each with its latest analysis and what it was taken for."""
     rows = (await session.execute(
         select(InvestigationEvidence)
-        .where(InvestigationEvidence.investigation_id == investigation_id)
+        .where(condition)
         .order_by(InvestigationEvidence.captured_at.desc(), InvestigationEvidence.id.desc())
     )).scalars().all()
     evidence_ids = [row.id for row in rows]
@@ -388,10 +383,17 @@ async def list_investigation_evidence(
             combined_snapshots.add(row.capture_snapshot_id)
         else:
             parts_per_snapshot[row.capture_snapshot_id] = parts_per_snapshot.get(row.capture_snapshot_id, 0) + 1
+    owners = {row.id: row for row in (await session.execute(
+        select(AgentInvestigation.id, AgentInvestigation.trigger_type, AgentInvestigation.is_workspace)
+        .where(AgentInvestigation.id.in_({row.investigation_id for row in rows}))
+    )).all()} if rows else {}
     items: list[dict[str, Any]] = []
     for row in rows:
         analysis = latest_runs.get(row.id)
+        owner = owners.get(row.investigation_id)
         items.append({
+            "investigation_id": row.investigation_id,
+            "origin": "host" if owner is None or owner.is_workspace else owner.trigger_type,
             "snapshot_id": row.capture_snapshot_id,
             "combined": row.evidence_type == "pcap_snapshot",
             "part_of_combined": row.evidence_type != "pcap_snapshot" and row.capture_snapshot_id in combined_snapshots,
@@ -429,6 +431,21 @@ async def list_investigation_evidence(
             "trim": {k: v for k, v in row.capture_trim.items() if k != "connections"} if row.capture_trim else None,
             "dropped_packets": row.capture_dropped_packets,
         })
+    return items
+
+
+@router.get("/{investigation_id}/evidence", response_model=InvestigationEvidenceResponse)
+async def list_investigation_evidence(
+    investigation_id: int = Path(..., ge=1),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    investigation = (await session.execute(
+        select(AgentInvestigation.id).where(AgentInvestigation.id == investigation_id)
+    )).scalar_one_or_none()
+    if investigation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found")
+    items = await _evidence_items(session, InvestigationEvidence.investigation_id == investigation_id)
     return {"schema_version": 1, "investigation_id": investigation_id, "items": items}
 
 
@@ -617,21 +634,11 @@ async def _analysis_aggregates(session: AsyncSession, run_id: str) -> Any:
     ))).one()
 
 
-@router.get("/{investigation_id}/analysis")
-async def list_investigation_analysis_runs(
-    investigation_id: int = Path(..., ge=1),
-    session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_read),
-) -> dict[str, Any]:
-    inv = (await session.execute(
-        select(AgentInvestigation.id).where(AgentInvestigation.id == investigation_id)
-    )).scalar_one_or_none()
-    if inv is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found")
-
+async def _run_items(session: AsyncSession, condition) -> list[dict[str, Any]]:
+    """The analysis runs matching ``condition``, newest first, with their counts and score."""
     runs = (await session.execute(
         select(PcapAnalysisRuns)
-        .where(PcapAnalysisRuns.investigation_id == investigation_id)
+        .where(condition)
         .order_by(PcapAnalysisRuns.started_at.desc(), PcapAnalysisRuns.id.desc())
     )).scalars().all()
 
@@ -659,6 +666,7 @@ async def list_investigation_analysis_runs(
         cve_count = cve_counts.get(r.run_id, 0)
 
         items.append({
+            "investigation_id": r.investigation_id,
             "run_id": r.run_id,
             "evidence_id": r.evidence_id,
             "status": r.status,
@@ -683,12 +691,22 @@ async def list_investigation_analysis_runs(
             } if score_row else None,
         })
 
-    return {
-        "schema_version": 1,
-        "investigation_id": investigation_id,
-        "total_runs": len(items),
-        "items": items,
-    }
+    return items
+
+
+@router.get("/{investigation_id}/analysis")
+async def list_investigation_analysis_runs(
+    investigation_id: int = Path(..., ge=1),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    inv = (await session.execute(
+        select(AgentInvestigation.id).where(AgentInvestigation.id == investigation_id)
+    )).scalar_one_or_none()
+    if inv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found")
+    items = await _run_items(session, PcapAnalysisRuns.investigation_id == investigation_id)
+    return {"schema_version": 1, "investigation_id": investigation_id, "total_runs": len(items), "items": items}
 
 
 @router.get("/{investigation_id}/analysis/{run_id}")
@@ -1831,3 +1849,92 @@ async def export_investigation_report(
         )
 
     return bundle
+
+
+# ── Network evidence by host ────────────────────────────────────────────────
+# Captures and analyses describe a host. These routes list them for a host whoever they were taken for (a person, an
+# alert or an anomaly); every file and run says which investigation it belongs to, and the routes above keep working on it.
+
+host_router = APIRouter(prefix="/nodes", tags=["Host network evidence"])
+
+
+async def _host_or_404(session: AsyncSession, node_id: int) -> MonitoredNode:
+    node = (await session.execute(select(MonitoredNode).where(MonitoredNode.id == node_id))).scalar_one_or_none()
+    if node is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    return node
+
+
+@host_router.get("/{node_id}/evidence")
+async def list_host_evidence(
+    node_id: int = Path(..., ge=1),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    await _host_or_404(session, node_id)
+    return {"schema_version": 1, "node_id": node_id, "items": await _evidence_items(session, InvestigationEvidence.node_id == node_id)}
+
+
+@host_router.get("/{node_id}/analysis")
+async def list_host_analysis_runs(
+    node_id: int = Path(..., ge=1),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    await _host_or_404(session, node_id)
+    items = await _run_items(session, PcapAnalysisRuns.evidence_id.in_(
+        select(InvestigationEvidence.id).where(InvestigationEvidence.node_id == node_id)))
+    return {"schema_version": 1, "node_id": node_id, "total_runs": len(items), "items": items}
+
+
+@host_router.post("/{node_id}/evidence/capture", status_code=status.HTTP_202_ACCEPTED)
+async def capture_host_evidence(
+    node_id: int = Path(..., ge=1),
+    history_minutes: Optional[int] = Query(None, ge=1, le=10080, description="Default: all the history the host kept"),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_admin),
+) -> dict[str, Any]:
+    """Take a snapshot of the host's recent packets. No investigation is needed."""
+    await _host_or_404(session, node_id)
+    workspace = await host_workspace(session, node_id)
+    queued_files = await request_pcap_evidence_for_investigation(
+        session, node_id=node_id, investigation_id=workspace.id, trigger_type="manual",
+        window_seconds=history_minutes * 60 if history_minutes else None,
+    )
+    return {"status": "queued" if queued_files else "unavailable", "node_id": node_id, "queued_files": queued_files}
+
+
+@host_router.get("/{node_id}/timeline")
+async def get_host_timeline(
+    node_id: int = Path(..., ge=1),
+    at: Optional[datetime] = Query(None, description="Centre the window on this moment (for example the end of a capture); default is now"),
+    investigation_id: Optional[int] = Query(None, ge=1, description="Use this investigation's trigger as the centre"),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> dict[str, Any]:
+    """What the host was doing around a moment: processes, connections, captured traffic and logs."""
+    await _host_or_404(session, node_id)
+    if at is not None and at.tzinfo is None:
+        raise HTTPException(status_code=400, detail="at must include a timezone")
+    if investigation_id is not None:
+        investigation = (await session.execute(select(AgentInvestigation).where(
+            AgentInvestigation.id == investigation_id, AgentInvestigation.node_id == node_id))).scalar_one_or_none()
+        if investigation is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found for this host")
+    else:
+        investigation = (await session.execute(select(AgentInvestigation).where(
+            AgentInvestigation.node_id == node_id, AgentInvestigation.is_workspace.is_(True)))).scalar_one_or_none()
+        if investigation is None:  # nothing taken by hand yet: a record that is never stored
+            investigation = AgentInvestigation(id=0, node_id=node_id, trigger_type="manual", queued_at=datetime.now(timezone.utc))
+    if at is not None or investigation.is_workspace or investigation.id == 0:
+        result = await build_timeline(session, investigation, anchor_at=at or datetime.now(timezone.utc))
+        result["source"] = "live"
+        if at is None:
+            result["anchor_kind"] = "now"
+    else:
+        result = await timeline_for(session, investigation)
+    for event in result["events"]:  # host command lines and log text can carry credentials
+        event["detail"] = redact_sensitive_message(event["detail"]) or ""
+    for change in result["process_changes"]:
+        change["command"] = redact_sensitive_message(change["command"]) or ""
+    return result

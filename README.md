@@ -231,6 +231,10 @@ A snapshot merges the history into a few files and pins them, in up to `PCAP_MAX
 
 Packets are captured whole by default (`PCAP_SNAPLEN=262144`), because HTTP headers, file reconstruction and payload signatures need the full contents. This records any unencrypted content, including passwords. Capture files are readable only by the collector's user; protect the master's evidence volume too. HTTPS payloads stay encrypted at any snap length. Set `PCAP_FILTER_EXCLUDE` to a libpcap filter expression containing the traffic to exclude.
 
+**Network evidence belongs to a host.** The Network Evidence page starts from a host. A snapshot of a host needs no investigation: the master keeps captures taken by hand under one internal record per host, which never appears in the investigations list. Alerts and anomalies still open investigations that take their own snapshot; the host page lists those too, and each snapshot says what it was taken for. The timeline is centred on a capture, on now, or on an alert's trigger. Host routes: `/nodes/{id}/evidence`, `/analysis`, `/evidence/capture` and `/timeline`; the per-investigation routes still work.
+
+**One snapshot, one result.** A snapshot reaches the master as several files (older minutes, newer minutes, and a split at 128 MB). Once every file has arrived, the master merges them in time order into one combined capture, drops the packets that repeat where two files meet, and analyses that once. The page shows each snapshot as one result with its source files collapsed underneath; they stay downloadable but are not analysed on their own. Snapshots analysed file by file before this show a **Combine into one result** button. Data that arrives after a gap left by trimmed history cannot be placed, and the results say so.
+
 The host collector also serves the versioned telemetry contract at `/v1/health`, `/v1/capabilities`, `/v1/snapshot`, and `/v1/snapshot/{category}`. The old `/api/v1/*` endpoints remain available. Category snapshots are independently cached and identify stale or unsupported sources in their status object. See [the agent contract](docs/agent-contract.md) and [JSON schemas](schemas/agent/) for the response and configuration details.
 
 The master stores transferred artifacts on the shared `evidence_data` volume. `PCAP_EVIDENCE_RETENTION_DAYS` and `PCAP_EVIDENCE_STORAGE_LIMIT_GB` control scheduled cleanup; `PCAP_MAX_UPLOAD_MB` caps each transfer. The investigation detail and Network Evidence views show capture timestamps, available duration, size, transfer status, and download action. Collector files are removed after successful transfer or when their snapshot pin expires.
@@ -350,7 +354,7 @@ PALANTIR integrates automated, alert-triggered packet capture forensics across d
 | :--- | :--- | :--- |
 | **Engine** | Native `tcpdump` process | Kernel `AF_PACKET` capture. Trimming runs in Python at about 120,000 packets per second per core (measured on one development machine) |
 | **Rotation** | Every minute | A 1.5 s overlap keeps packets from falling between files |
-| **Retention** | 5 minutes full, up to 60 minutes trimmed | See "Capture history" above; 300 MB limit |
+| **Retention** | 15 minutes in full detail by default, set per host in Settings | See "Capture history" above; 300 MB limit |
 | **Snaplen** | 262144 (full packets, default) | Needed to rebuild HTTP transfers and files; HTTPS stays encrypted |
 | **BPF Filter** | `not port 20000 and not port 8000 and not port 22` | Excludes PALANTIR telemetry heartbeats and admin SSH sessions |
 | **Compression** | `zstd` / `gzip` before network upload | 70–80% network transfer reduction on busy links |

@@ -150,13 +150,15 @@ export function KeySignals({ detail, onOpen }) {
   const threats = metrics.iocs?.threats ?? 0;
   const count = (value) => formatNumber(value ?? 0, 0);
   return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
     <div style={grid(190)}>
       <Stat label="Attack signatures" value={count(cves)} color={cves ? '#E5484D' : '#FFFFFF'} note={cves ? (metrics.cve_matches.top_cves || [])[0] : 'No built-in CVE signature matched'} onClick={() => onOpen('cve_matches')} />
       <Stat label="Malware file check" value={fileCheck.value} color={fileCheck.tone === 'muted' ? '#FFFFFF' : TONE[fileCheck.tone]} note={fileCheck.note} onClick={() => onOpen('artifacts')} />
       <Stat label="Threat lists and intel" value={intel.checked ? count(threats) : '—'} color={threats ? '#E5484D' : '#FFFFFF'} note={intel.short} onClick={() => onOpen('iocs')} />
       <Stat label="HTTP requests" value={count(seen.http_requests)} note={seen.local_http_requests ? `plus ${count(seen.local_http_requests)} from PALANTIR itself` : 'Unencrypted HTTP only'} onClick={() => onOpen('http', 'all')} />
       <Stat label="Rebuilt files" value={count(seen.files_recovered)} color={seen.files_recovered ? '#C6FF00' : '#FFFFFF'} note="Downloadable from HTTP transfers" onClick={() => onOpen('http', 'files')} />
-      <p style={{ ...MUTED, margin: 0, gridColumn: '1 / -1' }}>{intel.text}</p>
+    </div>
+      <p style={{ ...MUTED, margin: 0 }}>{intel.text}</p>
     </div>
   );
 }
