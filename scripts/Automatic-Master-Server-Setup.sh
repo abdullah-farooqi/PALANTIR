@@ -390,7 +390,7 @@ if [ -d frontend ]; then
   echo -e "Backend image      : ${YELLOW}${BACKEND_IMAGE}${NC}"
   if [ -n "${AGENT_TOKEN_VALUE}" ]; then
     echo -e "On each host to monitor, run this one line. The host then registers itself and appears in the UI:"
-    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | sudo env PALANTIR_AGENT_TOKEN=${AGENT_TOKEN_VALUE} PALANTIR_MASTER_URL=${MASTER_API_URL} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
+    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | env PALANTIR_AGENT_TOKEN=${AGENT_TOKEN_VALUE} PALANTIR_MASTER_URL=${MASTER_API_URL} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
     if [ "${MASTER_API_HOST}" = "127.0.0.1" ]; then
       echo -e "${YELLOW}The API only listens on this machine, so only a collector on this machine can register itself.${NC}"
       echo -e "${YELLOW}For other machines: set PALANTIR_API_BIND_IP=0.0.0.0 in .env and rerun (every API call still needs a token).${NC}"

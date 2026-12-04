@@ -67,7 +67,11 @@ flowchart TD
   - `connections`: Active listening ports, established TCP/UDP network connections.
   - `containers`: Docker container states, CPU/memory resource usage.
   - `vms`: Virtual machine hypervisor telemetry (LXD, KVM/QEMU, Proxmox).
-- **Dynamic Threshold Engine**: Real-time evaluation of metric conditions (Warning/Critical) with full UI customization.
+- **Dynamic Threshold Engine**: Real-time evaluation of metric conditions (Warning/Critical), with thresholds you can add, change and delete in Settings, and a host collection interval from 10 to 120 seconds.
+- **Network Evidence by host**: Packet captures and their analysis belong to a host. Take a snapshot of any host without opening an investigation; alerts and anomalies still open investigations that link to their own captures. One page per host, with Overview, Captures, Traffic, Web & files, Threats and Timeline.
+- **One snapshot, one result**: The files of a snapshot are merged in time order and analysed once.
+- **Packet history you control**: Each host keeps 15 minutes in full detail by default. Change the window and the size limit per host in Settings; the host checks it against its own disk.
+- **Honest, instant controls**: Stopping a container or VM, or terminating a process, is shown the moment the host confirms it. Every error says what happened and what to run, and a server outage has its own screen with the commands to bring it back.
 - **Automated Security Investigations**: Background correlation of system alerts with audit logs, process anomalies, and network connections.
 - **Time-Partitioned Storage**: Monthly metric partition maintenance and metric pruning handled automatically by Celery background workers.
 
@@ -104,15 +108,17 @@ Remote hosts do not run PostgreSQL, Redis, Celery, or the central backend. Paste
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh \
-  | sudo env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=http://<master-ip>:8000 PALANTIR_ENROLL_TOKEN=<token> bash
+  | env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=http://<master-ip>:8000 PALANTIR_ENROLL_TOKEN=<token> bash
 ```
+
+No `sudo` is needed. Your user only has to be allowed to use Docker (`sudo usermod -aG docker $USER`, then log out and in again), or run rootless Docker. The few extras that need root (kernel IPv4 forwarding, a firewall rule for VM hosts, stopping an old system service) happen when passwordless sudo is available, and are skipped with a note otherwise.
 
 Without `PALANTIR_MASTER_URL` and `PALANTIR_ENROLL_TOKEN` the host still works; register it in the UI (Hosts → Register host) with the address the script prints.
 
 ### What the Host Setup Script Does:
-1. Verifies Docker engine installation on the target host.
+1. Verifies that Docker is installed and that your user may use it, and says how to fix it when not.
 2. After the image is downloaded and access is chosen, replaces the previous collector and frees port `20000`. See [Automatic conflict handling](#automatic-conflict-handling).
-3. Opens inbound port `20000/tcp` on the local firewall (UFW) if enabled.
+3. Opens inbound port `20000/tcp` on the local firewall (UFW or firewalld) when one is active and root access is available.
 4. Pulls the latest container image: `abdullahahmadfarooqi/palantir-host-collector:latest`.
 5. Deploys the collector daemon (`palantir-collector`) listening on port `20000` with read-only host mounts (`/proc`, `/sys`, `/etc`, `/var/run/docker.sock`).
 6. Registers the host on the master (when given `PALANTIR_MASTER_URL` and `PALANTIR_ENROLL_TOKEN`), or prints the address to register by hand.
@@ -227,7 +233,7 @@ Packet capture is opt-in. To enable it on a monitored Linux host, set `PCAP_ENAB
 
 Segments are removed by age. `PCAP_MAX_TOTAL_SIZE_MB` (300) caps the history: at the cap the collector first trims minutes early, then removes the oldest, and the UI shows how much history is really held. Trimming records how many bytes each cut connection really moved. Files larger than the limit cannot be rebuilt from trimmed minutes.
 
-A snapshot merges the history into a few files and pins them, in up to `PCAP_MAX_PINNED_SIZE_MB` (300) more, for 6 hours or until the master has them. Allow about 900 MB of disk in the worst case. A WARNING or CRITICAL alert, or an anomaly, fetches the last `PCAP_ALERT_HISTORY_MINUTES` (60), then again after `PCAP_FOLLOWUP_SECONDS` (180) to show what followed. If the host cannot be reached, the master retries after 1, 3, 10 and 30 minutes. The **alert timeline** in each investigation lines these packets up with processes that started or grew, new connections and the process that opened them, and warning logs. The host is sampled about once a minute, so short-lived processes can be missed, and nearness in time does not prove cause.
+A snapshot merges the history into a few files and pins them, in up to `PCAP_MAX_PINNED_SIZE_MB` (300) more, for 6 hours or until the master has them. Allow about 900 MB of disk in the worst case. A WARNING or CRITICAL alert, or an anomaly, fetches as much history as the host is set to keep (`PCAP_ALERT_HISTORY_MINUTES`, 15, for a host with no setting of its own), then again after `PCAP_FOLLOWUP_SECONDS` (180) to show what followed. If the host cannot be reached, the master retries after 1, 3, 10 and 30 minutes. The **alert timeline** in each investigation lines these packets up with processes that started or grew, new connections and the process that opened them, and warning logs. The host is sampled once per collection interval (Settings, 10 to 120 seconds), so short-lived processes can be missed, and nearness in time does not prove cause.
 
 Packets are captured whole by default (`PCAP_SNAPLEN=262144`), because HTTP headers, file reconstruction and payload signatures need the full contents. This records any unencrypted content, including passwords. Capture files are readable only by the collector's user; protect the master's evidence volume too. HTTPS payloads stay encrypted at any snap length. Set `PCAP_FILTER_EXCLUDE` to a libpcap filter expression containing the traffic to exclude.
 
@@ -250,7 +256,7 @@ The master stores transferred artifacts on the shared `evidence_data` volume. `P
 
 ### Verify Live Ingestion on Central Master
 ```bash
-# 1. Watch incoming metric snapshot ingestion rate (updates every 60s)
+# 1. Watch incoming metric snapshot ingestion (a new set every collection interval; Settings, default 60 s)
 watch -n 5 "docker exec palantir-postgres psql -U palantir -d palantir -c \
   'SELECT category, count(*), max(collected_at) AS latest_stream FROM metric_snapshots GROUP BY category;'"
 
@@ -271,6 +277,26 @@ docker exec palantir-backend pytest -v tests/test_priority_api_contracts.py
 
 # Run security & authentication test suite
 docker exec palantir-backend pytest -v tests/test_security.py
+```
+
+The backend tests create their own `*_test` database and Redis database 15, so run them against a throwaway Postgres and Redis (as CI does), not the stack that holds your data. The other suites:
+
+```bash
+cd frontend && npm test                      # UI logic tests (Node's test runner)
+pip install -r agent/requirements.txt pytest && pytest agent/tests   # host collector
+for t in scripts/tests/*.sh; do bash "$t"; done                      # installer scripts (all tools stubbed)
+```
+
+Supported Python is 3.11 and 3.12. `opentelemetry-api` is capped below 1.46 in both `requirements.txt` files because FastAPI's tracing hook breaks with the newer release.
+
+### If the server stops
+
+The UI shows "Can't reach the PALANTIR server" and retries by itself. On the master, in the PALANTIR folder:
+
+```bash
+docker compose ps                                                          # what is running
+docker compose up -d postgres redis backend celery_worker celery_beat     # start what stopped
+docker logs --tail 50 palantir-backend                                     # why it stopped
 ```
 
 ---
@@ -300,6 +326,9 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 | `LOG_RETENTION_DAYS` | Retention window for security log events | `7` |
 | `NODE_REACHABLE_SECONDS` | Timeout before node is marked unreachable | `180` |
 | `NODE_STALE_SECONDS` | Timeout before node is marked stale | `900` |
+| `PCAP_ALERT_HISTORY_MINUTES` | Packet history an alert capture asks for when the host has no setting of its own | `15` |
+| `PCAP_HISTORY_SECONDS` / `PCAP_FULL_SECONDS` / `PCAP_MAX_TOTAL_SIZE_MB` | Host collector defaults for a host not changed in Settings | `900` / `900` / `300` |
+| `CATEGORY_REFRESH_SECONDS` | Host collector: how long a reading is reused (must stay below the collection interval) | `5` |
 
 ---
 
@@ -309,7 +338,6 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 | :--- | :--- | :--- |
 | `3000` | React UI Dashboard | Operator LAN / Localhost |
 | `8000` | FastAPI Backend & REST API | Master Server Localhost (`/docs` for OpenAPI Swagger) |
-| `8050` | PCAP Forensic Testing Harness | Isolated 8-stage testing suite & inspector UI |
 | `20000` | PALANTIR Host Collector | Target Host (Protected by Bearer Token) |
 | `5432` | PostgreSQL 16 Database | Master Server Localhost / Docker internal network |
 | `6379` | Redis 7 Task Broker & Cache | Master Server Localhost / Docker internal network |
@@ -318,7 +346,53 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 
 ---
 
-## 9. Automated PCAP Forensic Pipeline (Phase 2)
+## 9. Platform Rules & REST API Reference
+
+### Host state and reachability
+| Field | Meaning | Rule |
+| :--- | :--- | :--- |
+| `active` | Whether the workers collect this host | `false` = collection is off (a host is deactivated, never deleted) |
+| `reachability` | How recently the host answered | `reachable` when it answered within `NODE_REACHABLE_SECONDS` (180 s); `stale` up to `NODE_STALE_SECONDS` (900 s); `unreachable` after that |
+
+Hosts that answered recently are collected every collection interval; hosts that did not are retried once a minute with a short timeout, so one offline host never delays the others. A `reachable` host can still lack a category: each category's freshness is in `GET /api/v1/nodes/{id}/collection-status`.
+
+### What the collector reads, and its limits
+- **Eight categories:** `system`, `storage`, `network`, `services`, `processes`, `connections`, `containers`, `vms`. Each is cached for `CATEGORY_REFRESH_SECONDS` (5 s) and each snapshot carries the time its readings were really taken.
+- **Processes:** idle daemons with no usage are filtered out; the top CPU and memory users are ranked and stored.
+- **Containers:** up to 500 inventory entries, with live statistics for at most 100 running containers. Docker is controlled through its API; Podman, containerd, LXC, LXD and Kubernetes are read-only or report `not_configured`.
+- **Sockets and namespaces:** sockets are mapped to processes by PID; where the host denies access the category reports `permission_denied` rather than guessing.
+- **Logs:** on first contact the journal is read back only 70 seconds, and watched application log files start from their current end, so a new host never floods the database with history.
+
+### Roles and tokens
+| Token | Sent as | Can do |
+| :--- | :--- | :--- |
+| `read` | `Authorization: Bearer <PALANTIR_API_READ_TOKEN>` | Read nodes, telemetry, alerts, logs, investigations and evidence |
+| `admin` | `Authorization: Bearer <PALANTIR_API_ADMIN_TOKEN>` | Everything: register or deactivate hosts, edit thresholds and settings, take snapshots, start analysis, control processes, containers and VMs |
+| `enroll` | `Authorization: Bearer <PALANTIR_API_ENROLL_TOKEN>` | Only `POST /api/v1/nodes` (a host registering itself) |
+
+Tokens must be at least 32 characters and different from each other. The UI's proxy adds the token, so the browser never holds one. Actions that change a host are checked on the server, not only in the UI.
+
+### REST API (`/api/v1`, interactive docs at `/docs`)
+All endpoints except `/healthz` need a token.
+
+- **Hosts:** `GET /nodes`, `GET /nodes/search` (filters `q`, `os_type`, `reachability`), `GET /nodes/{id}`, `POST /nodes`, `DELETE /nodes/{id}`, `GET /nodes/{id}/collection-status`, `GET /nodes/{id}/capabilities`.
+- **Telemetry:** `GET /nodes/{id}/metrics/{category}/series` (`since`, `until`, `limit`, `bucket_seconds`, `kind`; limited to `METRICS_RETENTION_HOURS`), `GET /metrics/schema`.
+- **Alerts and anomalies:** `GET /nodes/{id}/alerts/active`, `GET /nodes/{id}/anomalies`, `GET /events` (alerts and anomalies together, cursor paged), `POST /events/acknowledge`, `GET /events/export`.
+- **Settings:** `GET|POST /settings/thresholds`, `PUT|DELETE /settings/thresholds/{id}`, `GET /settings/metrics`, `GET|PUT /settings/collection` (collection interval), `PUT /nodes/{id}/capture/settings` (a host's packet history).
+- **Logs:** `GET /logs` (full-text search across hosts; filters `node_id`, `service`, `pid`, `severity`, time range).
+- **Investigations:** `GET /investigations/search`, `GET /investigations/{id}`, `POST /investigations`, `GET /investigations/{id}/export` (JSON or PDF).
+- **Network evidence by host:** `GET /nodes/{id}/evidence`, `GET /nodes/{id}/analysis`, `POST /nodes/{id}/evidence/capture`, `GET /nodes/{id}/timeline`. Details of one analysis are under `/investigations/{id}/analysis/{run_id}`.
+- **Health:** `GET /healthz` (process only), `GET /health/operations` (PostgreSQL, Redis, workers, queue depth, task failures).
+
+### Automated investigations
+When an alert becomes WARNING or CRITICAL, or an anomaly is detected, the master opens an investigation:
+1. A Celery job collects the evidence around the trigger: resource snapshots, the top processes, and related warning and error logs.
+2. The result is stored with an explicit `root_cause_inferred: false`. PALANTIR reports what it observed and never claims a cause.
+3. At the same time the host is asked for a packet snapshot, which is analysed as described in section 10.
+
+---
+
+## 10. Automated PCAP Forensic Pipeline (Phase 2)
 
 PALANTIR integrates automated, alert-triggered packet capture forensics across distributed Linux hosts. When a resource threshold breach or anomaly is detected, the system retroactively retrieves captured network traffic from the agent ring buffer, transfers it to the master server, and runs an automated 8-stage forensic analysis pipeline.
 
@@ -329,7 +403,7 @@ PALANTIR integrates automated, alert-triggered packet capture forensics across d
                  │             Target Host (Agent Node)           │
                  │                                                │
                  │  ┌──────────────────────────────────────────┐  │
-                 │  │  capture history: 5 min full, 60 trimmed │  │
+                 │  │  capture history: 15 min full (default) │  │
                  │  │  /var/lib/palantir-agent/pcap/           │  │
                  │  └────────────────┬─────────────────────────┘  │
                  │                   │ alert threshold trigger     │
@@ -356,7 +430,7 @@ PALANTIR integrates automated, alert-triggered packet capture forensics across d
 | **Rotation** | Every minute | A 1.5 s overlap keeps packets from falling between files |
 | **Retention** | 15 minutes in full detail by default, set per host in Settings | See "Capture history" above; 300 MB limit |
 | **Snaplen** | 262144 (full packets, default) | Needed to rebuild HTTP transfers and files; HTTPS stays encrypted |
-| **BPF Filter** | `not port 20000 and not port 8000 and not port 22` | Excludes PALANTIR telemetry heartbeats and admin SSH sessions |
+| **BPF Filter** | `not (port 20000 or the collector's calls to the master)` | Excludes the collector's own traffic; change it with `PCAP_FILTER_EXCLUDE` |
 | **Compression** | `zstd` / `gzip` before network upload | 70–80% network transfer reduction on busy links |
 
 Reboot, crash and IP-change behaviour, systemd units, port overrides and the free threat feeds are described in [docs/resilience.md](docs/resilience.md).
@@ -391,7 +465,7 @@ The engine is the Palantir Native DPI & Deep Stream Reassembly Engine. It does n
 
 ---
 
-## 10. Project Directory Structure
+## 11. Project Directory Structure
 
 ```
 PALANTIR/
@@ -415,35 +489,41 @@ PALANTIR/
 │   ├── Dockerfile          # Production backend multi-stage Docker build
 │   └── pyproject.toml      # Backend dependencies & tools configuration
 ├── frontend/               # React 18 / Vite Dashboard (:3000)
-│   ├── src/                # UI components, API client, hooks & state
+│   ├── src/                # components (layout, fleet, node, evidence, analysis, settings), lib, hooks, api.js
+│   ├── tests/              # UI logic tests (npm test)
 │   ├── package.json        # Frontend npm dependencies
 │   └── vite.config.js      # Vite build and proxy configuration
 ├── scripts/                # Deployment and operations automation
 │   ├── Automatic-Master-Server-Setup.sh        # One-click Master server deployment
 │   ├── Automatic-Host-Setup.sh                 # One-click Target Host deployment
-│   └── Automatic-Build-And-Push-Docker-Image.sh # Automated Docker build & push
+│   ├── Automatic-Build-And-Push-Docker-Image.sh # Automated Docker build & push
+│   ├── Automatic-VM-Setup-For-NAT.sh           # Port forwarding for VMs behind NAT
+│   ├── Install-Collector-Service.sh            # Native systemd collector (needs root)
+│   └── tests/              # Installer tests with every tool stubbed
 ├── sql/
-│   └── init.sql            # PostgreSQL schema, indexes & time partitions
+│   ├── init.sql            # PostgreSQL schema, indexes & time partitions
+│   └── migrations/         # Additive, re-runnable changes for existing databases
+├── deploy/                 # Caddyfile for the static UI, systemd units
+├── schemas/agent/          # JSON schemas of the collector contract
+├── docs/                   # Agent contract, performance and resilience notes
 ├── Caddyfile               # Production HTTPS reverse proxy configuration
 ├── docker-compose.yml      # Master stack compose definition (Postgres, Redis, Backend, Workers)
 ├── .env.example            # Environment variables configuration template
-└── USEFUL_INFO.md          # Comprehensive reference guide & operational handbook
 ```
 
 ---
 
-## 10. Building and Publishing Docker Images
+## 12. Building and Publishing Docker Images
 
 ### Automatic publishing (GitHub Actions)
 
-`ci.yml` runs the workflow and script checks, backend, collector and frontend tests, and a Docker Compose smoke test. On a push to `main`, `initial_project`, `telemetry_pipeline`, `telemetry_pipeline_with_frontend` or a `v*` tag, it then calls `cd.yml`, which publishes the images that were just tested. Other branches and pull requests are tested but never published.
+`ci.yml` runs the workflow and script checks, backend, collector and frontend tests, and a Docker Compose smoke test. On a push to `main` or a `v*` tag, it then calls `cd.yml`, which publishes the images that were just tested. Pull requests into `main` are tested but never published.
 
 | Push | Image tags |
 |---|---|
 | `main` | `main`, `sha-<commit>`, `latest` |
 | Tag `vX.Y.Z` | `X.Y.Z`, `sha-<commit>`, `latest`, plus a GitHub release |
 | Tag with a suffix, such as `v1.3.0-rc1` | `1.3.0-rc1`, `sha-<commit>`, plus a pre-release |
-| Other publishing branches | branch name, `sha-<commit>` |
 
 Images go to GHCR, and also to Docker Hub when the `DOCKERHUB_TOKEN` repository secret is set. To publish again, re-run the CI run in GitHub Actions.
 
@@ -452,12 +532,16 @@ Images go to GHCR, and also to Docker Hub when the `DOCKERHUB_TOKEN` repository 
 To build and push updated production images:
 
 ```bash
-# Run the automated build & push script
-bash scripts/Automatic-Build-And-Push-Docker-Image.sh
+# Run as your normal user (no sudo); your user must be allowed to use Docker, and `docker login` done
+bash scripts/Automatic-Build-And-Push-Docker-Image.sh --build-only          # build, push nothing
+bash scripts/Automatic-Build-And-Push-Docker-Image.sh                       # push "latest" (main branch only)
+bash scripts/Automatic-Build-And-Push-Docker-Image.sh --tag 1.2.0           # a version, from any branch
 ```
+
+`latest` is what every host installs by default, so the script refuses to push it from any branch but `main` unless you add `--allow-latest`.
 
 ---
 
-## 11. License
+## 13. License
 
 Licensed under the MIT License. See [LICENSE](file:///home/ma542005/PALANTIR/LICENSE) for details.

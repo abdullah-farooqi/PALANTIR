@@ -22,9 +22,13 @@
 #   PCAP_INTERFACE / PCAP_SNAPLEN / PCAP_*                          Packet capture settings
 #   DRY_RUN=1              only print the docker command
 #
+# Runs as your normal user, without sudo. It only needs permission to use Docker (the "docker" group, or rootless
+# Docker). The few extras that need root (kernel IPv4 forwarding, a firewall rule, stopping an old system service)
+# are done when passwordless sudo is available and skipped, with a note, when it is not.
+#
 # One-liner from any host (the master setup prints it with every value filled in):
 #   curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh \
-#     | sudo env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=<url> PALANTIR_ENROLL_TOKEN=<token> bash
+#     | env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=<url> PALANTIR_ENROLL_TOKEN=<token> bash
 # ─────────────────────────────────────────────────────────────────────────────
 set -e
 
@@ -42,6 +46,12 @@ CYAN='\033[0;36m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
+
+# Root if we have it or sudo needs no password; never prompts. (The port-handling block below has its own
+# identical copy, because that block is kept the same in both setup scripts.)
+try_as_root() {
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null; fi
+}
 
 DRY_RUN="${DRY_RUN:-0}"
 AGENT_TOKEN="${PALANTIR_AGENT_TOKEN:-${AGENT_AUTH_TOKEN:-}}"
@@ -105,12 +115,7 @@ echo -e "${CYAN}=====================================================${NC}"
 echo -e "${CYAN}     PALANTIR Automatic Target Host Setup Script     ${NC}"
 echo -e "${CYAN}=====================================================${NC}"
 
-# 1. Require Root / Sudo
-if [ "$EUID" -ne 0 ] && [ "$DRY_RUN" != "1" ]; then
-  echo -e "${RED}ERROR: Please run this script with sudo or as root:${NC}"
-  echo -e "  sudo bash Automatic-Host-Setup.sh"
-  exit 1
-fi
+# 1. No root needed: Docker does the privileged work. Running it as root still works.
 
 # 2. Check Docker Installation
 DOCKER_USER_UID="${SUDO_UID:-$(id -u)}"
@@ -123,6 +128,19 @@ fi
 if ! command -v docker &> /dev/null; then
   echo -e "${RED}ERROR: Docker engine is not installed on this host.${NC}"
   echo -e "Please install Docker first: https://docs.docker.com/engine/install/"
+  exit 1
+fi
+if [ "$DRY_RUN" != "1" ] && ! DOCKER_ERROR=$(docker info 2>&1 >/dev/null); then
+  case "$DOCKER_ERROR" in
+    *"ermission denied"*)
+      echo -e "${RED}ERROR: your user is not allowed to use Docker yet.${NC}"
+      echo -e "Add it to the docker group, then log out and in again (no need to run this script with sudo):"
+      echo -e "  ${CYAN}sudo usermod -aG docker \$USER${NC}" ;;
+    *)
+      echo -e "${RED}ERROR: Docker is installed but not answering.${NC}"
+      echo -e "Start it with ${CYAN}sudo systemctl start docker${NC} (or start your rootless Docker), then run this again."
+      echo -e "Docker said: $(printf '%s' "$DOCKER_ERROR" | head -n1)" ;;
+  esac
   exit 1
 fi
 
@@ -146,16 +164,19 @@ fi
 if [ "$DRY_RUN" != "1" ]; then
   # Automatically enable IPv4 forwarding (safe on both hosts & VMs, enables cross-network NAT routing)
   if [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" != "1" ]; then
-    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
-    if [ -d /etc/sysctl.d ]; then
-      echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-palantir-forward.conf 2>/dev/null || true
+    if try_as_root sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1; then
+      if [ -d /etc/sysctl.d ]; then
+        echo "net.ipv4.ip_forward=1" | try_as_root tee /etc/sysctl.d/99-palantir-forward.conf >/dev/null 2>&1 || true
+      fi
+    else
+      echo -e "${YELLOW}Note: IPv4 forwarding was left as it is (changing it needs root). Only hosts that route traffic for VMs need it.${NC}"
     fi
   fi
 
   # If this physical host runs KVM/libvirt VMs (virbr0), allow forwarded traffic to guest VMs
   if [ "$IS_VM" = "0" ] && ip link show virbr0 &>/dev/null; then
-    iptables -I FORWARD -o virbr0 -p tcp --dport "$PALANTIR_COLLECTOR_PORT" -j ACCEPT 2>/dev/null || true
-    iptables -I FORWARD -i virbr0 -j ACCEPT 2>/dev/null || true
+    try_as_root iptables -I FORWARD -o virbr0 -p tcp --dport "$PALANTIR_COLLECTOR_PORT" -j ACCEPT >/dev/null 2>&1 || true
+    try_as_root iptables -I FORWARD -i virbr0 -j ACCEPT >/dev/null 2>&1 || true
   fi
 fi
 
@@ -365,7 +386,8 @@ prepare_collector_port() {
   # The native service would take the port back at the next boot, so it is disabled too.
   if systemctl is-active --quiet palantir-collector.service 2>/dev/null; then
     echo "  Disabling the native palantir-collector service (replaced by the container)"
-    systemctl disable --now palantir-collector.service >/dev/null 2>&1 || true
+    try_as_root systemctl disable --now palantir-collector.service >/dev/null 2>&1 \
+      || echo -e "${YELLOW}  Could not disable it without root. Run: sudo systemctl disable --now palantir-collector.service${NC}"
   fi
   remove_containers palantir-collector
   port_is_listening "$wanted" || return 0
@@ -652,7 +674,7 @@ case "$ENROLL_RESULT" in
       echo -e "  Register it by hand (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}" ;;
 esac
 if [ -n "$AGENT_TOKEN" ]; then  # reads the token from the container, so it never lands in the terminal history
-  echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(sudo docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
+  echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 else
   echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 fi
