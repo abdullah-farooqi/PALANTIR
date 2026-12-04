@@ -1,0 +1,171 @@
+import { Fragment, useState } from 'react';
+import { Download } from 'lucide-react';
+import { api } from '../../api';
+import { usePolling } from '../../hooks/usePolling';
+import { formatBytes, formatTime } from '../../lib/format';
+import { serviceName } from '../../lib/analysis';
+import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
+import { LocalTrafficToggle, Pager, SearchBox } from './tableControls';
+import { rowKeys } from '../../lib/a11y';
+
+const LIMIT = 100;
+const VIEWS = [
+  ['all', 'All'], ['files', 'Rebuilt files'], ['errors', 'Errors (4xx/5xx)'],
+  ['unanswered', 'No response'], ['signatures', 'Attack signatures'],
+];
+const MONO = { fontFamily: "'JetBrains Mono', monospace" };
+const DIM = { color: '#8B93A0', fontSize: 12 };
+
+function statusTone(status) {
+  if (status >= 500) return 'red';
+  if (status >= 400) return 'yellow';
+  return status >= 200 && status < 300 ? 'green' : 'dim';
+}
+
+// The request's uploaded body or the response's downloaded one, whichever holds a real file.
+function carved(exchange) {
+  const { request, response } = exchange;
+  if (response?.artifact_type === 'http_file' && response.has_file) return response;
+  if (request?.has_file) return request;
+  return response?.has_file ? response : null;
+}
+
+function BodyCell({ exchange, onDownload }) {
+  const part = carved(exchange);
+  if (part) {
+    const upload = part === exchange.request;
+    return (
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ color: part.artifact_type === 'http_file' ? '#C6FF00' : '#E8EAED', overflowWrap: 'anywhere' }}>
+            {part.filename || (upload ? 'Uploaded request body' : 'Response body')}
+          </div>
+          <div style={{ ...DIM, overflowWrap: 'anywhere' }}>
+            {part.detected_type || part.content_type || 'type unknown'} · {formatBytes(part.size_bytes)}
+            {part.max_size_exceeded ? ' · cut at size limit' : part.is_complete === false ? ' · incomplete' : ''}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label={`Download ${part.filename || `body ${part.artifact_id}`}`}
+          onClick={(e) => { e.stopPropagation(); onDownload({ ...part, id: part.artifact_id, source_uri: exchange.url }); }}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 32, flexShrink: 0 }}
+        >
+          <Download size={12} /> Download
+        </button>
+      </div>
+    );
+  }
+  const reason = exchange.response?.body_missing;
+  return <span style={DIM}>{reason ? `Not recoverable. ${reason}` : '—'}</span>;
+}
+
+function Headers({ title, part }) {
+  if (!part) return <div><strong>{title}</strong><div style={DIM}>Not in this capture.</div></div>;
+  return (
+    <div style={{ minWidth: 0 }}>
+      <strong>{title}{part.headers_truncated ? ' (cut off by the capture)' : ''}</strong>
+      <pre style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12 }}>
+        {Object.entries(part.headers).map(([name, value]) => `${name}: ${value}`).join('\n') || 'No complete header line was captured.'}
+        {part.sha256 ? `\n\nSHA-256: ${part.sha256}\nMD5: ${part.md5 || '—'}` : ''}
+      </pre>
+    </div>
+  );
+}
+
+export default function HttpTransactions({ investigationId, runId, refreshMs, initialView = 'all', initialQuery = '', onDownload, onPivot }) {
+  const [view, setView] = useState(initialView);
+  const [query, setQuery] = useState(initialQuery);
+  const [showLocal, setShowLocal] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [openId, setOpenId] = useState(null);
+  const reset = (setter) => (value) => { setter(value); setOffset(0); setOpenId(null); };
+  const state = usePolling(
+    () => api.getAnalysisHttp(investigationId, runId, { view, q: query, include_internal: showLocal, limit: LIMIT, offset }),
+    [investigationId, runId, view, query, showLocal, offset],
+    refreshMs,
+    Boolean(runId),
+  );
+  const data = state.data;
+  const items = data?.items || [];
+
+  return (
+    <div className="analysis-records" style={{ marginTop: 14 }}>
+      <div className="analysis-filter-row">
+        <SearchBox initial={query} label="Search URL, status, IP, file name or hash" onSearch={reset(setQuery)} />
+        <Chips options={VIEWS.map(([value, label]) => ({ value, label: `${label}${data ? ` ${data.counts[value]}` : ''}` }))} value={view} onChange={reset(setView)} />
+        <LocalTrafficToggle show={showLocal} hidden={data?.hidden_internal} noun="requests" onChange={reset(setShowLocal)} />
+      </div>
+      {data?.headers_cut > 0 && (
+        <p style={{ ...DIM, fontSize: 12 }}>
+          {data.headers_cut.toLocaleString('en-US')} request(s) have headers cut off by the capture length, so their URL or host may be shortened or missing.
+        </p>
+      )}
+      {state.error && <ErrorLine>{state.error}</ErrorLine>}
+      <div className="analysis-table-wrap">
+        <table className="analysis-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th><th scope="col">Client → Server</th><th scope="col">Request</th>
+              <th scope="col">Response</th><th scope="col">File / body</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((exchange) => {
+              const open = openId === exchange.id;
+              return (
+                <Fragment key={exchange.id}>
+                  <tr {...rowKeys(() => setOpenId(open ? null : exchange.id))} className={open ? 'selected' : ''}>
+                    <td style={{ whiteSpace: 'nowrap' }}>{formatTime(exchange.time)}</td>
+                    <td style={{ ...MONO, whiteSpace: 'nowrap' }}>
+                      <div>{exchange.client_ip || '—'}</div>
+                      <div style={DIM}>→ {exchange.server_ip || '—'}:{exchange.server_port ?? '—'} {serviceName(exchange.server_port)}</div>
+                    </td>
+                    <td style={{ minWidth: 240, maxWidth: 420, whiteSpace: 'normal', overflow: 'visible' }}>
+                      <button type="button" aria-expanded={open} aria-label={`Show headers for ${exchange.method || 'response'} ${exchange.url || ''}`} style={{ background: 'transparent', border: 0, padding: 0, cursor: 'pointer', textAlign: 'left', color: 'inherit', font: 'inherit', ...MONO, overflowWrap: 'anywhere' }}>
+                        <strong style={{ color: '#FFFFFF' }}>{exchange.method || 'Request not captured'}</strong> {exchange.url || ''}{exchange.url_truncated ? '…' : ''}
+                      </button>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 }}>
+                        {exchange.cves.map((cve) => <Badge key={cve} tone="red">{cve}</Badge>)}
+                        {exchange.request?.headers_truncated && <Badge tone="yellow">headers cut</Badge>}
+                      </div>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {exchange.response
+                        ? <><Badge tone={statusTone(exchange.status)}>{exchange.status}</Badge> <span style={DIM}>{exchange.reason}</span></>
+                        : <span style={DIM}>none captured</span>}
+                    </td>
+                    <td style={{ minWidth: 300, maxWidth: 380, whiteSpace: 'normal', overflow: 'visible' }}><BodyCell exchange={exchange} onDownload={onDownload} /></td>
+                  </tr>
+                  {open && (
+                    <tr>
+                      <td colSpan={5}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16, fontSize: 12 }}>
+                          <Headers title="Request headers" part={exchange.request} />
+                          <Headers title="Response headers" part={exchange.response} />
+                        </div>
+                        {onPivot && exchange.server_ip && (
+                          <button type="button" className="btn sm" onClick={() => onPivot(exchange.server_ip, 'IPv4')} style={{ marginTop: 8 }}>Pivot on {exchange.server_ip}</button>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {state.loading && !data && <Empty><Spinner /> Loading HTTP transactions…</Empty>}
+      {data && !items.length && (
+        <Empty>
+          {data.counts.all || data.hidden_internal
+            ? 'No HTTP transaction matches this view. Try “All”, clear the search, or show local traffic.'
+            : 'No unencrypted HTTP was found. HTTPS is encrypted, so its requests and files cannot be read from a capture.'}
+        </Empty>
+      )}
+      <Pager offset={offset} limit={LIMIT} total={data?.total || 0} onChange={setOffset} />
+    </div>
+  );
+}

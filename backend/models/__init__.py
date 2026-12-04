@@ -4,6 +4,23 @@ from .metric import MetricSnapshot
 from .anomaly import AnomalyEvent
 from .alert import AlertEvent
 from .investigation import AgentInvestigation
+from .investigation_evidence import InvestigationEvidence
+from .log_event import LogEvent
+from .category_status import CategoryCollectionStatus
+from .service_heartbeat import ServiceHeartbeat
+from .threshold import SystemAlertThreshold
+from .collection_settings import CollectionSettings
+from .pcap_analysis import (
+    PcapAnalysisRuns,
+    PcapArtifacts,
+    PcapCveMatches,
+    PcapFlows,
+    PcapIocAllowlist,
+    PcapIocs,
+    PcapSeverityScores,
+    PcapThreatIntelCache,
+    TcpSessions,
+)
 
 __all__ = [
     "Base",
@@ -12,4 +29,19 @@ __all__ = [
     "AnomalyEvent",
     "AlertEvent",
     "AgentInvestigation",
+    "InvestigationEvidence",
+    "LogEvent",
+    "CategoryCollectionStatus",
+    "ServiceHeartbeat",
+    "SystemAlertThreshold",
+    "CollectionSettings",
+    "PcapAnalysisRuns",
+    "PcapFlows",
+    "TcpSessions",
+    "PcapArtifacts",
+    "PcapIocs",
+    "PcapIocAllowlist",
+    "PcapCveMatches",
+    "PcapSeverityScores",
+    "PcapThreatIntelCache",
 ]

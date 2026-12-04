@@ -14,12 +14,15 @@ class AlertEvent(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+    event_at = Column(DateTime(timezone=True), nullable=True)
     alert_name = Column(String, nullable=False)
     chart = Column(String, nullable=False)
     status = Column(String, nullable=False)  # WARNING, CRITICAL, CLEAR
     value = Column(Float, nullable=True)
     units = Column(String, nullable=True)
-    triggered_agent = Column(Boolean, nullable=False, default=False)
+    threshold = Column(Float, nullable=True)  # the level crossed when raised; rules can change later
+    triggered_agent = Column(Boolean, nullable=False, default=False)  # legacy; no longer exposed
     investigation_id = Column(Integer, nullable=True)
+    acknowledged_at = Column(DateTime(timezone=True), nullable=True)
 
     node = relationship("MonitoredNode", back_populates="alert_events")

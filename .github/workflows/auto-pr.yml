@@ -1,0 +1,70 @@
+name: PALANTIR Pipeline PR Automation
+
+on:
+  push:
+    branches:
+      - telemetry_pipeline_with_frontend
+      - telemetry_pipeline
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  sync-pull-requests:
+    name: Promote ${{ matrix.head }} into ${{ matrix.base }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - head: telemetry_pipeline_with_frontend
+            base: telemetry_pipeline
+          - head: telemetry_pipeline
+            base: initial_project
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Open a pull request if one is needed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ matrix.base }}
+          HEAD: ${{ matrix.head }}
+        run: |
+          set -euo pipefail
+
+          # A missing branch fails here instead of looking like "nothing to promote".
+          ahead=$(git rev-list --count "origin/${BASE}..origin/${HEAD}")
+          if [ "$ahead" -eq 0 ]; then
+            echo "$HEAD has no commits ahead of $BASE."
+            exit 0
+          fi
+
+          existing=$(gh pr list --state open --base "$BASE" --head "$HEAD" --json url --jq '.[0].url // empty')
+          if [ -n "$existing" ]; then
+            echo "A pull request is already open: $existing"
+            exit 0
+          fi
+
+          # The description lists what is really in the branch. It claims no test results:
+          # the checks on the pull request and the branch are the record of those.
+          body=$(mktemp)
+          {
+            echo "Automated promotion of \`$HEAD\` into \`$BASE\`: $ahead commit(s)."
+            echo
+            git log --no-merges --max-count=50 --format='- %s (%h)' "origin/${BASE}..origin/${HEAD}"
+          } > "$body"
+
+          gh pr create --base "$BASE" --head "$HEAD" \
+            --title "chore: promote $HEAD into $BASE" \
+            --body-file "$body" \
+            --label enhancement

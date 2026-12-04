@@ -1,61 +1,226 @@
-name: PALANTIR CI/CD Pipeline
+name: PALANTIR CI Pipeline
 
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
 
+# Only pull request runs are cancelled by a newer one: a push run may be publishing images.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
-  unit-tests:
-    name: Unit Tests (Python ${{ matrix.python-version }})
+  lint:
+    name: Workflow & Script Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # An invalid workflow file does not fail a check on GitHub; it just never runs.
+      - name: Lint GitHub workflows
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro" -w /repo
+          rhysd/actionlint:1.7.7@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9
+          -color
+
+      - name: Lint shell scripts
+        run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh
+
+      - name: Check installer port safety and piped installation
+        run: |
+          for script in scripts/tests/*.sh; do echo "== $script"; bash "$script"; done
+
+  unit-tests:
+    name: Backend Unit Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: palantir
+          POSTGRES_PASSWORD: palantir
+          POSTGRES_DB: palantir
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: "pip"
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
+          pip install -r backend/requirements-dev.txt
+
+      - name: Initialize Database Schema
+        run: |
+          for sql_file in sql/init.sql sql/migrations/*.sql; do
+            echo "Applying $sql_file..."
+            PGPASSWORD=palantir psql -v ON_ERROR_STOP=1 -q -h localhost -U palantir -d palantir -f "$sql_file"
+          done
 
       - name: Run Pytest Test Suite
         working-directory: backend
         run: |
           pytest -v
 
-  docker-smoke-test:
-    name: Docker Stack Build & Smoke Test
+  agent-tests:
+    name: Host Collector Tests
     runs-on: ubuntu-latest
-    needs: unit-tests
+    timeout-minutes: 10
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: agent/requirements.txt
+
+      - name: Install host collector and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent/requirements.txt pytest
+
+      - name: Run host collector tests
+        run: pytest -q agent/tests
+
+  frontend-build:
+    name: Frontend Build & Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build production bundle
+        working-directory: frontend
+        run: npm run build
+
+  docker-smoke-test:
+    name: Docker Stack Build & Smoke Test
+    runs-on: ubuntu-latest
+    needs: [lint, unit-tests, agent-tests, frontend-build]
+    timeout-minutes: 30
+    outputs:
+      publish: ${{ env.PUBLISH }}
+    # Disposable credentials for the throwaway Compose stack.
+    env:
+      # The one place that decides which pushes publish images.
+      PUBLISH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+      POSTGRES_PASSWORD: ci-only-postgres-password-20261005
+      REDIS_PASSWORD: ci-only-redis-password-20261005
+      PALANTIR_WEBHOOK_SECRET: ci-webhook-secret-0123456789abcdef0123456789abcdef
+      PALANTIR_API_READ_TOKEN: ci-read-token-0123456789abcdef0123456789abcdef
+      PALANTIR_API_ADMIN_TOKEN: ci-admin-token-0123456789abcdef0123456789abcdef
+      PALANTIR_API_ENROLL_TOKEN: ci-enroll-token-0123456789abcdef0123456789abcdef
+      AGENT_AUTH_TOKEN: ci-agent-token-0123456789abcdef0123456789abcdef
+      AUTHENTIK_SECRET_KEY: ci-only-authentik-secret-key-0123456789abcdef0123456789abcdef
+      AUTHENTIK_POSTGRES_PASSWORD: ci-only-authentik-postgres-password-20261005
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Prepare Environment File
         run: cp .env.example .env
 
+      - name: Validate Compose and Caddy configuration
+        run: |
+          docker compose --profile ui config -q
+          for file in Caddyfile deploy/Caddyfile.ui; do
+            echo "Validating $file"
+            docker run --rm -e PALANTIR_HTTP_PORT=8080 -e PALANTIR_HTTPS_PORT=8443 -e PALANTIR_PORT_UI=3000 \
+              -e PALANTIR_UI_TOKEN=ci -e PALANTIR_API_READ_TOKEN=ci -e PALANTIR_API_ADMIN_TOKEN=ci -e PALANTIR_API_ENROLL_TOKEN=ci \
+              -v "$PWD/$file:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          done
+
       - name: Build Docker Stack
         run: docker compose build
+
+      - name: Build host collector image
+        run: docker build -t palantir-host-collector:latest ./agent
+
+      # Catches a module missing from the image, which the source-tree tests cannot see.
+      - name: Verify the collector image starts
+        run: |
+          docker run -d --name ci-collector -e PCAP_ENABLED=0 -e PALANTIR_AGENT_TOKEN="$AGENT_AUTH_TOKEN" palantir-host-collector:latest
+          if ! timeout 60s bash -c 'until docker exec ci-collector python -c "import urllib.request as u; u.urlopen(\"http://127.0.0.1:20000/healthz\", timeout=2)" 2>/dev/null; do sleep 2; done'; then
+            docker logs ci-collector
+            exit 1
+          fi
+          docker rm -f ci-collector
+
+      # The stack below mounts ./backend over /app, so its tests cannot see a file the image forgot to copy.
+      - name: Verify the backend image runs on its own, with tshark
+        run: |
+          docker run --rm \
+            -e DATABASE_URL=postgresql+asyncpg://u:p@127.0.0.1/d -e SYNC_DATABASE_URL=postgresql+psycopg://u:p@127.0.0.1/d \
+            -e REDIS_URL=redis://127.0.0.1:6379/0 -e PALANTIR_WEBHOOK_SECRET -e PALANTIR_API_READ_TOKEN \
+            -e PALANTIR_API_ADMIN_TOKEN -e PALANTIR_API_ENROLL_TOKEN -e AGENT_AUTH_TOKEN \
+            abdullahahmadfarooqi/palantir-backend:latest \
+            python -c "import main, shutil, workers.celery_app, workers.pcap_tasks, workers.reconcile; assert shutil.which('tshark'), 'tshark is missing from the image'"
 
       - name: Start Docker Stack in Background
         run: docker compose up -d
@@ -74,7 +239,6 @@ jobs:
 
       - name: Verify Webhook Authentication
         run: |
-          # Test invalid secret rejection (HTTP 403)
           STATUS_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8000/internal/alert \
             -H "Content-Type: application/json" \
             -H "X-PALANTIR-Secret: invalid-key" \
@@ -85,6 +249,30 @@ jobs:
           fi
           echo "Webhook authentication rejection verified (HTTP 403)."
 
+      - name: Run Full Pytest Suite in Live Stack
+        run: |
+          # Ping the worker before dev requirements are installed: it proves the runtime image alone can run Celery.
+          docker compose exec -T celery_worker celery -A workers.celery_app.celery_app inspect ping -t 10
+          docker compose exec -T backend sh -c 'pip install -q -r requirements-dev.txt && pytest tests/ -v'
+
+      - name: Save smoke-tested images for delivery
+        if: env.PUBLISH == 'true'
+        run: |
+          docker save --output palantir-images.tar \
+            abdullahahmadfarooqi/palantir-backend:latest \
+            palantir-host-collector:latest
+
+      - name: Upload smoke-tested images
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          # No attempt number: "re-run failed jobs" must still find the images.
+          name: palantir-images-${{ github.run_id }}
+          path: palantir-images.tar
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Container Logs on Failure
         if: failure()
         run: |
@@ -93,3 +281,14 @@ jobs:
       - name: Clean Up Containers
         if: always()
         run: docker compose down -v
+
+  deliver:
+    name: Deliver
+    needs: docker-smoke-test
+    if: needs.docker-smoke-test.outputs.publish == 'true'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/cd.yml
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

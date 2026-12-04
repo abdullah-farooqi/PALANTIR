@@ -19,17 +19,28 @@ htmlcov/
 # Environment & Secrets (Keep .env.example tracked)
 .env
 .env.local
+.env.*
 .env.*.local
 !.env.example
+
+# Per-installation private CA certificates (the CA root is generated locally)
+central-ca.crt
+caddy-root.crt
 
 # Celery
 celerybeat-schedule
 celerybeat-schedule.*
+backend/celerybeat-schedule*
 
 # Logs & Databases
 *.log
 postgres_data/
 redis_data/
+
+# Frontend Build & Dependency Exclusions
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 
 # IDE & Editor Files
 .idea/
@@ -40,3 +51,42 @@ redis_data/
 # OS Artifacts
 .DS_Store
 Thumbs.db
+
+graphify-out/
+
+# Packet captures, evidence and backups (can hold real traffic and secrets; never commit)
+*.pcap
+*.pcapng
+*.pcap.zst
+*.pcap.gz
+*.sql.gz
+*.dump
+*.bak
+palantir-images.tar
+*.tar
+
+# Keys and certificates
+*.pem
+*.key
+*.p12
+
+# Test and browser-automation output
+.playwright/
+playwright-report/
+playwright-artifacts/
+test-results/
+coverage/
+frontend/coverage/
+frontend/test-results/
+
+# AI assistant tooling: its settings, skills and lock file stay out of the repository
+.claude/
+skills-lock.json
+
+# Screenshots and scratch files pasted into the repo folder
+pasted*.png
+Screenshot*.png
+Screenshot*.jpg
+*.orig
+*.rej
+

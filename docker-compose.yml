@@ -3,17 +3,19 @@ services:
     image: postgres:16-alpine
     container_name: palantir-postgres
     restart: unless-stopped
+    # Time to checkpoint and close the WAL cleanly on shutdown (default is only 10s).
+    stop_grace_period: 60s
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-palantir}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-palantir}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-palantir}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${PALANTIR_PORT_DB:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U palantir -d palantir"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-palantir} -d ${POSTGRES_DB:-palantir}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -22,44 +24,205 @@ services:
     image: redis:7-alpine
     container_name: palantir-redis
     restart: unless-stopped
+    # appendfsync everysec: queued jobs survive a crash, losing at most the last second.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    environment:
+      # Lets redis-cli (healthcheck, operators in the container) authenticate.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${PALANTIR_PORT_REDIS:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # redis-cli exits 0 on NOAUTH, so match the reply.
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 5
+
+
 
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-      network: host
+    image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
     container_name: palantir-backend
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - ./sql:/sql:ro  # schema for the separate test database
+      - evidence_data:/var/lib/palantir-evidence
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:-palantir}@postgres:5432/${POSTGRES_DB:-palantir}
-      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:-palantir}@postgres:5432/${POSTGRES_DB:-palantir}
-      REDIS_URL: redis://redis:6379/0
-      PALANTIR_WEBHOOK_SECRET: ${PALANTIR_WEBHOOK_SECRET:-palantir-super-secret-key-change-me}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
+      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      PALANTIR_WEBHOOK_SECRET: ${PALANTIR_WEBHOOK_SECRET:?Set PALANTIR_WEBHOOK_SECRET in .env}
+      PALANTIR_API_READ_TOKEN: ${PALANTIR_API_READ_TOKEN:-}
+      PALANTIR_API_ADMIN_TOKEN: ${PALANTIR_API_ADMIN_TOKEN:-}
+      PALANTIR_API_ENROLL_TOKEN: ${PALANTIR_API_ENROLL_TOKEN:-}
+      API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-1200}
+      COPILOT_LLM_URL: ${COPILOT_LLM_URL:-}
+      COPILOT_LLM_MODEL: ${COPILOT_LLM_MODEL:-}
+      COPILOT_LLM_API_KEY: ${COPILOT_LLM_API_KEY:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      AGENT_AUTH_TOKEN: ${AGENT_AUTH_TOKEN:?Set AGENT_AUTH_TOKEN in .env; it must match PALANTIR_AGENT_TOKEN on each remote host}
+      METRICS_RETENTION_HOURS: ${METRICS_RETENTION_HOURS:-24}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
+      NODE_REACHABLE_SECONDS: ${NODE_REACHABLE_SECONDS:-180}
+      NODE_STALE_SECONDS: ${NODE_STALE_SECONDS:-900}
+      METRIC_STALE_SECONDS: ${METRIC_STALE_SECONDS:-180}
+      WORKER_HEARTBEAT_STALE_SECONDS: ${WORKER_HEARTBEAT_STALE_SECONDS:-180}
+      PCAP_STORAGE_DIR: ${PCAP_STORAGE_DIR:-/var/lib/palantir-evidence}
+      PCAP_MAX_UPLOAD_MB: ${PCAP_MAX_UPLOAD_MB:-200}
+      PCAP_TRANSFER_TIMEOUT_SECONDS: ${PCAP_TRANSFER_TIMEOUT_SECONDS:-180}
+      PCAP_ALERT_COOLDOWN_SECONDS: ${PCAP_ALERT_COOLDOWN_SECONDS:-900}
+      PCAP_ALERT_HISTORY_MINUTES: ${PCAP_ALERT_HISTORY_MINUTES:-15}
+      PCAP_FOLLOWUP_SECONDS: ${PCAP_FOLLOWUP_SECONDS:-180}
+      PCAP_EVIDENCE_RETENTION_DAYS: ${PCAP_EVIDENCE_RETENTION_DAYS:-30}
+      PCAP_EVIDENCE_STORAGE_LIMIT_GB: ${PCAP_EVIDENCE_STORAGE_LIMIT_GB:-50}
+      PCAP_STORAGE_BACKEND: ${PCAP_STORAGE_BACKEND:-local}
+      PCAP_MAX_TASKS_PER_CHILD: ${PCAP_MAX_TASKS_PER_CHILD:-8}
+      PCAP_TASK_SOFT_TIME_LIMIT: ${PCAP_TASK_SOFT_TIME_LIMIT:-600}
+      PCAP_TASK_TIME_LIMIT: ${PCAP_TASK_TIME_LIMIT:-900}
+      PCAP_ARTIFACT_MAX_SIZE_MB: ${PCAP_ARTIFACT_MAX_SIZE_MB:-10}
+      PCAP_THREAT_FEEDS_ENABLED: ${PCAP_THREAT_FEEDS_ENABLED:-1}
+      ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
+      OTX_API_KEY: ${OTX_API_KEY:-}
+      MALWAREBAZAAR_API_KEY: ${MALWAREBAZAAR_API_KEY:-}
+      VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
+      PCAP_HASH_LOOKUP_MAX_FILES: ${PCAP_HASH_LOOKUP_MAX_FILES:-25}
+      PCAP_ALLOWLIST_IPS: ${PCAP_ALLOWLIST_IPS:-}
+      PCAP_ALLOWLIST_DOMAINS: ${PCAP_ALLOWLIST_DOMAINS:-}
     ports:
-      - "8000:8000"
+      # 127.0.0.1 by default. 0.0.0.0 lets hosts on the network register themselves and send heartbeats.
+      - "${PALANTIR_API_BIND_IP:-127.0.0.1}:${PALANTIR_PORT_API:-8000}:8000"
+
+  # Static UI that survives reboots (build first: cd frontend && npm run build).
+  # Enable with: docker compose --profile ui up -d ui
+  ui:
+    image: caddy:2-alpine
+    container_name: palantir-ui
+    profiles: ["ui"]
+    restart: unless-stopped
+    depends_on:
+      - backend
+    # Loopback only, always: this proxy adds an API token to requests.
+    ports:
+      - "127.0.0.1:${PALANTIR_PORT_UI:-3000}:8080"
+    environment:
+      PALANTIR_PORT_UI: ${PALANTIR_PORT_UI:-3000}
+      PALANTIR_UI_ROLE: ${PALANTIR_UI_ROLE:-read}
+      PALANTIR_API_READ_TOKEN: ${PALANTIR_API_READ_TOKEN:-}
+      PALANTIR_API_ADMIN_TOKEN: ${PALANTIR_API_ADMIN_TOKEN:-}
+    command:
+      - sh
+      - -c
+      - |
+        if [ "$$PALANTIR_UI_ROLE" = admin ]; then export PALANTIR_UI_TOKEN="$$PALANTIR_API_ADMIN_TOKEN";
+        else export PALANTIR_UI_TOKEN="$$PALANTIR_API_READ_TOKEN"; fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    volumes:
+      - ./frontend/dist:/srv:ro
+      - ./deploy/Caddyfile.ui:/etc/caddy/Caddyfile:ro
+
+  authentik-postgres:
+    image: postgres:16-alpine
+    container_name: palantir-authentik-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: ${AUTHENTIK_POSTGRES_PASSWORD:?Set AUTHENTIK_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: authentik
+    volumes:
+      - authentik_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U authentik -d authentik"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  authentik-server:
+    image: ${AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server}:${AUTHENTIK_TAG:-2026.8.3}
+    container_name: palantir-authentik-server
+    command: server
+    restart: unless-stopped
+    depends_on:
+      authentik-postgres:
+        condition: service_healthy
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?Set AUTHENTIK_SECRET_KEY in .env}
+      AUTHENTIK_POSTGRESQL__HOST: authentik-postgres
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_POSTGRES_PASSWORD:?Set AUTHENTIK_POSTGRES_PASSWORD in .env}
+      AUTHENTIK_WEB__BASE_URL: https://auth.palantir.home.arpa:${PALANTIR_HTTPS_PORT:-8443}
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    volumes:
+      - authentik_media:/media
+      - authentik_templates:/templates
+
+  authentik-worker:
+    image: ${AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server}:${AUTHENTIK_TAG:-2026.8.3}
+    container_name: palantir-authentik-worker
+    command: worker
+    restart: unless-stopped
+    depends_on:
+      authentik-postgres:
+        condition: service_healthy
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?Set AUTHENTIK_SECRET_KEY in .env}
+      AUTHENTIK_POSTGRESQL__HOST: authentik-postgres
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_POSTGRES_PASSWORD:?Set AUTHENTIK_POSTGRES_PASSWORD in .env}
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    volumes:
+      - authentik_media:/media
+      - authentik_templates:/templates
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: palantir-caddy
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - authentik-server
+    environment:
+      PALANTIR_API_READ_TOKEN: ${PALANTIR_API_READ_TOKEN:?Set PALANTIR_API_READ_TOKEN in .env}
+      PALANTIR_API_ADMIN_TOKEN: ${PALANTIR_API_ADMIN_TOKEN:?Set PALANTIR_API_ADMIN_TOKEN in .env}
+      PALANTIR_API_ENROLL_TOKEN: ${PALANTIR_API_ENROLL_TOKEN:-}
+      PALANTIR_HTTP_PORT: ${PALANTIR_HTTP_PORT:-8080}
+      PALANTIR_HTTPS_PORT: ${PALANTIR_HTTPS_PORT:-8443}
+    ports:
+      # High defaults work with rootless Docker. Set both variables to 80/443
+      # when running rootful Docker and standard web ports are available.
+      - "${PALANTIR_LAN_BIND_IP:-127.0.0.1}:${PALANTIR_HTTP_PORT:-8080}:${PALANTIR_HTTP_PORT:-8080}"
+      - "${PALANTIR_LAN_BIND_IP:-127.0.0.1}:${PALANTIR_HTTPS_PORT:-8443}:${PALANTIR_HTTPS_PORT:-8443}"
+      - "${PALANTIR_LAN_BIND_IP:-127.0.0.1}:${PALANTIR_HTTPS_PORT:-8443}:${PALANTIR_HTTPS_PORT:-8443}/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
 
   celery_worker:
     build:
       context: ./backend
       dockerfile: Dockerfile
-      network: host
+    image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
     container_name: palantir-celery-worker
     restart: unless-stopped
-    command: celery -A workers.celery_app.celery_app worker --loglevel=info
+    stop_grace_period: 30s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: celery -A workers.celery_app.celery_app worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-2} -Q pcap_analysis,pcap_transfer,default
     depends_on:
       backend:
         condition: service_started
@@ -67,31 +230,70 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - evidence_data:/var/lib/palantir-evidence
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:-palantir}@postgres:5432/${POSTGRES_DB:-palantir}
-      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:-palantir}@postgres:5432/${POSTGRES_DB:-palantir}
-      REDIS_URL: redis://redis:6379/0
-      PALANTIR_WEBHOOK_SECRET: ${PALANTIR_WEBHOOK_SECRET:-palantir-super-secret-key-change-me}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
+      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      PALANTIR_WEBHOOK_SECRET: ${PALANTIR_WEBHOOK_SECRET:?Set PALANTIR_WEBHOOK_SECRET in .env}
+      AGENT_AUTH_TOKEN: ${AGENT_AUTH_TOKEN:?Set AGENT_AUTH_TOKEN in .env; it must match PALANTIR_AGENT_TOKEN on each remote host}
+      METRICS_RETENTION_HOURS: ${METRICS_RETENTION_HOURS:-24}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
+      PCAP_STORAGE_DIR: ${PCAP_STORAGE_DIR:-/var/lib/palantir-evidence}
+      PCAP_MAX_UPLOAD_MB: ${PCAP_MAX_UPLOAD_MB:-200}
+      PCAP_TRANSFER_TIMEOUT_SECONDS: ${PCAP_TRANSFER_TIMEOUT_SECONDS:-180}
+      PCAP_ALERT_COOLDOWN_SECONDS: ${PCAP_ALERT_COOLDOWN_SECONDS:-900}
+      PCAP_ALERT_HISTORY_MINUTES: ${PCAP_ALERT_HISTORY_MINUTES:-15}
+      PCAP_FOLLOWUP_SECONDS: ${PCAP_FOLLOWUP_SECONDS:-180}
+      PCAP_EVIDENCE_RETENTION_DAYS: ${PCAP_EVIDENCE_RETENTION_DAYS:-30}
+      PCAP_EVIDENCE_STORAGE_LIMIT_GB: ${PCAP_EVIDENCE_STORAGE_LIMIT_GB:-50}
+      PCAP_STORAGE_BACKEND: ${PCAP_STORAGE_BACKEND:-local}
+      PCAP_MAX_TASKS_PER_CHILD: ${PCAP_MAX_TASKS_PER_CHILD:-8}
+      PCAP_TASK_SOFT_TIME_LIMIT: ${PCAP_TASK_SOFT_TIME_LIMIT:-600}
+      PCAP_TASK_TIME_LIMIT: ${PCAP_TASK_TIME_LIMIT:-900}
+      PCAP_ARTIFACT_MAX_SIZE_MB: ${PCAP_ARTIFACT_MAX_SIZE_MB:-10}
+      PCAP_THREAT_FEEDS_ENABLED: ${PCAP_THREAT_FEEDS_ENABLED:-1}
+      ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
+      OTX_API_KEY: ${OTX_API_KEY:-}
+      MALWAREBAZAAR_API_KEY: ${MALWAREBAZAAR_API_KEY:-}
+      VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
+      PCAP_HASH_LOOKUP_MAX_FILES: ${PCAP_HASH_LOOKUP_MAX_FILES:-25}
+      PCAP_ALLOWLIST_IPS: ${PCAP_ALLOWLIST_IPS:-}
+      PCAP_ALLOWLIST_DOMAINS: ${PCAP_ALLOWLIST_DOMAINS:-}
 
   celery_beat:
     build:
       context: ./backend
       dockerfile: Dockerfile
-      network: host
+    image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
     container_name: palantir-celery-beat
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: celery -A workers.celery_app.celery_app beat --loglevel=info
     depends_on:
       backend:
         condition: service_started
       redis:
         condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - evidence_data:/var/lib/palantir-evidence
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:-palantir}@postgres:5432/${POSTGRES_DB:-palantir}
-      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:-palantir}@postgres:5432/${POSTGRES_DB:-palantir}
-      REDIS_URL: redis://redis:6379/0
-      PALANTIR_WEBHOOK_SECRET: ${PALANTIR_WEBHOOK_SECRET:-palantir-super-secret-key-change-me}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
+      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      PALANTIR_WEBHOOK_SECRET: ${PALANTIR_WEBHOOK_SECRET:?Set PALANTIR_WEBHOOK_SECRET in .env}
+      PCAP_STORAGE_DIR: ${PCAP_STORAGE_DIR:-/var/lib/palantir-evidence}
 
 volumes:
   postgres_data:
+  evidence_data:
   redis_data:
+  authentik_postgres_data:
+  authentik_media:
+  authentik_templates:
+  caddy_data:
+  caddy_config:
