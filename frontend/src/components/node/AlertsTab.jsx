@@ -307,8 +307,16 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
               <FileDown size={12} aria-hidden="true" />
               <span>{exporting ? 'Exporting…' : 'STIX 2.1'}</span>
             </button>
-            <button type="button" className="btn sm" onClick={() => handleExportEvents('json')} disabled={exporting} title="The newest 100 alerts as JSON">
-              <Download size={12} aria-hidden="true" /> <span>JSON</span>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => handleExportEvents('json')}
+              disabled={exporting}
+              style={{ background: '#14171B', border: '1px solid #262B32', color: '#8B93A0', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap' }}
+              title="The newest 100 alerts as JSON"
+            >
+              <FileDown size={12} aria-hidden="true" />
+              <span>JSON</span>
             </button>
 
             {selectedAlertIds.size > 0 && CAN_WRITE && (
