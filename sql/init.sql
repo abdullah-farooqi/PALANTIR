@@ -170,6 +170,7 @@ CREATE TABLE IF NOT EXISTS alert_events (
                         CHECK (status IN ('WARNING','CRITICAL','CLEAR')),
     value               FLOAT,
     units               TEXT,
+    threshold           DOUBLE PRECISION,  -- the level crossed when raised
     triggered_agent     BOOLEAN     NOT NULL DEFAULT FALSE,
     investigation_id    INT,
     acknowledged_at TIMESTAMPTZ
@@ -248,6 +249,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_investigations_job_id
 CREATE TABLE IF NOT EXISTS investigation_evidence (
     recovery_attempts        INTEGER NOT NULL DEFAULT 0,
     capture_trim             JSONB,
+    capture_dropped_packets  INT,
     id                      SERIAL PRIMARY KEY,
     investigation_id        INT NOT NULL REFERENCES agent_investigations(id) ON DELETE CASCADE,
     alert_event_id           BIGINT REFERENCES alert_events(id) ON DELETE SET NULL,
@@ -441,6 +443,14 @@ VALUES
   ('bandwidth', 'inbound_bandwidth', 'net.bandwidth', 'rx_mbit_per_sec', 'Mbit/s', 400.0, 800.0, 'Traffic received on the busiest interface'),
   ('half_open', 'half_open_connections', 'net.tcp_half_open', 'syn_recv', 'connections', 50.0, 100.0, 'TCP connections waiting for the client to finish the handshake (SYN flood)')
 ON CONFLICT (id) DO NOTHING;
+
+-- How often the fleet is polled; one row, changed from Settings.
+CREATE TABLE IF NOT EXISTS collection_settings (
+    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    interval_seconds INTEGER NOT NULL DEFAULT 60 CHECK (interval_seconds BETWEEN 10 AND 120),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO collection_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
 -- ─────────────────────────────────────────────────────────────────────
 -- PCAP Forensic Analysis Pipeline

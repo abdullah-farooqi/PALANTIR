@@ -18,7 +18,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from models.threshold import SystemAlertThreshold
 from services.anomaly import CONTEXT_RULES
-from services.metrics import ALERT_RULES
+from services.metrics import METRICS
 from workers.pcap_pipeline import CVE_SIGNATURES
 
 router = APIRouter(prefix="/events", tags=["Fleet events"])
@@ -158,20 +158,18 @@ async def list_fleet_events(
         "next_cursor": next_cursor,
     }
 
-# Thresholds the metrics worker evaluates on every collection (services/metrics.py).
-# A threshold stored but not listed here is shown as "not evaluated" in Settings.
 async def _detection_rules(session: AsyncSession) -> list[dict[str, Any]]:
-    stored = {row.id: row for row in (await session.execute(select(SystemAlertThreshold))).scalars()}
     rules: list[dict[str, Any]] = []
-    for key, rule in ALERT_RULES.items():
-        row = stored.get(key)
-        if row is None:
+    # Every stored threshold on a known metric is checked on each collection (services/metrics.py).
+    for row in (await session.execute(select(SystemAlertThreshold).order_by(SystemAlertThreshold.id))).scalars():
+        metric = METRICS.get(row.metric_key)
+        if metric is None:
             continue
         for severity, value in (("WARNING", row.warning_val), ("CRITICAL", row.critical_val)):
             rules.append({
-                "id": f"threshold-{key}-{severity.lower()}", "name": f"{rule.title} {severity.lower()}",
-                "category": "network" if rule.chart.startswith("net.") else "system",
-                "chart": rule.chart, "severity": severity,
+                "id": f"threshold-{row.id}-{severity.lower()}", "name": f"{row.name} {severity.lower()}",
+                "category": "network" if row.chart.startswith("net.") else "system",
+                "chart": row.chart, "severity": severity,
                 "condition": f">= {value:g}{'' if row.units == '%' else ' '}{row.units}",
                 "description": "Checked on each collection. A change of level records one alert event; "
                                "a raised alert clears once the value is 10% below the level.",

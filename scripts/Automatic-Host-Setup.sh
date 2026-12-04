@@ -636,6 +636,11 @@ if [ -n "$CAPTURE_PROBLEM" ]; then
   fi
   echo -e "  Metrics, logs and controls still work."
 fi
+if [ -S "$ROOTLESS_DOCKER_SOCKET" ]; then
+  echo -e "${YELLOW}Rootless Docker: the Network sockets view cannot show which process owns a socket (PID / Process).${NC}"
+  echo -e "  The kernel only lets real root read other processes' open files. For full detail use rootful Docker or:"
+  echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
+fi
 [ -z "$PORT_MOVED_FROM" ] || echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was busy, so the collector listens on ${PALANTIR_COLLECTOR_PORT}.${NC}"
 case "$ENROLL_RESULT" in
   registered) echo -e "${GREEN}✓ Registered on the master as '${NODE_NAME}' (${COLLECTOR_URL}). It appears in the UI within a minute.${NC}" ;;

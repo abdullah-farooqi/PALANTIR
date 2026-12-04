@@ -408,8 +408,19 @@ def canonical_terminate_process(
         # Re-read identity immediately before signaling to guard against PID reuse.
         if abs(psutil.Process(pid).create_time() - current_start) > agent_config.PID_REUSE_TOLERANCE_SECONDS:
             raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process identity changed before signaling."})
-        _audit_action(f"terminate:{signal_name}", str(pid), x_palantir_agent_token, x_palantir_user)
-        process.send_signal(signal.SIGKILL if signal_name == "SIGKILL" else signal.SIGTERM)
+        # Terminate tree: every descendant as well, deepest first, so none is re-parented and missed.
+        descendants = process.children(recursive=True) if request.get("tree") is True else []
+        if any(child.pid in {os.getpid(), os.getppid()} for child in descendants):
+            raise HTTPException(status_code=400, detail={"code": "protected_pid", "message": "Refusing to terminate a tree that contains the agent."})
+        _audit_action(f"terminate:{signal_name}", str(pid), x_palantir_agent_token, x_palantir_user,
+                      {"tree": len(descendants)} if descendants else None)
+        sig = signal.SIGKILL if signal_name == "SIGKILL" else signal.SIGTERM
+        for child in reversed(descendants):
+            try:
+                child.send_signal(sig)
+            except psutil.NoSuchProcess:
+                pass  # exited on its own meanwhile
+        process.send_signal(sig)
     except psutil.NoSuchProcess as exc:
         raise HTTPException(status_code=404, detail={"code": "not_found", "message": f"Process {pid} was not found."}) from exc
     except psutil.AccessDenied as exc:
@@ -418,7 +429,8 @@ def canonical_terminate_process(
         raise
     except OSError as exc:
         raise HTTPException(status_code=500, detail={"code": "signal_failed", "message": str(exc)[:300]}) from exc
-    return {"schema_version": agent_config.SCHEMA_VERSION, "success": True, "pid": pid, "signal": signal_name}
+    return {"schema_version": agent_config.SCHEMA_VERSION, "success": True, "pid": pid, "signal": signal_name,
+            "descendants_signaled": len(descendants)}
 
 
 @router.post("/v1/containers/{container_id}/action")

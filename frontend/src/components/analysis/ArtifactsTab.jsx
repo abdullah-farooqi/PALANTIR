@@ -17,6 +17,8 @@ export default function ArtifactsTab({ EMPTY_HINTS, collectionItems, defangActiv
                         { key: 'http_response', label: 'HTTP Responses' },
                         { key: 'dns_query', label: 'DNS Queries' },
                         { key: 'tls_client_hello', label: 'TLS / JA3' },
+                        { key: 'tls_server_hello', label: 'TLS servers' },
+                        { key: 'tls_certificate', label: 'Certificates' },
                       ].map((protoItem) => {
                         const isActive = filter === protoItem.key;
                         return (

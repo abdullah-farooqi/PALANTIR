@@ -248,6 +248,41 @@ def test_disk_limit_trims_before_it_deletes_and_deletes_the_oldest_first(tmp_pat
     assert manager.status()["history"]["removed_for_space"] == 2
 
 
+def test_a_clock_jump_during_recording_does_not_stretch_the_segment(tmp_path):
+    manager = manager_for(tmp_path)
+    prefix = manager.ring_dir / "capture_20261203T211720Z_000000000001.pcap"
+    prefix.write_bytes(pcap_bytes([(NOW - 9.5 * 3600, tcp(b"x"))]))
+    # The recorder started 60 s ago, but the clock has since jumped 9.5 h forward.
+    manager._register_closed_files(prefix, datetime.now(timezone.utc) - timedelta(hours=9.5),
+                                   started_mono=time.monotonic() - 60)
+
+    assert 59 <= manager.status()["history"]["covered_seconds"] <= 61
+
+
+def test_a_recorder_crash_stays_visible_after_the_restart_clears_the_error(tmp_path):
+    manager = manager_for(tmp_path)
+    manager._last_exit = {"at": "2026-12-04T10:00:00+00:00", "detail": "tcpdump exited unexpectedly with status -9"}
+    manager._set_current((type("P", (), {"pid": 1, "poll": lambda self: None})(), tmp_path / "x", datetime.now(timezone.utc)))
+
+    status = manager.status()
+    assert status["last_error"] is None and "status -9" in status["last_exit"]["detail"]
+
+
+def test_kernel_drops_and_the_exit_reason_come_from_tcpdumps_stderr(tmp_path):
+    manager = manager_for(tmp_path)
+    prefix = manager.ring_dir / "capture_20261204T070000Z_000000000002.pcap"
+    prefix.write_bytes(pcap_bytes([(NOW - 30, tcp(b"x"))]))
+    manager._stderr_path(prefix).write_text(
+        "tcpdump: listening on any\n1200 packets captured\n1300 packets received by filter\n100 packets dropped by kernel\n")
+
+    _report, dropped = manager._recorder_report(prefix)
+    manager._register_closed_files(prefix, datetime.now(timezone.utc) - timedelta(seconds=60), dropped=dropped)
+
+    assert manager.status()["history"]["dropped_packets"] == 100
+    assert [f["dropped_packets"] for f in snapshot_of(manager)] == [100]
+    assert not manager._stderr_path(prefix).exists()
+
+
 def test_coverage_does_not_count_the_time_capture_was_off(tmp_path):
     manager = manager_for(tmp_path)
     add_segment(manager, 1800, index=1)
@@ -289,7 +324,7 @@ def test_large_snapshots_are_split_and_overlapping_packets_written_once(tmp_path
     add_segment(manager, 78, [(NOW - 100, tcp(b"one", seq=1)), shared], index=1)
     add_segment(manager, 20, [shared, (NOW - 60, tcp(b"two", seq=40))], index=2)
 
-    assert [f["packet_count"] for f in snapshot_of(manager)] == [2, 2]
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [2, 1]  # the shared packet is not repeated in the next file
     manager.release_snapshot("a" * 32)
     manager.bundle_bytes = 10_000
     assert [f["packet_count"] for f in snapshot_of(manager)] == [3]
@@ -304,6 +339,71 @@ def test_recorder_overlap_copies_stamped_microseconds_apart_are_written_once(tmp
                               (NOW - 60, tcp(b"two", seq=40))], index=2)
 
     assert [f["packet_count"] for f in snapshot_of(manager)] == [3]
+
+
+def test_overlap_copies_with_different_cooked_header_padding_are_written_once(tmp_path):
+    manager = manager_for(tmp_path)
+    packet = tcp(b"seen by both recorders", seq=7)
+
+    def cooked(padding):  # Linux cooked v2: protocol, reserved, ifindex, hatype, type, addrlen 6, MAC + 2 unset bytes
+        return struct.pack("!HHIHBB", 0x0800, 0, 3, 1, 4, 6) + b"\x08\x00\x27\x5d\x1a\x41" + padding + packet
+
+    add_segment(manager, 78, [(NOW - 79, cooked(b"\x68\x00"))], index=1, link=276)
+    add_segment(manager, 20, [(NOW - 79, cooked(b"\x00\x00")), (NOW - 60, cooked(b"\x00\x00"))], index=2, link=276)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [2]
+
+
+def test_twin_copies_several_files_apart_are_written_once(tmp_path):
+    # Under load tcpdump splits files every fraction of a second, so the other recorder's copy is not in the next file.
+    manager = manager_for(tmp_path)
+    packet = tcp(b"seen by both recorders", seq=7)
+    filler = lambda i, t: (t, tcp(b"x", seq=100 + i, sport=42000 + i))  # noqa: E731
+    add_segment(manager, 80, [(NOW - 81, packet), filler(1, NOW - 80.5)], index=1)
+    add_segment(manager, 79, [filler(2, NOW - 80), filler(3, NOW - 79.5)], index=2)
+    add_segment(manager, 78, [filler(4, NOW - 79), (NOW - 81 + 0.000005, packet)], index=3)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [5]
+
+
+def test_identical_packets_inside_one_file_are_real_traffic_and_stay(tmp_path):
+    manager = manager_for(tmp_path)
+    duplicate_ack = tcp(b"", seq=7, flags=0x10)
+    add_segment(manager, 80, [(NOW - 81 + i * 0.00002, duplicate_ack) for i in range(3)], index=1)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [3]
+
+
+def test_a_flood_of_identical_packets_in_one_file_is_all_kept_and_fast(tmp_path):
+    manager = manager_for(tmp_path)
+    flood = tcp(b"", seq=7, flags=0x10)
+    started = time.monotonic()
+    add_segment(manager, 80, [(NOW - 81 + i * 0.000001, flood) for i in range(20_000)], index=1)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [20_000]
+    assert time.monotonic() - started < 20  # a scan of every earlier copy per packet would take minutes
+
+
+def test_sweeping_old_twin_entries_survives_a_twin_that_was_just_removed(tmp_path, monkeypatch):
+    import pcap
+
+    monkeypatch.setattr(pcap, "_PRUNE_EVERY", 1)
+    manager = manager_for(tmp_path)
+    packet = tcp(b"seen by both recorders", seq=7)
+    add_segment(manager, 80, [(NOW - 81, packet)], index=1)
+    add_segment(manager, 79, [(NOW - 81 + 0.000005, packet), (NOW - 70, tcp(b"later", seq=9))], index=2)
+
+    assert [f["packet_count"] for f in snapshot_of(manager)] == [2]
+
+
+def test_a_twin_in_the_next_evidence_file_is_dropped_too(tmp_path):
+    manager = manager_for(tmp_path)
+    packet = tcp(b"seen by both recorders", seq=7)
+    add_segment(manager, 80, [(NOW - 81, packet)], index=1)
+    add_segment(manager, 78, [(NOW - 81 + 0.000005, packet), (NOW - 80, tcp(b"two", seq=40))], index=2)
+    manager._ordered_segments()[1]["trimmed"] = True  # a different layer: the bundle splits between the twins
+
+    assert sum(f["packet_count"] for f in snapshot_of(manager)) == 2
 
 
 def test_history_adopted_without_an_interface_joins_the_same_file(tmp_path):
@@ -470,7 +570,7 @@ def test_a_failed_alert_restart_still_returns_to_the_normal_snap_length(tmp_path
         if spawned:
             return None
         spawned.append(1)
-        return Recorder(), tmp_path / "x", datetime.now(timezone.utc), manager.snaplen
+        return Recorder(), tmp_path / "x", datetime.now(timezone.utc), manager.snaplen, time.monotonic()
 
     reasons = iter(["alert_start"])
     manager._spawn = spawn
@@ -499,3 +599,29 @@ def test_default_capture_filter_leaves_out_only_the_agents_own_traffic(monkeypat
     monkeypatch.delenv("PALANTIR_COLLECTOR_PORT", raising=False)
     assert agent_config._default_pcap_exclude() == expected
     assert build_bpf_filter(expected) == f"not ({expected})"
+
+
+def test_a_snapshot_is_not_held_up_by_the_whole_maintenance_backlog(tmp_path):
+    manager = manager_for(tmp_path)
+    for index in range(1, 4):
+        add_segment(manager, 400 - index, index=index)
+
+    class CountingLock:
+        def __init__(self, inner):
+            self.inner, self.holds = inner, 0
+
+        def __enter__(self):
+            self.holds += 1
+            return self.inner.__enter__()
+
+        def __exit__(self, *exc):
+            return self.inner.__exit__(*exc)
+
+    lock = manager._ring_lock = CountingLock(manager._ring_lock)
+    rewritten = []
+    manager._rewrite = lambda segment, *, trim: rewritten.append(segment["file_id"])
+    manager.compression = "zstd"  # the test segments are stored uncompressed, so each one is due for a rewrite
+    manager.maintain()
+
+    assert len(rewritten) == 3
+    assert lock.holds >= 3 + 2  # each rewrite holds the lock alone, so a snapshot can slip in between

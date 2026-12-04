@@ -9,11 +9,28 @@ import { thresholdLock } from '../../lib/a11y';
 import { CAN_WRITE } from '../../lib/role';
 import AllowlistPanel from './AllowlistPanel';
 
+const INPUT_STYLE = {
+  width: 72,
+  background: '#0A0B0D',
+  border: '1px solid #21262D',
+  padding: '4px 8px',
+  color: '#fff',
+  borderRadius: 6,
+  fontFamily: 'JetBrains Mono, monospace',
+  fontSize: 12,
+};
+
 export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs, onRefresh, refreshing, onBack, onToast }) {
   const [thresholds, setThresholds] = useState([]);
   const [loadingThresholds, setLoadingThresholds] = useState(false);
   const [savingId, setSavingId] = useState(null);
   const [editValues, setEditValues] = useState({});
+  const [metrics, setMetrics] = useState([]);
+  const [newRule, setNewRule] = useState({ name: '', metric_key: '', warn: '', crit: '' });
+  const [adding, setAdding] = useState(false);
+  const [interval, setIntervalValue] = useState(null);
+  const [intervalDraft, setIntervalDraft] = useState('');
+  const [savingInterval, setSavingInterval] = useState(false);
   const [singleKeys, setSingleKeys] = useState(() => {
     try { return window.localStorage.getItem('palantir.singleKeys') !== 'off'; } catch { return true; }
   });
@@ -42,8 +59,68 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
       .finally(() => {
         if (mounted) setLoadingThresholds(false);
       });
+    api.getThresholdMetrics().then((items) => mounted && setMetrics(items || [])).catch(() => {});
+    api.getCollectionSettings()
+      .then((cfg) => { if (mounted) { setIntervalValue(cfg.interval_seconds); setIntervalDraft(String(cfg.interval_seconds)); } })
+      .catch((err) => mounted && onToast && onToast(err.message || 'Failed to load the collection interval', true));
     return () => { mounted = false; };
   }, [onToast]);
+
+  const handleAddThreshold = async () => {
+    const warn = parseFloat(newRule.warn);
+    const crit = parseFloat(newRule.crit);
+    if (!newRule.name.trim() || !newRule.metric_key || Number.isNaN(warn) || Number.isNaN(crit)) {
+      onToast && onToast('Give the threshold a name, a metric and both levels', true);
+      return;
+    }
+    if (warn > crit) {
+      onToast && onToast('The warning level cannot be above the critical level', true);
+      return;
+    }
+    setAdding(true);
+    try {
+      const created = await api.createThreshold({ name: newRule.name.trim(), metric_key: newRule.metric_key, warning_val: warn, critical_val: crit });
+      setThresholds((prev) => [...prev, created]);
+      setEditValues((prev) => ({ ...prev, [created.id]: { warn: created.warning_val, crit: created.critical_val } }));
+      setNewRule({ name: '', metric_key: '', warn: '', crit: '' });
+      onToast && onToast(`Added ${created.name}`);
+    } catch (err) {
+      onToast && onToast(err.message || 'Failed to add threshold', true);
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleDeleteThreshold = async (t) => {
+    setSavingId(t.id);
+    try {
+      await api.deleteThreshold(t.id);
+      setThresholds((prev) => prev.filter((x) => x.id !== t.id));
+      onToast && onToast(`Deleted ${t.name}; any alert it raised is cleared`);
+    } catch (err) {
+      onToast && onToast(err.message || 'Failed to delete threshold', true);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleSaveInterval = async () => {
+    const seconds = Number(intervalDraft);
+    if (!Number.isInteger(seconds) || seconds < 10 || seconds > 120) {
+      onToast && onToast('The collection interval must be a whole number from 10 to 120 seconds', true);
+      return;
+    }
+    setSavingInterval(true);
+    try {
+      const cfg = await api.updateCollectionSettings({ interval_seconds: seconds });
+      setIntervalValue(cfg.interval_seconds);
+      onToast && onToast(`Hosts are now collected every ${cfg.interval_seconds}s`);
+    } catch (err) {
+      onToast && onToast(err.message || 'Failed to save the collection interval', true);
+    } finally {
+      setSavingInterval(false);
+    }
+  };
 
   const handleSaveThreshold = async (id) => {
     const vals = editValues[id];
@@ -158,7 +235,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
         >
           <div style={{ padding: '6px 4px' }}>
             <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 14 }}>
-              CPU and memory levels at which every host raises a warning or critical alert. An alert can start an investigation and fetch captures.
+              Levels at which every host raises a warning or critical alert. Add a threshold on any listed metric. An alert can start an investigation and fetch captures.
             </p>
 
             {loadingThresholds ? (
@@ -314,6 +391,15 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                           >
                             {isSaving ? 'Saving…' : isDirty ? 'Apply Changes' : 'Saved'}
                           </button>
+                          <button
+                            className="btn sm"
+                            disabled={isSaving || !CAN_WRITE}
+                            onClick={() => handleDeleteThreshold(t)}
+                            aria-label={`Delete threshold ${t.name}`}
+                            style={{ padding: '4px 12px', fontSize: 12, borderRadius: 6, marginLeft: 8 }}
+                          >
+                            Delete
+                          </button>
                         </div>
                       </div>
 
@@ -327,6 +413,37 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {CAN_WRITE && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 14, paddingTop: 14, borderTop: '1px solid #1D2126' }}>
+                <input
+                  className="in"
+                  aria-label="New threshold name"
+                  placeholder="Name, e.g. high load"
+                  maxLength={64}
+                  value={newRule.name}
+                  onChange={(e) => setNewRule((r) => ({ ...r, name: e.target.value }))}
+                  style={{ ...INPUT_STYLE, width: 170 }}
+                />
+                <select
+                  className="in"
+                  aria-label="Metric to watch"
+                  value={newRule.metric_key}
+                  onChange={(e) => setNewRule((r) => ({ ...r, metric_key: e.target.value }))}
+                  style={{ ...INPUT_STYLE, width: 210 }}
+                >
+                  <option value="">Metric…</option>
+                  {metrics.map((m) => <option key={m.key} value={m.key}>{m.label} ({m.units})</option>)}
+                </select>
+                <input type="number" className="in" aria-label="New threshold warning level" placeholder="warn ≥"
+                  value={newRule.warn} onChange={(e) => setNewRule((r) => ({ ...r, warn: e.target.value }))} style={INPUT_STYLE} />
+                <input type="number" className="in" aria-label="New threshold critical level" placeholder="crit ≥"
+                  value={newRule.crit} onChange={(e) => setNewRule((r) => ({ ...r, crit: e.target.value }))} style={INPUT_STYLE} />
+                <button className="btn primary sm" disabled={adding} onClick={handleAddThreshold} style={{ padding: '4px 12px', fontSize: 12, borderRadius: 6 }}>
+                  {adding ? 'Adding…' : 'Add threshold'}
+                </button>
               </div>
             )}
           </div>
@@ -382,6 +499,35 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
               >
                 {refreshing ? 'Reloading…' : 'Reload now'}
               </button>
+            </div>
+            <div style={{ paddingTop: 14, marginTop: 14, borderTop: '1px solid #1D2126' }}>
+              <p style={{ color: '#8B93A0', fontSize: '12px', marginTop: 0, marginBottom: 10 }}>
+                How often the server collects every host, from 10 to 120 seconds. Shorter means fresher stats, more load on the hosts and more database space.
+              </p>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  type="number"
+                  className="in"
+                  min={10}
+                  max={120}
+                  step={1}
+                  aria-label="Host collection interval in seconds"
+                  disabled={!CAN_WRITE || interval === null}
+                  value={intervalDraft}
+                  onChange={(e) => setIntervalDraft(e.target.value)}
+                  style={INPUT_STYLE}
+                />
+                <span className="tone-dim">seconds</span>
+                <button
+                  className="btn primary sm"
+                  disabled={!CAN_WRITE || savingInterval || interval === null || Number(intervalDraft) === interval}
+                  onClick={handleSaveInterval}
+                  style={{ padding: '4px 12px', fontSize: 12, borderRadius: 6, marginLeft: 'auto' }}
+                >
+                  {savingInterval ? 'Saving…' : 'Save interval'}
+                </button>
+              </div>
+              {!CAN_WRITE && <div className="threshold-lock">Changing the collection interval needs the admin role.</div>}
             </div>
             <label className="settings-switch">
               <input type="checkbox" checked={singleKeys} onChange={(e) => toggleSingleKeys(e.target.checked)} />

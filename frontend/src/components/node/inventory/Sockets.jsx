@@ -1,15 +1,23 @@
 import { useMemo } from 'react';
-import { DataTable } from '../../ui/ui';
-import { listOf } from '../../../lib/metrics';
+import { DataTable, ErrorLine } from '../../ui/ui';
+import { agentData, listOf, ownerGap } from '../../../lib/metrics';
 import { formatCount } from '../../../lib/format';
 import { clickable } from '../../../lib/a11y';
 import { emptyMsg, renderStateBadge } from './shared';
 
+// Loopback and "any" addresses are this host itself, so there is nothing to look up.
+const LOCAL_ONLY = /^(127\.|0\.0\.0\.0$|::1$|::$|::ffff:127\.)/;
+
+// IPv6 needs brackets, or the port reads as part of the address: [2606:4700::1111]:443
+const hostPort = (address, port) => (String(address).includes(':') ? `[${address}]:${port}` : `${address}:${port}`);
+
 export function Sockets({ latest, filter, onPivot }) {
+  const meta = agentData(latest, 'connections') || {};
+  const denied = Number(meta.owner_lookup_denied) || 0;
   const rows = listOf(latest, 'connections', 'sockets').map((s) => ({
     ...s,
-    local: `${s.local_address}:${s.local_port}`,
-    remote: s.remote_address ? `${s.remote_address}:${s.remote_port}` : '*',
+    local: hostPort(s.local_address, s.local_port),
+    remote: s.remote_address ? hostPort(s.remote_address, s.remote_port) : '*',
   }));
 
   const by = useMemo(() => {
@@ -41,7 +49,7 @@ export function Sockets({ latest, filter, onPivot }) {
       key: 'remote',
       label: 'Remote address',
       render: (r) => {
-        const isPivotable = r.remote_address && r.remote !== '*' && !r.remote_address.startsWith('127.') && !r.remote_address.startsWith('0.0.0.0');
+        const isPivotable = Boolean(r.remote_address) && !LOCAL_ONLY.test(r.remote_address);
         return (
           <span
             style={{
@@ -55,7 +63,7 @@ export function Sockets({ latest, filter, onPivot }) {
             {...clickable((e) => {
               if (isPivotable && onPivot) {
                 e.stopPropagation();
-                onPivot(r.remote_address, 'IPv4');
+                onPivot(r.remote_address, r.family === 'ipv6' ? 'IPv6' : 'IPv4');
               }
             })}
             title={isPivotable ? 'Click to correlate in Pivot Forensic Drawer' : undefined}
@@ -74,11 +82,13 @@ export function Sockets({ latest, filter, onPivot }) {
       key: 'pid',
       label: 'PID',
       num: true,
-      render: (r) => (
-        <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
-          {r.pid ?? '—'}
-        </span>
-      ),
+      render: (r) => {
+        if (r.pid !== null && r.pid !== undefined) {
+          return <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{r.pid}</span>;
+        }
+        const gap = ownerGap(r, denied);
+        return <span className="tone-dim" style={{ fontSize: 12 }} title={gap.why}>{gap.text}</span>;
+      },
     },
     {
       key: 'process',
@@ -91,13 +101,12 @@ export function Sockets({ latest, filter, onPivot }) {
     },
   ];
 
-  const truncated = (latest && listOf(latest, 'connections', 'sockets').length >= 5000);
 
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10, fontSize: 12 }}>
         <span style={{ background: '#0D0E10', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8B93A0', fontWeight: 600 }}>
-          {formatCount(rows.length)} Sockets{truncated ? ' (max 5000)' : ''}
+          {formatCount(rows.length)} Sockets{meta.truncated && Number.isFinite(meta.count) ? ` of ${formatCount(meta.count)} (list truncated)` : ''}
         </span>
         {by.slice(0, 5).map(([k, v]) => (
           <span key={k} style={{ background: 'rgba(255, 255, 255, 0.03)', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8aa690', fontSize: 12 }}>
@@ -105,6 +114,12 @@ export function Sockets({ latest, filter, onPivot }) {
           </span>
         ))}
       </div>
+      {denied > 0 && (
+        <ErrorLine warn>
+          The collector could not read the open files of {formatCount(denied)} processes, so most sockets show “hidden” instead of their PID and process.
+          It needs root on the host: rootless Docker cannot do this. Run the collector with rootful Docker or the native service (scripts/Install-Collector-Service.sh).
+        </ErrorLine>
+      )}
       <DataTable
         columns={cols}
         rows={rows}
