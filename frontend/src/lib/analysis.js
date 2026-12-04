@@ -1,4 +1,5 @@
 // Pure helpers for the PCAP analysis workspace. Everything shown comes from the API.
+import { formatBytes } from './format.js';
 
 export const ENGINE_NAME = 'Palantir Native DPI & Deep Stream Reassembly Engine';
 
@@ -16,6 +17,24 @@ export const PIPELINE_STEPS = [
 export function formatStepSeconds(seconds) {
   if (seconds == null) return '—';
   return seconds < 0.01 ? '<0.01s' : `${Number(seconds.toFixed(2))}s`;
+}
+
+// state: done | active | failed | pending. seconds is null unless the worker measured it.
+export function pipelineSteps({ status, currentStep, errorStep, durations } = {}) {
+  return PIPELINE_STEPS.map((step) => {
+    const seconds = durations?.[step.key] ?? null;
+    let state = 'pending';
+    if (seconds != null) state = 'done';
+    else if (status === 'running' && currentStep === step.key) state = 'active';
+    else if ((status === 'failed' || status === 'rolled_back') && errorStep === step.key) state = 'failed';
+    return { ...step, seconds, state };
+  });
+}
+
+// Keep a valid user selection, otherwise prefer the newest investigation that has capture evidence.
+export function pickInvestigation(items, selectedId) {
+  if (items.some((item) => item.id === selectedId)) return selectedId;
+  return (items.find((item) => item.evidence_count > 0) || items[0])?.id ?? null;
 }
 
 export function artifactLabel(artifact) {
@@ -39,7 +58,7 @@ export function resultLimitMessages(limits) {
     limits?.artifacts_dropped && `${limits.artifacts_dropped} artifact record(s) were not stored (per-run ceiling)`,
     limits?.packets_over_connection_cap && `${limits.packets_over_connection_cap} packet(s) from connections beyond the per-run connection ceiling were not inspected`,
     limits?.capped_streams && `${limits.capped_streams} TCP stream(s) hit the memory ceiling and were only partly inspected`,
-    limits?.ooo_dropped_bytes && `${limits.ooo_dropped_bytes} out-of-order byte(s) were discarded`,
+    limits?.ooo_dropped_bytes && `${formatBytes(limits.ooo_dropped_bytes)} of data that came after a gap in a connection could not be placed and was left out (the gap is usually older traffic that was trimmed, or packets the capture missed)`,
   ].filter(Boolean);
 }
 

@@ -4,7 +4,7 @@ import { usePolling } from '../../hooks/usePolling';
 import { formatDateTime } from '../../lib/format';
 import { CAN_WRITE } from '../../lib/role';
 import ConfirmDialog from '../ui/ConfirmDialog';
-import { Box, Empty, ErrorLine, Spinner } from '../ui/ui';
+import { Empty, ErrorLine, Spinner } from '../ui/ui';
 
 const TYPES = [
   ['domain', 'Domain', 'updates.example.com'],
@@ -58,7 +58,10 @@ export default function AllowlistPanel({ onToast }) {
   }
 
   return (
-    <Box title="IOC allowlist">
+    <section className="ev-card" aria-labelledby="set-allowlist">
+      <header className="ev-card-head">
+        <h3 id="set-allowlist" className="ev-card-title">IOC allowlist {state.data && <span className="ev-count">{rows.length}</span>}</h3>
+      </header>
       <div className="allowlist">
         <p>Indicators listed here are marked as expected and do not add to a capture&apos;s risk score. Changes apply to analyses run afterwards; re-run an analysis to apply them to it.</p>
         {CAN_WRITE ? (
@@ -80,8 +83,8 @@ export default function AllowlistPanel({ onToast }) {
         {state.loading && !state.data ? <Empty><Spinner /> Loading the allowlist…</Empty> : null}
         {state.data && rows.length === 0 && <Empty>No entries yet. Every indicator found in a capture is assessed.</Empty>}
         {rows.length > 0 && (
-          <div style={{ overflowX: 'auto' }}>
-            <table className="tbl">
+          <div className="ev-table-wrap">
+            <table className="ev-table">
               <thead><tr><th scope="col">Type</th><th scope="col">Value</th><th scope="col">Reason</th><th scope="col">Added</th><th scope="col">Action</th></tr></thead>
               <tbody>
                 {rows.map((row) => (
@@ -103,6 +106,6 @@ export default function AllowlistPanel({ onToast }) {
           <p>Analyses run from now on will assess this indicator again and may report it.</p>
         </ConfirmDialog>
       )}
-    </Box>
+    </section>
   );
 }

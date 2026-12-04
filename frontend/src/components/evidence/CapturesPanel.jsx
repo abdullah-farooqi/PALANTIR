@@ -1,0 +1,291 @@
+import { useState } from 'react';
+import { api } from '../../api';
+import { usePolling } from '../../hooks/usePolling';
+import { formatBytes, formatDateTime, formatDuration, formatNumber, formatRelative } from '../../lib/format';
+import { CAN_WRITE } from '../../lib/role';
+import { historySummary, trimNote } from '../../lib/analysis';
+import { statusTone } from '../../lib/events';
+import { SNAPSHOT_COMBINE, runLabel, snapshotStatus, snapshotTitle } from '../../lib/snapshots';
+import { Badge, Empty, ErrorLine, Spinner } from '../ui/ui';
+import PipelineTracker from '../analysis/PipelineTracker';
+
+const DASH = '—';
+
+function Status({ value }) {
+  const tone = value === 'complete' ? 'green' : ['failed', 'unavailable', 'rolled_back'].includes(value) ? 'red' : value === 'not_started' ? 'dim' : 'yellow';
+  return <Badge tone={tone}>{value?.replaceAll('_', ' ') || 'unknown'}</Badge>;
+}
+
+function Fact({ label, value }) {
+  return (
+    <div className="ev-fact">
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+}
+
+// What the collector on the host is doing right now, and the buttons that change it.
+function CollectorCard({ investigation, onChanged, onMessage, onError }) {
+  const [busy, setBusy] = useState('');
+  const [historyMinutes, setHistoryMinutes] = useState('');
+  const captureState = usePolling(() => api.getNodeCaptureStatus(investigation.node_id), [investigation.node_id], 10000, Boolean(investigation.node_id));
+  const capture = captureState.data;
+  const history = historySummary(capture?.history);
+  const state = captureState.error ? 'unavailable' : !capture ? 'checking' : capture.running ? 'running' : capture.configured_enabled ? 'stopped' : 'stopped (manual start)';
+  const dot = capture?.running ? '#4CC38A' : captureState.error ? '#E5484D' : '#F5A524';
+
+  async function act(action) {
+    setBusy(action);
+    onError('');
+    try {
+      if (action === 'start') {
+        await api.startNodeCapture(investigation.node_id);
+        onMessage('Packet capture started.');
+        captureState.refresh();
+      } else if (action === 'stop') {
+        await api.stopNodeCapture(investigation.node_id);
+        onMessage('Packet capture stopped.');
+        captureState.refresh();
+      } else {
+        const result = await api.captureInvestigationEvidence(investigation.id, historyMinutes);
+        onMessage(result.queued_files ? `Snapshot queued for ${result.queued_files} file${result.queued_files === 1 ? '' : 's'}.` : 'No capture files were available. Check the capture status or try again later.');
+        onChanged();
+      }
+    } catch (error) {
+      onError(error.message || 'Capture action failed.');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return (
+    <section className="ev-card" aria-labelledby="ev-collector-title">
+      <header className="ev-card-head">
+        <h3 id="ev-collector-title" className="ev-card-title">
+          <span aria-hidden="true" className="ev-dot" style={{ background: dot }} />
+          Collector capture: {state}
+          {capture?.interface && <span className="ev-mono ev-dim">{capture.interface}</span>}
+        </h3>
+        {CAN_WRITE && (
+          <div className="ev-actions">
+            {capture?.running ? (
+              <>
+                {history && (
+                  <select aria-label="How much history to capture" className="ev-select" value={historyMinutes} onChange={(event) => setHistoryMinutes(event.target.value)} disabled={Boolean(busy)}>
+                    <option value="">All kept history</option>
+                    <option value="15">Last 15 minutes</option>
+                    <option value="30">Last 30 minutes</option>
+                  </select>
+                )}
+                <button type="button" className="btn sm" onClick={() => act('snapshot')} disabled={Boolean(busy)}>{busy === 'snapshot' ? 'Queuing snapshot…' : 'Capture snapshot'}</button>
+                <button type="button" className="btn sm" onClick={() => act('stop')} disabled={Boolean(busy)}>{busy === 'stop' ? 'Stopping…' : 'Stop capture'}</button>
+              </>
+            ) : (
+              <button type="button" className="btn sm" onClick={() => act('start')} disabled={!capture || Boolean(captureState.error) || Boolean(busy)}>{busy === 'start' ? 'Starting…' : 'Start capture'}</button>
+            )}
+          </div>
+        )}
+      </header>
+      {captureState.loading && !capture && <p className="ev-note"><Spinner /> Checking collector availability…</p>}
+      {capture && !captureState.error && (
+        <dl className="ev-facts">
+          <Fact label="Snap length" value={capture.snaplen == null ? DASH : `${formatNumber(capture.snaplen, 0)} bytes`} />
+          {history ? (
+            <>
+              <Fact label="History kept" value={history.kept} />
+              <Fact label="Detail" value={history.full} />
+              <Fact label="Space used" value={history.space} />
+            </>
+          ) : (
+            <>
+              <Fact label="Retained" value={capture.retained_bytes == null ? DASH : formatBytes(capture.retained_bytes)} />
+              <Fact label="Files" value={capture.file_count == null ? DASH : formatNumber(capture.file_count, 0)} />
+              <Fact label="Coverage" value={capture.coverage_seconds == null ? DASH : formatDuration(capture.coverage_seconds * 1000)} />
+            </>
+          )}
+        </dl>
+      )}
+      {history?.warning && <p role="status" className="ev-note warn">{history.warning}</p>}
+      {history?.dropped && <p role="status" className="ev-note warn">{history.dropped}</p>}
+      {Math.abs(capture?.clock_offset_seconds || 0) > 120 && (
+        <p role="status" className="ev-note warn">This host&apos;s clock is {formatDuration(Math.abs(capture.clock_offset_seconds) * 1000)} {capture.clock_offset_seconds > 0 ? 'ahead of' : 'behind'} the master. Capture times are the host&apos;s own, so they will not line up with alert times until its clock is corrected.</p>
+      )}
+      {capture && !captureState.error && !history && <p className="ev-note warn">This host runs an older collector, which keeps only its last few capture files. Update it to keep an hour of history.</p>}
+      {captureState.error && <p role="status" className="ev-note bad">Collector status is unavailable: {captureState.error}</p>}
+      {capture?.last_error && <p role="status" className="ev-note warn">Last collector error: {capture.last_error}</p>}
+      {!capture?.last_error && capture?.last_exit && <p role="status" className="ev-note warn">The recorder stopped and was restarted at {formatDateTime(capture.last_exit.at)}: {capture.last_exit.detail}. Packets in the gap are missing.</p>}
+    </section>
+  );
+}
+
+function FileRow({ item, investigation, runs, busy, combinedId, onAnalyse, onRetry, onViewResults }) {
+  const name = item.filename || (item.status === 'unavailable' ? 'Capture unavailable' : item.status === 'failed' ? 'Capture transfer failed' : `Evidence #${item.file_id}`);
+  const hash = item.sha256 || item.collector_sha256 || (item.hash_status === 'pending' ? 'Pending' : 'Unavailable');
+  const hasRun = Boolean(item.analysis_run_id) || runs.some((run) => run.evidence_id === item.file_id);
+  return (
+    <tr>
+      <td className="ev-file">
+        <div className="ev-mono ev-wrap">{name}</div>
+        {item.combined && <div className="ev-dim">Combined capture: all {item.snapshot_files} files of the snapshot in time order, analysed once.</div>}
+        {item.part_of_combined && <div className="ev-dim">One file of the snapshot. It is part of the combined capture.</div>}
+        {item.trim && <div className="ev-trim" title={trimNote(item.trim)}>{item.trim.connections_cut ? `Trimmed history · ${formatNumber(item.trim.connections_cut, 0)} connection${item.trim.connections_cut === 1 ? '' : 's'} cut` : 'Older history · nothing cut'}</div>}
+        {item.dropped_packets > 0 && <div className="ev-note warn" style={{ margin: 0 }}>The host dropped {formatNumber(item.dropped_packets, 0)} packets while recording this file, so some traffic is missing from it.</div>}
+        {item.error_message && <div className="ev-dim ev-wrap">{item.error_message}</div>}
+        {item.collector_file_id && (
+          <details className="ev-details">
+            <summary>Capture metadata</summary>
+            <dl className="ev-meta">
+              <dt>Trigger</dt><dd>{item.capture_trigger_type || DASH}</dd>
+              <dt>Interface</dt><dd>{item.capture_interface || DASH}</dd>
+              <dt>Snap length</dt><dd>{item.snaplen == null ? DASH : `${formatNumber(item.snaplen, 0)} bytes`}</dd>
+              <dt>Packets</dt><dd>{item.packet_count == null ? DASH : formatNumber(item.packet_count, 0)}</dd>
+              <dt>Original size</dt><dd>{item.original_size_bytes == null ? DASH : formatBytes(item.original_size_bytes)}</dd>
+              <dt>Compression</dt><dd>{item.compression || DASH}</dd>
+              <dt>SHA-256</dt><dd>{hash}</dd>
+            </dl>
+          </details>
+        )}
+      </td>
+      <td>{item.size_bytes == null ? DASH : formatBytes(item.size_bytes)}</td>
+      <td>{item.duration_seconds == null ? DASH : formatDuration(item.duration_seconds * 1000)}</td>
+      <td>{formatDateTime(item.capture_started_at || item.snapshot_created_at || item.captured_at)}</td>
+      <td><Status value={item.transfer_status || item.status} /></td>
+      <td>
+        {item.part_of_combined ? <span className="ev-dim">In the combined result</span> : <Status value={item.analysis_status || 'not_started'} />}
+        {['pending', 'running'].includes(item.analysis_status) && item.analysis_current_step && <div className="ev-dim">{item.analysis_current_step.replaceAll('_', ' ')}</div>}
+      </td>
+      <td>
+        <div className="ev-actions">
+          {hasRun && !item.part_of_combined && <button type="button" className="btn sm" aria-label={`View analysis results for ${name}`} onClick={() => onViewResults(item.file_id)}>View results</button>}
+          {item.part_of_combined && combinedId && <button type="button" className="btn sm" onClick={() => onViewResults(combinedId)}>View combined result</button>}
+          {CAN_WRITE && !hasRun && !item.part_of_combined && item.status === 'complete' && item.download_available && (
+            <button type="button" className="btn sm" disabled={busy === `analyse-${item.file_id}`} onClick={() => onAnalyse(item.file_id)}>{busy === `analyse-${item.file_id}` ? 'Queuing…' : 'Analyse'}</button>
+          )}
+          {item.download_available ? (
+            <a className="btn sm ev-link" href={api.investigationEvidenceDownloadUrl(investigation.id, item.file_id)} aria-label={`Download ${name}`}>Download</a>
+          ) : item.status === 'failed' && item.retry_available && CAN_WRITE ? (
+            <button type="button" className="btn sm" onClick={() => onRetry(item.file_id)} disabled={busy === `retry-${item.file_id}`}>{busy === `retry-${item.file_id}` ? 'Retrying…' : 'Retry transfer'}</button>
+          ) : <span className="ev-dim">{item.status === 'unavailable' ? 'Unavailable' : item.status === 'complete' ? 'Stored file missing' : 'Not ready'}</span>}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+export default function CapturesPanel({ investigation, data, onViewResults, onSelectRun, onReRun, onToast }) {
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const { evidence, evidenceState, runs, groups, selectedRun, selectedEvidence, detail, runsState } = data;
+
+  async function run(kind, fileId, work, done) {
+    setBusy(`${kind}-${fileId}`);
+    setMessage('');
+    setError('');
+    try {
+      await work();
+      setMessage(done);
+      evidenceState.refresh();
+      runsState.refresh();
+    } catch (failure) {
+      setError(failure.message || 'The action failed.');
+    } finally {
+      setBusy('');
+    }
+  }
+  const combine = (group) => run('combine', group.key, () => api.combineSnapshot(investigation.id, group.snapshotId), 'Combining the files of this snapshot. The result replaces the per-file results.');
+  const analyse = (fileId) => run('analyse', fileId, () => api.triggerInvestigationAnalysis(investigation.id, fileId, false), `Analysis of evidence #${fileId} queued.`);
+  const retry = (fileId) => run('retry', fileId, () => api.retryInvestigationEvidenceTransfer(investigation.id, fileId), `Transfer for evidence #${fileId} queued again.`);
+
+  return (
+    <div className="ev-stack">
+      <CollectorCard investigation={investigation} onChanged={() => { evidenceState.refresh(); }} onMessage={(text) => { setMessage(text); onToast?.(text); }} onError={setError} />
+      {message && <p role="status" className="ev-note">{message}</p>}
+      {error && <p role="alert" className="ev-note bad">{error}</p>}
+
+      <section className="ev-card" aria-labelledby="ev-files-title">
+        <header className="ev-card-head">
+          <h3 id="ev-files-title" className="ev-card-title">Snapshots <span className="ev-count">{groups.length}</span><span className="ev-dim">{evidence.length} {evidence.length === 1 ? 'file' : 'files'}</span></h3>
+          {evidenceState.refreshing && <span className="ev-dim">Updating…</span>}
+        </header>
+        {evidenceState.error && <ErrorLine>{evidenceState.error}</ErrorLine>}
+        {evidenceState.loading && !evidenceState.data ? (
+          <p className="ev-note"><Spinner /> Loading capture evidence…</p>
+        ) : evidence.length === 0 ? (
+          <Empty>No capture evidence is attached yet. Start capture on the collector, then capture a snapshot for this investigation.</Empty>
+        ) : groups.map((group) => (
+          <div className="ev-snapshot" key={group.key}>
+            <div className="ev-snapshot-head">
+              <strong>{snapshotTitle(group)}</strong>
+              <span className="ev-dim" role="status">{!SNAPSHOT_COMBINE && group.state === 'combining' ? `${group.files} files, waiting for analysis` : snapshotStatus(group)}</span>
+              {group.failedFiles > 0 && <span className="ev-note warn" style={{ margin: 0 }}>{group.failedFiles} {group.failedFiles === 1 ? 'file' : 'files'} could not be fetched</span>}
+              {SNAPSHOT_COMBINE && CAN_WRITE && group.snapshotId && ['legacy', 'combining'].includes(group.state) && (
+                <button type="button" className="btn sm" disabled={busy === `combine-${group.key}`} onClick={() => combine(group)}>
+                  {busy === `combine-${group.key}` ? 'Queuing…' : 'Combine into one result'}
+                </button>
+              )}
+            </div>
+            <div className="ev-table-wrap">
+              <table className="ev-table">
+                <caption className="sr-only">Packet capture files of {snapshotTitle(group)}, investigation {investigation.id}</caption>
+                <thead>
+                  <tr>{['Capture', 'Stored size', 'Duration', 'Captured', 'Transfer', 'Analysis', 'Actions'].map((label) => <th key={label} scope="col">{label}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {[...(group.combined ? [group.combined] : []), ...group.parts].map((item) => (
+                    <FileRow key={item.file_id} item={item} investigation={investigation} runs={runs} busy={busy} combinedId={group.combined?.file_id} onAnalyse={analyse} onRetry={retry} onViewResults={onViewResults} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ))}
+      </section>
+
+      {runs.length > 0 && (
+        <section className="ev-card" aria-labelledby="ev-runs-title">
+          <header className="ev-card-head">
+            <h3 id="ev-runs-title" className="ev-card-title">Analysis runs <span className="ev-count">{runs.length}</span></h3>
+            <span className="ev-dim">Select a run to use it on every tab</span>
+          </header>
+          <div className="ev-table-wrap">
+            <table className="ev-table">
+              <caption className="sr-only">Analysis runs for investigation {investigation.id}</caption>
+              <thead>
+                <tr>{['Run', 'Capture', 'Status', 'Started', 'Flows', 'Sessions', 'Artifacts', 'Indicators', 'CVE', 'Risk'].map((label) => <th key={label} scope="col">{label}</th>)}</tr>
+              </thead>
+              <tbody>
+                {runs.map((item) => {
+                  const active = item.run_id === selectedRun?.run_id;
+                  return (
+                    <tr key={item.run_id} className={active ? 'ev-row-active' : ''}>
+                      <td>
+                        <button type="button" className="ev-run-button" aria-pressed={active} aria-label={`Use run ${item.run_id.slice(0, 8)}`} onClick={() => onSelectRun(item.run_id)}>
+                          <span className="ev-mono">{item.run_id.slice(0, 8)}</span>
+                        </button>
+                      </td>
+                      <td>{runLabel(item, evidence)}</td>
+                      <td><Badge tone={statusTone(item.status)}>{item.status}</Badge></td>
+                      <td title={formatDateTime(item.started_at)}>{formatRelative(item.started_at)}</td>
+                      <td>{formatNumber(item.flow_count ?? 0, 0)}</td>
+                      <td>{formatNumber(item.session_count ?? 0, 0)}</td>
+                      <td>{formatNumber(item.artifact_count ?? 0, 0)}</td>
+                      <td>{formatNumber(item.ioc_count ?? 0, 0)}</td>
+                      <td>{formatNumber(item.cve_match_count ?? 0, 0)}</td>
+                      <td>{item.severity_score?.overall_score == null ? DASH : <>{item.severity_score.overall_score}<span className="ev-dim"> · {item.severity_score.overall_severity}</span></>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {(selectedRun || evidence.length > 0) && (
+        <PipelineTracker evidence={selectedEvidence || data.inFlightEvidence || data.completeEvidence[0] || evidence[0]} run={selectedRun} detail={detail} canWrite={CAN_WRITE} onReRun={onReRun} />
+      )}
+    </div>
+  );
+}

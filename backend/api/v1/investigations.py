@@ -120,6 +120,8 @@ class InvestigationEvidenceItem(BaseModel):
     # Present when older traffic was cut to fit the host's history (per-connection totals omitted here).
     trim: Optional[Dict[str, Any]] = None
     dropped_packets: Optional[int] = None
+    # The files of one snapshot share this id; the page groups them under one heading.
+    snapshot_id: Optional[str] = None
 
 
 class InvestigationEvidenceResponse(BaseModel):
@@ -409,6 +411,7 @@ async def list_investigation_evidence(
             "analysis_error_message": _safe_evidence_error(analysis.error_message) if analysis else None,
             "trim": {k: v for k, v in row.capture_trim.items() if k != "connections"} if row.capture_trim else None,
             "dropped_packets": row.capture_dropped_packets,
+            "snapshot_id": row.capture_snapshot_id,
         })
     return {"schema_version": 1, "investigation_id": investigation_id, "items": items}
 

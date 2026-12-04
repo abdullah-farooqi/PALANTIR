@@ -58,6 +58,23 @@ export function formatRelative(value, now = Date.now()) {
   return `${Math.floor(h / 24)}d ago`;
 }
 
+// "43 days ago", "1 hour ago": the spelled-out form of formatRelative, for places with room.
+export function formatAgo(value, now = Date.now()) {
+  const ms = toMs(value);
+  if (ms === null) return '—';
+  const seconds = Math.max(0, Math.floor((now - ms) / 1000));
+  const unit = (count, word) => `${count} ${word}${count === 1 ? '' : 's'} ago`;
+  if (seconds < 10) return 'just now';
+  if (seconds < 60) return 'less than a minute ago';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return unit(minutes, 'minute');
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return unit(hours, 'hour');
+  const days = Math.floor(hours / 24);
+  if (days < 60) return unit(days, 'day');
+  return unit(Math.floor(days / 30), 'month');
+}
+
 export function formatDuration(ms) {
   if (ms === null || ms === undefined || ms < 0) return '—';
   const s = Math.floor(ms / 1000);

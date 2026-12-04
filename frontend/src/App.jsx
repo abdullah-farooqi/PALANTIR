@@ -15,7 +15,7 @@ import InvestigationsTab from './components/investigations/InvestigationsTab';
 import SettingsTab from './components/settings/SettingsTab';
 import AddNodeModal from './components/modals/AddNodeModal';
 import { Empty, ErrorLine, Toast } from './components/ui/ui';
-import PcapTab from './components/node/PcapTab';
+import EvidencePage from './components/evidence/EvidencePage';
 import AgentChatbotTab from './components/node/AgentChatbotTab';
 import FleetGridTab from './components/fleet/FleetGridTab';
 import FleetOverviewTab from './components/fleet/FleetOverviewTab';
@@ -273,7 +273,7 @@ function Dashboard() {
   } else if (view === 'fleet-overview') {
     body = <FleetOverviewTab fleet={fleet} nodes={nodes} query={query} onSelectNode={selectNodeDetail} onChangeView={changeView} onShowHosts={showHosts} onSelectInvestigation={openInvestigation} onAddNode={() => setShowAdd(true)} canWrite={CAN_WRITE} refreshMs={refreshMs} onPivot={openPivot} />;
   } else if (view === 'pcap') {
-    body = <PcapTab onOpenInvestigations={() => navigateShell('investigations')} refreshMs={refreshMs} onPivot={openPivot} />;
+    body = <EvidencePage onOpenInvestigations={() => navigateShell('investigations')} refreshMs={refreshMs} onPivot={openPivot} />;
   } else if (view === 'agent') {
     body = <AgentChatbotTab onToast={notify} />;
   } else if (view === 'fleet') {

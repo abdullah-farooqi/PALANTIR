@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Activity, AlertTriangle, ChevronDown, Clock3, Gauge, LayoutDashboard,
+  Activity, AlertTriangle, ChevronDown, Clock3, LayoutDashboard,
   Logs, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Server,
   Settings2, ShieldCheck, Sparkles, X,
 } from 'lucide-react';
@@ -69,6 +69,8 @@ export function TopBar({
   const healthDetail = connection ? 'cannot reach the server; health is unknown' : healthTone === 'unknown' ? 'health state unavailable' : healthTone === 'ok' ? 'dependency checks healthy' : unhealthyComponents ? `${unhealthyComponents} health check(s) need attention` : 'the pipeline reports a degraded state';
   const fleetCount = summary?.nodes?.enabled ?? fleet?.data?.nodes?.length ?? 0;
   const hostViews = ['overview', 'inventory'];
+  // Screens that reload from the interval. Query Console has nothing live, and Settings has its own control.
+  const showRefresh = ['fleet-overview', 'fleet', 'events', 'logs', 'investigations', 'pcap', 'overview', 'inventory'].includes(view);
   const selectedHostView = hostViews.includes(view);
   const navActive = (key) => key === 'fleet'
     ? view === 'fleet' || selectedHostView
@@ -149,6 +151,16 @@ export function TopBar({
             </button>
           </div>
           <div className="shell-topbar-right">
+            {showRefresh && (
+              <div className="shell-refresh-group" role="group" aria-label="Data refresh">
+                <button type="button" onClick={onRefresh} disabled={refreshing} title="Refresh fleet and current host data"><RefreshCw size={14} className={refreshing ? 'is-spinning' : ''} aria-hidden="true" /><span>Refresh</span></button>
+                <label className="shell-refresh-select">
+                  <span className="sr-only">Refresh automatically</span>
+                  <select value={refreshMs} onChange={(event) => setRefreshMs(Number(event.target.value))} aria-label="Telemetry refresh interval">{REFRESH_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.value === 0 ? 'Paused' : `Every ${option.label}`}</option>)}</select>
+                  <ChevronDown size={13} aria-hidden="true" />
+                </label>
+              </div>
+            )}
             <span className="shell-freshness" title={summary?.latest_metric_at ? `Latest metric collected ${summary.latest_metric_at}` : 'No metric has been collected yet'}>
               <StatusDot tone="unknown" />
               <span>{summary?.latest_metric_at ? `Latest data ${formatRelative(summary.latest_metric_at)}` : 'No data yet'}</span>
@@ -159,15 +171,6 @@ export function TopBar({
             <span className="shell-clock"><Clock3 size={14} /><span>{formatClock(now)}</span></span>
           </div>
         </header>
-        <div className="shell-toolbar">
-          <div className="shell-toolbar-context">
-            {node && selectedHostView ? <><span className="shell-host-indicator"><Server size={14} />{node.hostname}</span><span className="shell-crumb-sep">·</span><span>{node.reachability || 'unknown'}</span></> : <><Gauge size={14} /><span>Fleet operations workspace</span></>}
-          </div>
-          <div className="shell-toolbar-actions">
-            <label className="shell-refresh-select"><span>Refresh</span><select value={refreshMs} onChange={(event) => setRefreshMs(Number(event.target.value))} aria-label="Telemetry refresh interval">{REFRESH_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><ChevronDown size={13} /></label>
-            <button className="shell-refresh-button" onClick={onRefresh} disabled={refreshing} title="Refresh fleet and current host data"><RefreshCw size={14} className={refreshing ? 'is-spinning' : ''} /><span>Refresh</span></button>
-          </div>
-        </div>
         <main className="term-main shell-content">
           {!OWN_HEADING.includes(view) && <h1 className="sr-only">{getPage(view)}</h1>}
           {connection === 'lost' && (

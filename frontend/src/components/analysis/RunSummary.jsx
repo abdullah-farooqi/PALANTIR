@@ -2,9 +2,9 @@
 import { useState } from 'react';
 import { ArrowRight, Check, Copy } from 'lucide-react';
 import { formatDuration, formatNumber } from '../../lib/format';
-import { fileResult, riskReason } from '../../lib/analysis';
+import { fileCheckStatus, fileResult, intelStatus, riskReason, sessionBreakdown } from '../../lib/analysis';
 
-const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
+export const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
 const MUTED = { color: '#8B93A0', fontSize: 12, lineHeight: 1.45 };
 const HEADING = { margin: '0 0 10px', fontSize: 13, fontWeight: 600, color: '#FFFFFF' };
@@ -139,3 +139,45 @@ export function CaptureFacts({ detail }) {
     </section>
   );
 }
+
+// The checks that decide whether anything needs action.
+export function KeySignals({ detail, onOpen }) {
+  const metrics = detail.metrics_summary || {};
+  const seen = detail.highlights || {};
+  const intel = intelStatus(detail);
+  const fileCheck = fileCheckStatus(detail);
+  const cves = metrics.cve_matches?.total ?? 0;
+  const threats = metrics.iocs?.threats ?? 0;
+  const count = (value) => formatNumber(value ?? 0, 0);
+  return (
+    <div style={grid(190)}>
+      <Stat label="Attack signatures" value={count(cves)} color={cves ? '#E5484D' : '#FFFFFF'} note={cves ? (metrics.cve_matches.top_cves || [])[0] : 'No built-in CVE signature matched'} onClick={() => onOpen('cve_matches')} />
+      <Stat label="Malware file check" value={fileCheck.value} color={fileCheck.tone === 'muted' ? '#FFFFFF' : TONE[fileCheck.tone]} note={fileCheck.note} onClick={() => onOpen('artifacts')} />
+      <Stat label="Threat lists and intel" value={intel.checked ? count(threats) : '—'} color={threats ? '#E5484D' : '#FFFFFF'} note={intel.short} onClick={() => onOpen('iocs')} />
+      <Stat label="HTTP requests" value={count(seen.http_requests)} note={seen.local_http_requests ? `plus ${count(seen.local_http_requests)} from PALANTIR itself` : 'Unencrypted HTTP only'} onClick={() => onOpen('http', 'all')} />
+      <Stat label="Rebuilt files" value={count(seen.files_recovered)} color={seen.files_recovered ? '#C6FF00' : '#FFFFFF'} note="Downloadable from HTTP transfers" onClick={() => onOpen('http', 'files')} />
+      <p style={{ ...MUTED, margin: 0, gridColumn: '1 / -1' }}>{intel.text}</p>
+    </div>
+  );
+}
+
+// How much was found, by kind.
+export function DataCounts({ detail, onOpen }) {
+  const metrics = detail.metrics_summary || {};
+  const capture = detail.capture_summary;
+  const count = (value) => formatNumber(value ?? 0, 0);
+  return (
+    <div style={grid(190)}>
+      <Stat label="Flows" value={count(metrics.flows?.total)} note={`${metrics.flows?.tcp ?? 0} TCP · ${metrics.flows?.udp ?? 0} UDP · ${metrics.flows?.icmp ?? 0} ICMP`} onClick={() => onOpen('connections')} />
+      <Stat label="Packets analysed" value={count(capture?.packets_analysed)} note={[
+        capture?.truncated_packets ? `${count(capture.truncated_packets)} cut short by the snap length` : 'Whole packets',
+        capture?.packets_not_decoded ? `${count(capture.packets_not_decoded)} of other kinds not read (ARP, IPsec, GRE…)` : '',
+        capture?.host_dropped_packets ? `${count(capture.host_dropped_packets)} more were dropped by the host before capture` : '',
+      ].filter(Boolean).join(' · ')} />
+      <Stat label="TCP sessions" value={count(metrics.sessions?.total)} note={sessionBreakdown(metrics.sessions)} onClick={() => onOpen('sessions')} />
+      <Stat label="Artifacts" value={count(metrics.artifacts?.total)} note={`${metrics.artifacts?.http_requests ?? 0} HTTP requests · ${metrics.artifacts?.http_responses ?? 0} responses · ${metrics.artifacts?.dns ?? 0} DNS · ${metrics.artifacts?.tls_records ?? 0} TLS handshake records`} onClick={() => onOpen('artifacts')} />
+      <Stat label="Indicators" value={count(metrics.iocs?.total)} note={`Addresses, domains, URLs and hashes · ${metrics.iocs?.allowlisted ?? 0} allowlisted`} onClick={() => onOpen('iocs')} />
+    </div>
+  );
+}
+
