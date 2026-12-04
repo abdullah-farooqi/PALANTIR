@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { formatBytes, formatTime } from '../../lib/format';
@@ -8,29 +8,87 @@ import { ErrorLine, Spinner } from '../ui/ui';
 const KINDS = {
   alert: { label: 'Alert', color: '#E5484D' },
   anomaly: { label: 'Anomaly', color: '#F5A524' },
-  process: { label: 'Process', color: '#c6ff00' },
-  connection: { label: 'Network', color: '#E8EAED' },
-  log: { label: 'Log', color: '#aab3ac' },
+  process: { label: 'Process', color: '#C6FF00' },
+  connection: { label: 'Network', color: '#7FB7FF' },
+  log: { label: 'Log', color: '#8B93A0' },
 };
-const MUTED = { color: '#8b93a0', fontSize: 12 };
-const CARD = { border: '1px solid #262B32', background: '#101512', borderRadius: 5, padding: '10px 12px' };
-const MONO = { fontFamily: 'JetBrains Mono, monospace' };
+const BUCKETS = 40;
 
-const traffic = (client, server) => `${formatBytes(client)} sent by the connecting side, ${formatBytes(server)} sent back`;
+const traffic = (client, server) => `${formatBytes(client)} out, ${formatBytes(server)} back`;
 const coreUse = (value) => (value == null ? 'not seen' : `${value}%`);
 
-export default function InvestigationTimeline({ investigation }) {
+// How busy each stretch of the window was, by event count. The marker is the moment the window is centred on.
+function Strip({ data }) {
+  const { start, end } = data.window;
+  const from = new Date(start).getTime();
+  const span = Math.max(1, new Date(end).getTime() - from);
+  const first = data.events[0];
+  const anchorAt = first ? new Date(first.at).getTime() - first.offset_seconds * 1000 : null;
+  const buckets = useMemo(() => {
+    const list = Array.from({ length: BUCKETS }, () => ({ count: 0, alert: false, anomaly: false }));
+    for (const event of data.events) {
+      const index = Math.min(BUCKETS - 1, Math.max(0, Math.floor(((new Date(event.at).getTime() - from) / span) * BUCKETS)));
+      list[index].count += 1;
+      if (event.kind === 'alert') list[index].alert = true;
+      if (event.kind === 'anomaly') list[index].anomaly = true;
+    }
+    return list;
+  }, [data.events, from, span]);
+  const peak = Math.max(1, ...buckets.map((bucket) => bucket.count));
+  const marker = anchorAt == null ? null : ((anchorAt - from) / span) * 100;
+  if (!data.events.length) return null;
+  const anchorName = data.anchor_kind === 'investigation start' ? 'Investigation queued' : data.anchor_kind === 'now' ? 'Now' : `The ${data.anchor_kind}`;
+  const bucketMinutes = Math.max(1, Math.round(span / BUCKETS / 60000));
+  const ticks = [0, 25, 50, 75, 100].map((percent) => new Date(from + (span * percent) / 100));
+  const yLabels = [peak, Math.round(peak / 2), 0];
+  return (
+    <figure className="tl-strip" role="img" aria-label={`Events over time: ${data.events.length} events between ${formatTime(start)} and ${formatTime(end)}, counted per ${bucketMinutes} minutes, peak ${peak}. ${anchorName} at ${anchorAt ? formatTime(new Date(anchorAt).toISOString()) : 'the start'}.`}>
+      <figcaption className="tl-caption">
+        <span>Events per {bucketMinutes} min</span>
+        <span className="tl-legend">
+          <i className="tl-swatch" /> events
+          <i className="tl-swatch anomaly" /> includes an anomaly
+          <i className="tl-swatch alert" /> includes an alert
+          {marker != null && <><i className="tl-swatch anchor" /> {anchorName.toLowerCase()}</>}
+        </span>
+      </figcaption>
+      <div className="tl-plot">
+        <div className="tl-y" aria-hidden="true">{yLabels.map((label, index) => <span key={index}>{label}</span>)}</div>
+        <div className="tl-bars">
+          {buckets.map((bucket, index) => (
+            <span key={index} className={`tl-bar ${bucket.alert ? 'alert' : bucket.anomaly ? 'anomaly' : ''}`} style={{ height: `${bucket.count ? Math.max(8, (bucket.count / peak) * 100) : 0}%` }} title={`${bucket.count} event${bucket.count === 1 ? '' : 's'}`} />
+          ))}
+          {marker != null && marker >= 0 && marker <= 100 && <span className="tl-marker" style={{ left: `${marker}%` }} title={`${anchorName}${anchorAt ? ` at ${formatTime(new Date(anchorAt).toISOString())}` : ''}`} />}
+        </div>
+      </div>
+      <div className="tl-axis" aria-hidden="true">{ticks.map((tick, index) => <span key={index}>{formatTime(tick.toISOString())}</span>)}</div>
+      <div className="tl-axis-title">Time (host clock)</div>
+    </figure>
+  );
+}
+
+function Card({ title, note, children }) {
+  return (
+    <section className="ev-card tl-card">
+      <header className="ev-card-head"><h3 className="ev-card-title">{title}</h3>{note && <span className="ev-dim">{note}</span>}</header>
+      {children}
+    </section>
+  );
+}
+
+// The host around a moment: the end of a capture, now, or the alert or anomaly an investigation was opened for.
+export default function InvestigationTimeline({ nodeId, investigation = null, at = null }) {
   const [hidden, setHidden] = useState(() => new Set(['log']));
   const [closed, setClosed] = useState(false);
   // Each request rebuilds the timeline from host samples; once its window has closed only new capture results change it.
-  const state = usePolling(() => api.getInvestigationTimeline(investigation.id), [investigation.id], closed ? 120000 : 20000, Boolean(investigation.id));
-  const data = state.data?.investigation_id === investigation.id ? state.data : null;
+  const state = usePolling(() => api.getHostTimeline(nodeId, { at, investigationId: investigation?.id }), [nodeId, investigation?.id, at], closed ? 120000 : 20000, Boolean(nodeId));
+  const data = state.data?.node_id === nodeId ? state.data : null;
   useEffect(() => { setClosed(Boolean(data?.window?.complete)); }, [data?.window?.complete]);
 
   if (!data) {
     return state.error
       ? <ErrorLine>{state.error}</ErrorLine>
-      : <div style={{ ...MUTED, padding: 12 }}><Spinner /> Building the timeline…</div>;
+      : <p className="ev-note"><Spinner /> Building the timeline…</p>;
   }
   const { coverage, window: span } = data;
   const counts = data.events.reduce((all, event) => ({ ...all, [event.kind]: (all[event.kind] || 0) + 1 }), {});
@@ -42,88 +100,113 @@ export default function InvestigationTimeline({ investigation }) {
     if (!next.delete(kind)) next.add(kind);
     return next;
   });
+  const title = data.anchor_kind === 'investigation start' ? 'What happened before this investigation'
+    : data.anchor_kind === 'now' ? 'What happened on this host recently' : `What happened around this ${data.anchor_kind}`;
+  const facts = [
+    ['Window', `${formatTime(span.start)} – ${formatTime(span.end)}${span.complete ? '' : ' (still collecting)'}`],
+    ['Samples', `${coverage.process_samples} process · ${coverage.connection_samples} connection`],
+    ['Longest gap', gap || 'none'],
+    ['Packets analysed', coverage.capture_from ? `${formatTime(coverage.capture_from)} – ${formatTime(coverage.capture_to)}` : 'none attached yet'],
+  ];
 
   return (
-    <section aria-labelledby="timeline-heading" style={{ marginBottom: 14 }}>
-      <h4 id="timeline-heading" style={{ margin: '0 0 4px', color: '#d7e3d9', fontSize: 13 }}>
-        {data.anchor_kind === 'investigation start' ? 'What happened before this investigation' : `What happened around this ${data.anchor_kind}`}
-      </h4>
+    <section aria-labelledby="timeline-heading" className="tl">
+      <div className="ev-card tl-head">
+        <header className="ev-card-head">
+          <h3 id="timeline-heading" className="ev-card-title">{title}</h3>
+          {data.source === 'saved' && <span className="ev-dim">saved copy</span>}
+        </header>
+        <dl className="ev-facts">
+          {facts.map(([label, value]) => <div className="ev-fact" key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        </dl>
+        <Strip data={data} />
+      </div>
+
       {trigger ? (
-        <div role="note" style={{ ...CARD, borderColor: '#6b2525', background: 'rgba(248, 113, 113, 0.08)', marginBottom: 8, fontSize: 12, color: '#E8EAED' }}>
-          <strong>Started by {trigger.title}</strong> at {formatTime(trigger.at)}
-          {trigger.detail && <span style={{ ...MUTED, display: 'block', ...MONO }}>{trigger.detail}</span>}
+        <div role="note" className="ev-notice bad">
+          <div>
+            <strong>Started by {trigger.title}</strong> <span className="ev-dim">at {formatTime(trigger.at)}</span>
+            {trigger.detail && <p className="ev-mono">{trigger.detail}</p>}
+          </div>
         </div>
-      ) : investigation.trigger_type !== 'manual' && data.anchor_kind === 'investigation start' && (
-        <div role="note" style={{ ...CARD, ...MUTED, marginBottom: 8 }}>
-          The {investigation.trigger_type} that started this investigation is no longer stored, so the timeline is centred on when the investigation was queued.
-        </div>
+      ) : investigation && investigation.trigger_type !== 'manual' && data.anchor_kind === 'investigation start' && (
+        <p role="note" className="ev-note">The {investigation.trigger_type} that started this investigation is no longer stored, so the timeline is centred on when the investigation was queued.</p>
       )}
-      <p style={{ ...MUTED, margin: '0 0 8px' }}>
-        {formatTime(span.start)} to {formatTime(span.end)}{span.complete ? '' : ' (still collecting)'}
-        {data.source === 'saved' ? ' · saved copy' : ''}. Events close in time may be related, but this does not prove cause.
-        The host is sampled once per collection interval (set in Settings), so short-lived processes and connections can be missing.
-      </p>
-      <p style={{ ...MUTED, margin: '0 0 8px' }}>
-        {coverage.process_samples} process and {coverage.connection_samples} connection samples
-        {gap ? ` · longest gap without one: ${gap}` : ''}
-        {coverage.capture_from ? ` · analysed packets from ${formatTime(coverage.capture_from)} to ${formatTime(coverage.capture_to)}` : ' · no packets attached yet'}
-      </p>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: 8, marginBottom: 8 }}>
-        <div style={CARD}>
-          <strong style={{ color: '#e5e9e6', fontSize: 12 }}>Processes that changed most just before</strong>
-          {data.process_changes.length === 0 && <div style={{ ...MUTED, marginTop: 6 }}>No sampled process rose sharply in the last five minutes.</div>}
-          {data.process_changes.map((item) => (
-            <div key={`${item.pid}-${item.name}`} style={{ marginTop: 8, fontSize: 12, color: '#E8EAED' }}>
-              <div><b style={MONO}>{item.name}</b> (PID {item.pid}){item.seen_before ? '' : ' · not in earlier samples'}</div>
-              <div style={MUTED}>
-                CPU (share of one core) {coreUse(item.cpu_core_pct_before)} → {item.cpu_core_pct_peak}% · memory {item.rss_bytes_before == null ? 'not seen' : formatBytes(item.rss_bytes_before)} → {formatBytes(item.rss_bytes_peak)}
-              </div>
-              {item.command && <div title={item.command} style={{ ...MUTED, ...MONO, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{item.command}</div>}
+      <div className="tl-cols">
+        <Card title="Processes that changed most" note="just before">
+          {data.process_changes.length === 0 ? <p className="ev-note">No sampled process rose sharply in the last five minutes.</p> : (
+            <div className="ev-table-wrap">
+              <table className="ev-table">
+                <thead><tr><th scope="col">Process</th><th scope="col">CPU (of one core)</th><th scope="col">Memory</th></tr></thead>
+                <tbody>
+                  {data.process_changes.map((item) => (
+                    <tr key={`${item.pid}-${item.name}`}>
+                      <td className="ev-file">
+                        <div><strong className="ev-mono">{item.name}</strong> <span className="ev-dim">PID {item.pid}</span>{!item.seen_before && <span className="tl-new">new</span>}</div>
+                        {item.command && <div className="ev-dim ev-mono tl-command" title={item.command}>{item.command}</div>}
+                      </td>
+                      <td className="ev-mono">{coreUse(item.cpu_core_pct_before)} → <strong>{item.cpu_core_pct_peak}%</strong></td>
+                      <td className="ev-mono">{item.rss_bytes_before == null ? 'not seen' : formatBytes(item.rss_bytes_before)} → <strong>{formatBytes(item.rss_bytes_peak)}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ))}
-        </div>
-        <div style={CARD}>
-          <strong style={{ color: '#e5e9e6', fontSize: 12 }}>Largest transfers in the captured packets</strong>
-          {data.top_transfers.length === 0 && <div style={{ ...MUTED, marginTop: 6 }}>Appears once a capture is transferred and analysed.</div>}
-          {data.top_transfers.map((item) => (
-            <div key={`${item.client}-${item.server}`} style={{ marginTop: 8, fontSize: 12, color: '#E8EAED' }}>
-              <div style={{ ...MONO, overflowWrap: 'anywhere' }}>{item.client} → {item.server}</div>
-              <div style={MUTED}>
-                {traffic(item.client_bytes, item.server_bytes)}
-                {item.process ? ` · ${item.process} (PID ${item.pid})` : ' · process not seen in any sample'}
-              </div>
+          )}
+        </Card>
+        <Card title="Largest transfers" note="in the captured packets">
+          {data.top_transfers.length === 0 ? <p className="ev-note">Appears once a capture is transferred and analysed.</p> : (
+            <div className="ev-table-wrap">
+              <table className="ev-table">
+                <thead><tr><th scope="col">Connection</th><th scope="col">Sent / returned</th><th scope="col">Process</th></tr></thead>
+                <tbody>
+                  {data.top_transfers.map((item) => (
+                    <tr key={`${item.client}-${item.server}`}>
+                      <td className="ev-mono ev-wrap">{item.client} → {item.server}</td>
+                      <td className="ev-mono">{traffic(item.client_bytes, item.server_bytes)}</td>
+                      <td>{item.process ? <><strong className="ev-mono">{item.process}</strong> <span className="ev-dim">PID {item.pid}</span></> : <span className="ev-dim">not seen in any sample</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ))}
-        </div>
+          )}
+        </Card>
       </div>
 
-      <div role="group" aria-label="Show event types" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-        {Object.entries(KINDS).filter(([kind]) => counts[kind]).map(([kind, meta]) => (
-          <button key={kind} type="button" className={`chip-btn ${hidden.has(kind) ? '' : 'on'}`} aria-pressed={!hidden.has(kind)} onClick={() => toggle(kind)} style={{ minHeight: 28 }}>
-            {meta.label} {counts[kind]}
-          </button>
-        ))}
-      </div>
-      {events.length === 0 ? (
-        <div style={{ ...CARD, ...MUTED }}>
-          {data.events.length ? 'All event types are hidden.' : 'Nothing was recorded for this host in this period.'}
-        </div>
-      ) : (
-        <ol tabIndex={0} aria-label="Events in time order" style={{ ...CARD, listStyle: 'none', margin: 0, padding: 0, maxHeight: 340, overflowY: 'auto' }}>
-          {events.map((event, index) => (
-            <li key={`${event.at}-${event.title}-${index}`} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '7px 12px', borderBottom: '1px solid #1B1F24', background: event.is_trigger ? 'rgba(248, 113, 113, 0.10)' : undefined }}>
-              <span style={{ ...MONO, ...MUTED, width: 150, flexShrink: 0 }}>{formatTime(event.at)} · {offsetLabel(event.offset_seconds, data.anchor_kind)}</span>
-              <span style={{ width: 62, flexShrink: 0, color: KINDS[event.kind].color, fontSize: 12, fontWeight: 600 }}>{KINDS[event.kind].label}</span>
-              <span style={{ flex: '1 1 260px', minWidth: 0, fontSize: 12, color: '#E8EAED', overflowWrap: 'anywhere' }}>
-                {event.title}{event.is_trigger ? ' (this started the investigation)' : ''}
-                {event.detail && <span style={{ ...MUTED, display: 'block' }}>{event.detail}</span>}
-                {event.bytes && <span style={{ ...MUTED, display: 'block', color: '#E8EAED' }}>In the captured packets: {traffic(event.bytes.client, event.bytes.server)}</span>}
-              </span>
-            </li>
+      <Card title="Events in time order" note={`${events.length} shown of ${data.events.length}`}>
+        <div role="group" aria-label="Show event types" className="ev-subtabs" style={{ marginBottom: 10 }}>
+          {Object.entries(KINDS).filter(([kind]) => counts[kind]).map(([kind, meta]) => (
+            <button key={kind} type="button" className={`chip-btn ${hidden.has(kind) ? '' : 'on'}`} aria-pressed={!hidden.has(kind)} onClick={() => toggle(kind)}>
+              {meta.label}<span className="ev-chip-count">{counts[kind]}</span>
+            </button>
           ))}
-        </ol>
-      )}
+        </div>
+        {events.length === 0 ? (
+          <p className="ev-note">{data.events.length ? 'All event types are hidden.' : 'Nothing was recorded for this host in this period.'}</p>
+        ) : (
+          <div className="ev-table-wrap tl-events" tabIndex={0} aria-label="Events in time order">
+            <table className="ev-table">
+              <thead><tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Event</th></tr></thead>
+              <tbody>
+                {events.map((event, index) => (
+                  <tr key={`${event.at}-${event.title}-${index}`} className={event.is_trigger ? 'tl-trigger' : ''}>
+                    <td className="ev-mono tl-time">{formatTime(event.at)}<div className="ev-dim">{offsetLabel(event.offset_seconds, data.anchor_kind)}</div></td>
+                    <td><span className="tl-kind" style={{ color: KINDS[event.kind].color, borderColor: KINDS[event.kind].color }}>{KINDS[event.kind].label}</span></td>
+                    <td className="ev-file">
+                      <div>{event.title}{event.is_trigger && <span className="ev-dim"> · this started the investigation</span>}</div>
+                      {event.detail && <div className="ev-dim ev-wrap">{event.detail}</div>}
+                      {event.bytes && <div className="ev-mono tl-bytes">In the captured packets: {traffic(event.bytes.client, event.bytes.server)}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <p className="ev-dim tl-foot">Events close in time may be related, but this does not prove cause. The host is sampled once per collection interval (set in Settings), so short-lived processes and connections can be missing.</p>
     </section>
   );
 }

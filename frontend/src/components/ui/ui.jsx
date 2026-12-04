@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { DOWN_MESSAGE, useConnection } from '../../lib/connection';
 
 // ------------------------------------------------------------------ Box
 // A btop-style panel: thin border with the title sitting in the top edge.
@@ -43,9 +44,17 @@ export function Empty({ children }) {
   return <div className="empty">{children}</div>;
 }
 
-export function ErrorLine({ children, warn }) {
+export function ErrorLine({ children, warn, onRetry }) {
+  const { down } = useConnection();
   if (!children) return null;
-  return <div className={`banner ${warn ? 'warn' : ''}`}>{children}</div>;
+  // While the server is down the banner at the top explains it once; repeating it in every panel only adds noise.
+  if (down && children === DOWN_MESSAGE) return null;
+  return (
+    <div role={warn ? 'status' : 'alert'} className={`banner ${warn ? 'warn' : ''}`}>
+      {children}
+      {onRetry && <> <button type="button" className="btn sm" onClick={onRetry}>Try again</button></>}
+    </div>
+  );
 }
 
 /** Row of tiny toggle buttons: [a] [b] [c]. */

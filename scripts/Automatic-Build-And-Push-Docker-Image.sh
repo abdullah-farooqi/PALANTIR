@@ -14,6 +14,11 @@
 # Defaults:
 #   --hub abdullahahmadfarooqi
 #   --tag latest  (also tags the short git SHA when available)
+#
+# Works from any branch. "latest" is what every host installs by default, so it moves only when you build on the
+# main branch (or pass --allow-latest). On any other branch the images are tagged with the branch name and the
+# commit instead, the same as the CI pipeline, and nothing already published as "latest" changes.
+# Run it as your normal user, without sudo (your user must be allowed to use Docker).
 # ─────────────────────────────────────────────────────────────────────
 
 set -euo pipefail
@@ -23,6 +28,7 @@ GHCR_USER=""
 TAG="latest"
 BUILD_ONLY=false
 PUSH_HUB=true
+ALLOW_LATEST=false
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -48,8 +54,12 @@ while [[ $# -gt 0 ]]; do
       BUILD_ONLY=true
       shift
       ;;
+    --allow-latest)
+      ALLOW_LATEST=true
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $0 [--hub <DOCKERHUB_USER>] [--no-hub] [--ghcr <GITHUB_USER>] [--tag <VERSION>] [--build-only]"
+      echo "Usage: $0 [--hub <DOCKERHUB_USER>] [--no-hub] [--ghcr <GITHUB_USER>] [--tag <VERSION>] [--build-only] [--allow-latest]"
       echo
       echo "Default Docker Hub user: abdullahahmadfarooqi"
       echo "Images: palantir-backend, palantir-host-collector"
@@ -71,7 +81,27 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || true)"
+GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 BUILD_DATE="$(date -u +%Y%m%d)"
+
+if [ "$(id -u)" = 0 ]; then
+  echo "Note: running as root is not needed. Your normal user works once it is in the docker group."
+fi
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+  echo "Warning: this checkout has uncommitted changes. The images will contain them, but the git SHA tag will not say so."
+fi
+
+# "latest" moves every host that installs without a version, so only main (or --allow-latest) may move it.
+# Any other branch is published under its own name, so building and pushing works from anywhere.
+PUSH_LATEST=true
+if [ "$GIT_BRANCH" != "main" ] && [ "$ALLOW_LATEST" = false ]; then
+  PUSH_LATEST=false
+  if [ "$TAG" = "latest" ]; then
+    TAG="$(printf '%s' "${GIT_BRANCH:-}" | tr '/' '-' | tr -c 'A-Za-z0-9_.\n-' '-')"
+    case "$TAG" in ""|HEAD) TAG="sha-${GIT_SHA:-local}" ;; esac
+    echo "Branch \"${GIT_BRANCH:-unknown}\" is not main, so the images are tagged \"${TAG}\" and \"latest\" is left alone."
+  fi
+fi
 
 echo "=========================================================="
 echo "PALANTIR Container Build & Release Pipeline"
@@ -141,7 +171,7 @@ push_image_set() {
   }
 
   add_version "$TAG"
-  add_version "latest"
+  [ "$PUSH_LATEST" = true ] && add_version "latest"
   [ -n "$GIT_SHA" ] && add_version "$GIT_SHA" && add_version "$BUILD_DATE-$GIT_SHA"
 
   for version in "${versions[@]}"; do
@@ -174,16 +204,16 @@ echo ""
 echo "=========================================================="
 echo "✓ Images built and published."
 echo ""
-echo "On the master server (after git pull):"
-echo "  sudo bash scripts/Automatic-Master-Server-Setup.sh"
+echo "On the master server (after git pull; no sudo):"
+echo "  bash scripts/Automatic-Master-Server-Setup.sh"
 echo ""
 echo "On each telemetry host (no repo clone required):"
 if [ -n "$HUB_USER" ]; then
-  echo "  curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | sudo env COLLECTOR_IMAGE=${HUB_USER}/palantir-host-collector:latest bash"
+  echo "  curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | env COLLECTOR_IMAGE=${HUB_USER}/palantir-host-collector:${TAG} bash"
   echo ""
   echo "  # or with the master's AGENT_AUTH_TOKEN already set:"
-  echo "  sudo PALANTIR_AGENT_TOKEN=<token> COLLECTOR_IMAGE=${HUB_USER}/palantir-host-collector:latest bash Automatic-Host-Setup.sh"
+  echo "  PALANTIR_AGENT_TOKEN=<token> COLLECTOR_IMAGE=${HUB_USER}/palantir-host-collector:${TAG} bash Automatic-Host-Setup.sh"
 else
-  echo "  sudo bash scripts/Automatic-Host-Setup.sh"
+  echo "  bash scripts/Automatic-Host-Setup.sh"
 fi
 echo "=========================================================="

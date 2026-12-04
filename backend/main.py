@@ -11,7 +11,7 @@ from services.nodes import NodeService
 from api.v1.nodes import router as nodes_router
 from api.v1.metrics import router as metrics_router
 from api.v1.alerts import router as alerts_router
-from api.v1.investigations import router as investigations_router
+from api.v1.investigations import host_router as host_evidence_router, router as investigations_router
 from api.v1.logs import router as logs_router
 from api.v1.fleet import router as fleet_router
 from api.v1.events import router as events_router
@@ -88,6 +88,7 @@ async def healthz():
 
 # Public API v1 routers
 app.include_router(nodes_router, prefix=settings.API_V1_STR)
+app.include_router(host_evidence_router, prefix=settings.API_V1_STR)
 app.include_router(metrics_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
 app.include_router(logs_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
 app.include_router(alerts_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])

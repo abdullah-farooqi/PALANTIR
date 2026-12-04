@@ -65,6 +65,8 @@ class NodeResponse(BaseModel):
     hostname: str
     collector_url: Optional[str] = None
     capabilities: Optional[dict] = None
+    pcap_history_minutes: Optional[int] = None
+    pcap_max_size_mb: Optional[int] = None
     os_type: str
     active: bool
     context_count: Optional[int] = None
@@ -469,6 +471,40 @@ async def start_node_capture(
     except Exception as exc:
         detail = redact_sensitive_message(f"Failed to start packet capture: {exc}")
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail) from exc
+
+
+class CaptureHistoryRequest(BaseModel):
+    history_minutes: int = Field(..., ge=5, le=1440)
+    max_size_mb: int = Field(..., ge=50, le=1_048_576)
+
+
+@router.put("/{node_id}/capture/settings")
+async def set_node_capture_settings(
+    req: CaptureHistoryRequest,
+    node_id: int = Path(..., ge=1),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_admin),
+):
+    """How much packet history this host keeps. The host checks it against its own disk before accepting."""
+    node = await NodeService.get_node(node_id, session)
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    if not node.collector_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
+    applied, error = True, None
+    try:
+        await AgentCollectorClient(node.collector_url).set_pcap_history(req.history_minutes * 60, req.max_size_mb)
+    except Exception as exc:
+        message = redact_sensitive_message(str(exc))
+        if "HTTP 422" in message:  # the host refused these values (for example, more than its disk allows)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message) from exc
+        applied, error = False, message
+    node.pcap_history_minutes = req.history_minutes
+    node.pcap_max_size_mb = req.max_size_mb
+    await session.commit()
+    return {"history_minutes": req.history_minutes, "max_size_mb": req.max_size_mb, "applied": applied, "error": error}
 
 
 @router.post("/{node_id}/capture/stop")

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, FileDown, Lock, RotateCcw } from 'lucide-react';
 import { api } from '../../api';
-import { statusTone, describeTrigger } from '../../lib/events';
-import { formatDateTime, formatNumber, formatRelative } from '../../lib/format';
+import { statusTone } from '../../lib/events';
+import { formatNumber, formatRelative } from '../../lib/format';
 import { CAN_WRITE } from '../../lib/role';
 import { resultLimitMessages, trimNote } from '../../lib/analysis';
-import { runLabel } from '../../lib/snapshots';
+import { runChoice } from '../../lib/snapshots';
 import { COLLECTION_SUBS, NEEDS_RUN, STAGE_FOR_TAB, TABS, TAB_FOR_STAGE, defaultSubs, locate, threatCount } from '../../lib/evidenceTabs';
 import { Badge, ErrorLine } from '../ui/ui';
+import NodeHeaderNav from '../layout/NodeHeaderNav';
 import ReRunAnalysisModal from '../analysis/ReRunAnalysisModal';
 import ArtifactQuarantineModal from '../analysis/ArtifactQuarantineModal';
 import AnalysisToast from '../analysis/AnalysisToast';
@@ -41,9 +42,11 @@ function download(blob, name) {
   URL.revokeObjectURL(url);
 }
 
-export default function EvidenceWorkspace({ investigation, picker, route, onRoute, refreshMs, onPivot, onOpenInvestigations }) {
-  const data = useEvidenceData(investigation, refreshMs);
-  const { runs, selectedRun, selectedEvidence, detail, completeEvidence, isActiveRun } = data;
+export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, route, onRoute, refreshMs, onPivot, onOpenInvestigations }) {
+  const data = useEvidenceData(host, refreshMs);
+  const { runs, selectedRun, selectedEvidence, detail, completeEvidence, isActiveRun, investigationId } = data;
+  const origin = selectedEvidence?.origin ?? null;
+  const forInvestigation = ['alert', 'anomaly'].includes(origin) ? { id: selectedEvidence.investigation_id, trigger_type: origin } : null;
   const [tab, setTab] = useState(TAB_FOR_STAGE[route?.stage] || 'overview');
   const [subs, setSubs] = useState(defaultSubs);
   const [view, setView] = useState(null);
@@ -68,7 +71,7 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
 
   const sub = subs[tab];
   const name = COLLECTION_SUBS.includes(sub) ? sub : null;
-  const collection = useRunCollection({ investigationId: investigation.id, run: selectedRun, name, refreshMs, active: Boolean(name) });
+  const collection = useRunCollection({ investigationId, run: selectedRun, name, refreshMs, active: Boolean(name) });
 
   const toast = (title, message, type = 'success') => {
     const id = Date.now() + Math.random();
@@ -92,11 +95,12 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
   }
 
   async function triggerAnalysis() {
-    const target = Number(selectedRun?.evidence_id || completeEvidence[0]?.file_id);
+    const file = completeEvidence.find((item) => item.file_id === Number(selectedRun?.evidence_id)) || completeEvidence[0];
+    const target = file?.file_id;
     if (!target) return;
     setTriggering(true);
     try {
-      const result = await api.triggerInvestigationAnalysis(investigation.id, target, true);
+      const result = await api.triggerInvestigationAnalysis(file.investigation_id, target, true);
       toast(result.reused ? 'Analysis already exists' : 'Analysis queued', result.reused ? `Run ${result.run_id.slice(0, 10)} is already ${result.status}` : `Run ${result.run_id.slice(0, 10)} submitted to worker pool`);
       setReRunOpen(false);
       data.selectRun(result.run_id);
@@ -111,15 +115,17 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
 
   async function exportAs(kind) {
     try {
-      if (kind === 'pdf') download(await api.exportInvestigationPdf(investigation.id), `palantir-inv-${investigation.id}.pdf`);
-      else download(new Blob([JSON.stringify(await api.exportInvestigation(investigation.id, 'json'), null, 2)], { type: 'application/json' }), `palantir-inv-${investigation.id}.json`);
-      toast(kind === 'pdf' ? 'PDF exported' : 'JSON exported', `Investigation #${investigation.id} downloaded`);
+      if (kind === 'pdf') download(await api.exportInvestigationPdf(exportId), `palantir-${host.hostname}-${exportId}.pdf`);
+      else download(new Blob([JSON.stringify(await api.exportInvestigation(exportId, 'json'), null, 2)], { type: 'application/json' }), `palantir-${host.hostname}-${exportId}.json`);
+      toast(kind === 'pdf' ? 'PDF exported' : 'JSON exported', `Report for ${host.hostname} downloaded`);
     } catch (error) {
       toast(kind === 'pdf' ? 'PDF export failed' : 'JSON export failed', error.message, 'error');
     }
   }
 
-  const captureName = (run) => runLabel(run, data.evidence);
+  // The report is built from the investigation that owns the selected analysis.
+  const exportId = investigationId ?? data.evidence[0]?.investigation_id ?? null;
+  const choiceName = (item) => runChoice(item, data.evidence, runs);
   const failedBefore = runs.some((run) => run.evidence_id === selectedRun?.evidence_id && ['failed', 'rolled_back'].includes(run.status));
   const threats = threatCount(detail);
   const countOf = (item) => (item.count && selectedRun ? formatNumber(selectedRun[item.count] ?? 0, 0) : null);
@@ -156,9 +162,9 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
   if (tab === 'overview') {
     body = <OverviewPanel data={data} onOpen={goTo} onReRun={() => setReRunOpen(true)} onAnalyse={triggerAnalysis} />;
   } else if (tab === 'captures') {
-    body = <CapturesPanel investigation={investigation} data={data} onViewResults={viewResults} onSelectRun={data.selectRun} onReRun={() => setReRunOpen(true)} onToast={(text) => toast('Capture', text)} />;
+    body = <CapturesPanel host={host} data={data} onViewResults={viewResults} onSelectRun={data.selectRun} onReRun={() => setReRunOpen(true)} onToast={(text) => toast('Capture', text)} />;
   } else if (tab === 'timeline') {
-    body = <InvestigationTimeline investigation={investigation} />;
+    body = <InvestigationTimeline nodeId={host.id} investigation={forInvestigation} at={selectedEvidence?.capture_finished_at || null} />;
   } else if (NEEDS_RUN.includes(tab) && !run) {
     body = <AnalysisGate data={data} onAnalyse={triggerAnalysis} />;
   } else {
@@ -171,7 +177,7 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
     body = (
       <>
         {subBar(tab)}
-        {sub === 'connections' && <Connections key={keyed} investigationId={investigation.id} runId={run.run_id} refreshMs={refresh} initialProblemsOnly={view === 'problems'} onPivot={onPivot} />}
+        {sub === 'connections' && <Connections key={keyed} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialProblemsOnly={view === 'problems'} onPivot={onPivot} />}
         {sub === 'sessions' && (
           <StreamReassemblyInspector
             sessions={collection.items} selectedSession={collection.selectedRecord || collection.items[0]} onSelectSession={collection.setSelectedRecord} onPivot={onPivot} onNavigateTab={goTo}
@@ -181,7 +187,7 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
           />
         )}
         {sub === 'flows' && <FlowsTab {...shared} searchText={collection.searchText} setSearchText={collection.setSearchText} submitSearch={collection.submitSearch} />}
-        {sub === 'http' && <HttpTransactions key={keyed} investigationId={investigation.id} runId={run.run_id} refreshMs={refresh} initialView={view || 'all'} onDownload={setQuarantine} onPivot={onPivot} />}
+        {sub === 'http' && <HttpTransactions key={keyed} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialView={view || 'all'} onDownload={setQuarantine} onPivot={onPivot} />}
         {sub === 'artifacts' && <ArtifactsTab {...shared} defangActive={defang} setDefangActive={setDefang} setQuarantineModalArtifact={setQuarantine} />}
         {sub === 'iocs' && <IocsTab {...shared} defangActive={defang} setDefangActive={setDefang} selectedRun={run} />}
         {sub === 'cve_matches' && <CveMatchesTab {...shared} />}
@@ -191,47 +197,42 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
 
   return (
     <section aria-label="Network evidence" className="ev-workspace">
-      <div className="node-header-nav ev-header">
-        <div className="node-header-identity">
-          {picker}
-          <span className="node-header-hostname">{investigation.node_hostname || `Node #${investigation.node_id}`}</span>
-          <Badge tone={investigation.status === 'complete' ? 'green' : investigation.status === 'failed' ? 'red' : 'yellow'}>{investigation.status}</Badge>
-          <span className="node-header-address">{describeTrigger(investigation)} · {formatDateTime(investigation.queued_at)}</span>
-        </div>
-        <div className="node-header-tabs" role="tablist" aria-label="Network evidence sections">
-          {TABS.map((item, index) => {
-            const active = tab === item.key;
-            return (
-              <button
-                key={item.key} id={`ev-tab-${item.key}`} ref={(node) => { tabButtons.current[item.key] = node; }}
-                type="button" role="tab" aria-selected={active} aria-controls="ev-panel" tabIndex={active ? 0 : -1}
-                className={`node-header-tab ${active ? 'active' : ''}`}
-                onClick={() => changeTab(item.key)} onKeyDown={(event) => onTabKey(event, index)}
-              >
-                {item.label}
-                {item.key === 'captures' && data.evidence.length > 0 && <span className="ev-tab-count">{data.evidence.length}</span>}
-                {item.key === 'threats' && threats > 0 && <span className="ev-tab-count bad" title={`${threats} signature or threat-intelligence match${threats === 1 ? '' : 'es'}`}>{threats}</span>}
-              </button>
-            );
-          })}
-        </div>
+      <NodeHeaderNav
+        node={host} currentView="pcap" picker={picker} onBack={onBack}
+        onViewChange={(key) => { if (key !== 'pcap') onOpenHost?.(host.id, key); }}
+      />
+      <div className="ev-sections" role="tablist" aria-label="Network evidence sections">
+        {TABS.map((item, index) => {
+          const active = tab === item.key;
+          return (
+            <button
+              key={item.key} id={`ev-tab-${item.key}`} ref={(node) => { tabButtons.current[item.key] = node; }}
+              type="button" role="tab" aria-selected={active} aria-controls="ev-panel" tabIndex={active ? 0 : -1}
+              className={`chip-btn ${active ? 'on' : ''}`}
+              onClick={() => changeTab(item.key)} onKeyDown={(event) => onTabKey(event, index)}
+            >
+              {item.label}
+              {item.key === 'threats' && threats > 0 && <span className="ev-chip-count bad" title={`${threats} signature or threat-intelligence match${threats === 1 ? '' : 'es'}`}>{threats}</span>}
+            </button>
+          );
+        })}
       </div>
 
       {(runs.length > 0 || data.evidence.length > 0) && (
         <div className="ev-toolbar">
           {runs.length > 0 ? (
-            <label className="analysis-run-picker ev-run-picker">
-              <span>Analysis run</span>
-              <select aria-label="Analysis run" value={run?.run_id || ''} onChange={(event) => data.selectRun(event.target.value)}>
-                {runs.map((item) => <option key={item.run_id} value={item.run_id}>{captureName(item)} · {item.status} · analysed {formatRelative(item.started_at)} · {item.run_id.slice(0, 8)}</option>)}
+            <label className="ev-run">
+              <span>Snapshot</span>
+              <select aria-label="Snapshot to show" value={run?.run_id || ''} onChange={(event) => data.selectRun(event.target.value)}>
+                {runs.map((item) => <option key={item.run_id} value={item.run_id}>{choiceName(item)} · analysed {formatRelative(item.started_at)}</option>)}
               </select>
               <ChevronDown size={13} aria-hidden="true" />
             </label>
-          ) : <span className="ev-dim">No analysis has run for this investigation yet.</span>}
+          ) : <span className="ev-dim">No analysis has run for this host yet.</span>}
           <div className="ev-actions">
             {run && <Badge tone={statusTone(run.status)}>{run.status}</Badge>}
-            <button type="button" className="btn sm" onClick={() => exportAs('pdf')} title="Export investigation forensic PDF"><FileDown size={13} aria-hidden="true" /> Export PDF</button>
-            <button type="button" className="btn sm" onClick={() => exportAs('json')} title="Export the investigation and its results as JSON"><FileDown size={13} aria-hidden="true" /> Export JSON</button>
+            {exportId && <button type="button" className="btn sm" onClick={() => exportAs('pdf')} title="Export the forensic PDF of the selected analysis"><FileDown size={13} aria-hidden="true" /> Export PDF</button>}
+            {exportId && <button type="button" className="btn sm" onClick={() => exportAs('json')} title="Export the selected analysis as JSON"><FileDown size={13} aria-hidden="true" /> Export JSON</button>}
             {CAN_WRITE ? (
               completeEvidence.length > 0 && (
                 <button type="button" className="btn sm primary" onClick={() => setReRunOpen(true)} disabled={triggering}>
@@ -247,17 +248,19 @@ export default function EvidenceWorkspace({ investigation, picker, route, onRout
       )}
 
       {error && <ErrorLine>{error}</ErrorLine>}
-      {showBanners && run && (isActiveRun || detail) && (detail?.scope?.is_truncated || limits.length > 0) && (
-        <SnaplenTruncationBanner snaplen={detail?.scope?.snaplen ?? null} isTruncated={detail?.scope?.is_truncated ?? false} limits={limits} />
+      {showBanners && (
+        <SnaplenTruncationBanner
+          snaplen={detail?.scope?.snaplen ?? null} isTruncated={Boolean(run && detail?.scope?.is_truncated)}
+          limits={run && (isActiveRun || detail) ? limits : []} trim={evidenceTrim}
+        />
       )}
-      {showBanners && evidenceTrim && <div role="note" className="ev-note warn">{evidenceTrim}</div>}
 
       <div ref={panel} id="ev-panel" role="tabpanel" aria-labelledby={`ev-tab-${tab}`} className="ev-panel">{body}</div>
 
-      <ReRunAnalysisModal isOpen={reRunOpen} onClose={() => setReRunOpen(false)} onConfirm={() => triggerAnalysis()} isSubmitting={triggering} investigationId={investigation.id} scope={detail?.scope} latestRunId={run?.run_id} />
+      <ReRunAnalysisModal isOpen={reRunOpen} onClose={() => setReRunOpen(false)} onConfirm={() => triggerAnalysis()} isSubmitting={triggering} investigationId={investigationId} scope={detail?.scope} latestRunId={run?.run_id} />
       <ArtifactQuarantineModal
         key={quarantine?.id || 'closed'} isOpen={Boolean(quarantine)} onClose={() => setQuarantine(null)} artifact={quarantine}
-        downloadUrl={quarantine ? api.investigationAnalysisArtifactDownloadUrl(investigation.id, run?.run_id, quarantine.id) : ''}
+        downloadUrl={quarantine ? api.investigationAnalysisArtifactDownloadUrl(investigationId, run?.run_id, quarantine.id) : ''}
         onDownloadStarted={({ fileName, sizeFormatted }) => toast('Download started', `${fileName} (${sizeFormatted}) saved to downloads`)}
         onDownloadError={(message) => toast('Artifact no longer available', message, 'error')}
       />

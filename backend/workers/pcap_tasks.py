@@ -92,6 +92,36 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _analyse_or_merge(evidence_id: int, investigation_id: int, snapshot_id: str | None) -> None:
+    """A lone file is analysed as it is. Files of one snapshot are merged once the last has settled."""
+    try:
+        if snapshot_id:
+            with get_sync_session() as session:
+                files = session.execute(
+                    select(func.count(InvestigationEvidence.id)).where(
+                        InvestigationEvidence.investigation_id == investigation_id,
+                        InvestigationEvidence.capture_snapshot_id == snapshot_id,
+                        InvestigationEvidence.evidence_type != "pcap_snapshot",
+                    )
+                ).scalar_one()
+            if files > 1:
+                merge_snapshot_task.delay(investigation_id, snapshot_id)
+                return
+        from workers.pcap_pipeline import start_pcap_analysis
+        start_pcap_analysis(evidence_id)
+    except Exception:
+        logger.exception("Could not enqueue PCAP analysis for evidence %s", evidence_id)
+
+
+def _analyse_or_merge_others(investigation_id: int, snapshot_id: str | None) -> None:
+    """A file that finally failed settles its snapshot: the files that did arrive are analysed now."""
+    if snapshot_id:
+        try:
+            merge_snapshot_task.delay(investigation_id, snapshot_id)
+        except Exception:
+            logger.exception("Could not enqueue the merge for snapshot %s", snapshot_id)
+
+
 def _mark_failed(evidence_id: int, message: str, *, retrying: bool) -> None:
     with get_sync_session() as session:
         row = session.execute(
@@ -197,6 +227,7 @@ def transfer_pcap_artifact(self, evidence_id: int):
             row.error_message = "PCAP transfer was rejected because the configured evidence storage limit is full."
             row.upload_started_at = None
             session.commit()
+            _analyse_or_merge_others(investigation_id, snapshot_id)
             return {"status": "failed", "evidence_id": evidence_id, "reason": "storage_limit"}
         row.status = "uploading"
         row.upload_started_at = now
@@ -259,11 +290,7 @@ def transfer_pcap_artifact(self, evidence_id: int):
             row.error_message = None
             session.commit()
         _release_snapshot_if_done(snapshot_id, node_id)
-        try:
-            from workers.pcap_pipeline import start_pcap_analysis
-            start_pcap_analysis(evidence_id)
-        except Exception:
-            logger.exception("Could not enqueue PCAP analysis for evidence %s", evidence_id)
+        _analyse_or_merge(evidence_id, investigation_id, snapshot_id)
         return {"status": "complete", "evidence_id": evidence_id, "size_bytes": transfer["size_bytes"]}
     except Exception as exc:
         partial.unlink(missing_ok=True)
@@ -271,6 +298,8 @@ def transfer_pcap_artifact(self, evidence_id: int):
             destination.unlink(missing_ok=True)
         retrying = not isinstance(exc, TransferRejected) and self.request.retries < self.max_retries
         _mark_failed(evidence_id, str(exc), retrying=retrying)
+        if not retrying:
+            _analyse_or_merge_others(investigation_id, snapshot_id)
         logger.warning(
             "PCAP transfer %s failed (attempt %s/%s): %s",
             evidence_id,
@@ -281,6 +310,18 @@ def transfer_pcap_artifact(self, evidence_id: int):
         if retrying:
             raise self.retry(exc=exc, countdown=_TRANSFER_RETRY_SECONDS[self.request.retries])
         raise
+
+
+@celery_app.task(name="workers.pcap_tasks.merge_snapshot_task", time_limit=1800)
+def merge_snapshot_task(investigation_id: int, snapshot_id: str):
+    """Merge one snapshot's files into a single capture and start its one analysis."""
+    from workers.pcap.pipeline import start_pcap_analysis
+    from workers.pcap.snapshot import merge_snapshot
+
+    result = merge_snapshot(investigation_id, snapshot_id)
+    if result.get("status") == "single":
+        start_pcap_analysis(result["evidence_id"])  # reuses a finished or running analysis of this file
+    return result
 
 
 @celery_app.task(name="workers.pcap_tasks.capture_alert_snapshot")

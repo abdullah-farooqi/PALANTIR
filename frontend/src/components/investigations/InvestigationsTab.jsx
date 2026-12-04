@@ -332,7 +332,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
     <>
       {scope === 'node' && node && <NodeHeaderNav node={node} currentView="investigations" onViewChange={onChangeView} onBack={onBack} />}
 
-      <div className="two-col investigation-layout" style={{ alignItems: 'start' }}>
+      <div className="two-col investigation-layout" style={{ alignItems: 'stretch' }}>
         {/* Left Box: Investigations List */}
         <Box
           n={5}
