@@ -326,7 +326,30 @@ start_stack() {
   echo -e "${RED}ERROR: the stack could not be started; the reason is shown above.${NC}"
   exit 1
 }
+# A Docker network whose subnet covers the real LAN swallows every packet to that LAN: the master
+# then fails with "Host collector unreachable" although the host answers from the machine itself.
+warn_network_overlap() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  local nets lan out
+  nets=$(docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null) || return 0
+  lan=$(ip -4 route 2>/dev/null | awk '$1 ~ /\// && $0 !~ /docker|br-|veth|virbr|vboxnet|tailscale/ {print $1}')
+  [ -n "$nets" ] && [ -n "$lan" ] || return 0
+  out=$(NETS="$nets" LAN="$lan" python3 - <<'PY'
+import ipaddress, os
+lan = [ipaddress.ip_network(x, strict=False) for x in os.environ["LAN"].split()]
+for line in os.environ["NETS"].splitlines():
+    name, *subnets = line.split()
+    for subnet in subnets:
+        net = ipaddress.ip_network(subnet, strict=False)
+        for l in lan:
+            if net.version == l.version and net.overlaps(l):
+                print(f"WARNING: Docker network '{name}' ({net}) overlaps your LAN {l}. Containers cannot reach hosts in that range, so registering a host there fails with 'Host collector unreachable'. If the network is unused: docker network rm {name}")
+PY
+  ) || return 0
+  [ -z "$out" ] || echo -e "${YELLOW}${out}${NC}"
+}
 start_stack
+warn_network_overlap
 
 echo -e "${CYAN}Waiting for PostgreSQL database healthcheck...${NC}"
 waited=0
