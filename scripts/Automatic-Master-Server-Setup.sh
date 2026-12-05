@@ -338,6 +338,9 @@ if [ -n "$WANT_SUBNET" ] && [ -n "$HAVE_SUBNET" ] && [ "$WANT_SUBNET" != "$HAVE_
     echo -e "${YELLOW}Docker network ${PROJECT_NETWORK} uses ${HAVE_SUBNET}, but .env asks for ${WANT_SUBNET}. Recreating it...${NC}"
     EXTRA_SERVICES=$(docker compose ps --services --status running 2>/dev/null | { grep -vxE 'backend|celery_worker|celery_beat|postgres|redis|ui' || true; } | tr '\n' ' ')
     docker compose down >/dev/null 2>&1 || true
+  echo -e "${YELLOW}Docker network ${PROJECT_NETWORK} uses ${HAVE_SUBNET}, but .env asks for ${WANT_SUBNET}. Recreating it...${NC}"
+  EXTRA_SERVICES=$(docker compose ps --services --status running 2>/dev/null | { grep -vxE 'backend|celery_worker|celery_beat|postgres|redis|ui' || true; } | tr '\n' ' ')
+  docker compose down >/dev/null 2>&1 || true
 fi
 
 # Remove the previous PALANTIR stack first, so it never conflicts with itself.
