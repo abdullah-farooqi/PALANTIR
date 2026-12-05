@@ -298,7 +298,21 @@ require_port() {
   echo -e "${YELLOW}Port ${port} could not be freed, so ${service_name} now uses ${moved} (saved to .env).${NC}"
 }
 
-MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-beat palantir-ui)
+MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-worker-core palantir-celery-beat palantir-ui)
+
+# A network made before PALANTIR_SUBNET existed has another subnet. Compose then recreates it, and that fails
+# while containers outside the list below (Authentik, Caddy) are still attached. Take the whole project down
+# (volumes are kept) and bring those extra services back once the stack is up.
+EXTRA_SERVICES=""
+PROJECT_NAME="$(docker compose config --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null || true)"
+PROJECT_NETWORK="${PROJECT_NAME:-palantir}_default"
+WANT_SUBNET="$(setting PALANTIR_SUBNET "")"
+HAVE_SUBNET="$(docker network inspect "$PROJECT_NETWORK" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
+if [ -n "$WANT_SUBNET" ] && [ -n "$HAVE_SUBNET" ] && [ "$WANT_SUBNET" != "$HAVE_SUBNET" ]; then
+  echo -e "${YELLOW}Docker network ${PROJECT_NETWORK} uses ${HAVE_SUBNET}, but .env asks for ${WANT_SUBNET}. Recreating it...${NC}"
+  EXTRA_SERVICES=$(docker compose ps --services --status running 2>/dev/null | { grep -vxE 'backend|celery_worker|celery_beat|postgres|redis|ui' || true; } | tr '\n' ' ')
+  docker compose down >/dev/null 2>&1 || true
+fi
 
 # A network made before PALANTIR_SUBNET existed has another subnet. Compose then recreates it, and that fails
 # while containers outside the list below (Authentik, Caddy) are still attached. Take the whole project down
