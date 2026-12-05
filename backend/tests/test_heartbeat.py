@@ -98,3 +98,11 @@ def test_agent_and_master_sign_identically_and_the_token_is_never_sent():
     report = agent.build_report(TOKEN, "abc12345", "http://10.0.0.2:20000", now=1_700_000_000)
     assert report["signature"] == expected_signature(TOKEN, "abc12345", "http://10.0.0.2:20000", 1_700_000_000)
     assert TOKEN not in str(report)
+
+
+@pytest.mark.asyncio
+async def test_rejected_report_log_names_the_sender(monkeypatch, caplog):
+    stranger = uuid4().hex
+    with caplog.at_level("WARNING", logger="api.v1.nodes"):
+        assert (await _send(monkeypatch, _report(stranger, "http://10.8.0.5:20000"))).status_code == 404
+    assert stranger[:12] in caplog.text and "http://10.8.0.5:20000" in caplog.text
