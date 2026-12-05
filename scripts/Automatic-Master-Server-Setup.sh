@@ -385,7 +385,7 @@ start_stack() {
 warn_network_overlap() {
   command -v python3 >/dev/null 2>&1 || return 0
   local nets lan out
-  nets=$(docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null) || return 0
+  nets=$(docker network ls -q 2>/dev/null | xargs docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null) || return 0
   lan=$(ip -4 route 2>/dev/null | awk '$1 ~ /\// && $0 !~ /docker|br-|veth|virbr|vboxnet|tailscale/ {print $1}')
   [ -n "$nets" ] && [ -n "$lan" ] || return 0
   out=$(NETS="$nets" LAN="$lan" python3 - <<'PY'
