@@ -100,6 +100,32 @@ ensure_env_secret "AUTHENTIK_SECRET_KEY" "palantir-authentik"
 ensure_env_secret "AUTHENTIK_POSTGRES_PASSWORD" "palantir-auth-db"
 ensure_env_secret "AGENT_AUTH_TOKEN" "palantir-agent"
 
+# The master's Docker network must not overlap the LAN it monitors, or hosts there become unreachable
+# from the containers. Pick a free /24 once and keep it in .env.
+ensure_env_subnet() {
+  grep -q '^PALANTIR_SUBNET=.\+' .env && return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  local used chosen
+  used=$( { ip -4 route 2>/dev/null | awk '$1 ~ /\//{print $1}'
+            docker network ls -q 2>/dev/null | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null | tr ' ' '\n'; } )
+  chosen=$(USED="$used" python3 - <<'PY'
+import ipaddress, os
+used = []
+for item in os.environ["USED"].split():
+    try: used.append(ipaddress.ip_network(item, strict=False))
+    except ValueError: pass
+for i in range(77, 77 + 256 * 4):
+    candidate = ipaddress.ip_network(f"10.{213 + i // 256}.{i % 256}.0/24")
+    if not any(candidate.overlaps(u) for u in used):
+        print(candidate); break
+PY
+  )
+  [ -n "$chosen" ] || return 0
+  if grep -q '^PALANTIR_SUBNET=' .env; then sed -i "s|^PALANTIR_SUBNET=.*|PALANTIR_SUBNET=${chosen}|" .env; else echo "PALANTIR_SUBNET=${chosen}" >> .env; fi
+  echo -e "${GREEN}✓ Master Docker network set to ${chosen} (no overlap with this machine's networks).${NC}"
+}
+ensure_env_subnet
+
 echo -e "${GREEN}✓ Environment configuration validated.${NC}"
 
 # 4. Master Server ports: conflicts are resolved automatically.
