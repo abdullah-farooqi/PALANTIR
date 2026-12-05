@@ -496,6 +496,23 @@ if command -v getenforce &> /dev/null && [ "$(getenforce 2>/dev/null)" = "Enforc
   SECURITY_OPTS+=(--security-opt label=disable)
 fi
 
+# 7b. Started as root on a host with both engines: run the collector on the rootful one. Rootless Docker cannot
+#     capture host traffic or read other processes' sockets; the rootless engine's containers are still read through
+#     its socket (DOCKER_SOCKET above). Cleanup above already covered both engines.
+ENGINE_ROOTLESS=0
+[ -S "$ROOTLESS_DOCKER_SOCKET" ] && ENGINE_ROOTLESS=1
+DOCKER_HINT=docker
+ROOTFUL_ENGINE=unix:///var/run/docker.sock
+if [ "$ENGINE_ROOTLESS" = 1 ] && [ "$(id -u)" = 0 ] && [ -S /var/run/docker.sock ]; then
+  if [ "$DRY_RUN" = "1" ] || docker -H "$ROOTFUL_ENGINE" pull "${COLLECTOR_IMAGE}" &>/dev/null \
+     || docker -H "$ROOTFUL_ENGINE" image inspect "${COLLECTOR_IMAGE}" &>/dev/null; then
+    export DOCKER_HOST="$ROOTFUL_ENGINE"
+    ENGINE_ROOTLESS=0
+    DOCKER_HINT="docker -H ${ROOTFUL_ENGINE}"
+    [ "$DRY_RUN" = "1" ] || echo -e "${GREEN}✓ Running the collector on the rootful Docker engine (packet capture and socket owners need it).${NC}"
+  fi
+fi
+
 # 8. Deploy Palantir Host Hardware Collector
 #    /:/host:ro,rslave  = the whole host tree read-only (disks, /proc, /sys, /run sockets, /etc, logs)
 #    --net=host --pid=host = real host interfaces, sockets and per-process data
@@ -622,7 +639,7 @@ if [ "$HEALTHY" = "1" ]; then
   echo -e "${GREEN}      ✓ PALANTIR HOST SETUP COMPLETED SUCCESSFULLY   ${NC}"
 else
   echo -e "${YELLOW}      ! Collector started but is not answering yet    ${NC}"
-  echo -e "${YELLOW}        Check: docker logs palantir-collector         ${NC}"
+  echo -e "${YELLOW}        Check: ${DOCKER_HINT} logs palantir-collector${NC}"
 fi
 echo -e "${GREEN}=====================================================${NC}"
 
@@ -652,13 +669,13 @@ echo ""
 
 if [ -n "$CAPTURE_PROBLEM" ]; then
   echo -e "${YELLOW}Packet capture is NOT working: ${CAPTURE_PROBLEM}${NC}"
-  if [ -S "$ROOTLESS_DOCKER_SOCKET" ]; then
+  if [ "$ENGINE_ROOTLESS" = 1 ]; then
     echo -e "${YELLOW}  Rootless Docker cannot capture host traffic. Use rootful Docker, or the native service:${NC}"
     echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
   fi
   echo -e "  Metrics, logs and controls still work."
 fi
-if [ -S "$ROOTLESS_DOCKER_SOCKET" ]; then
+if [ "$ENGINE_ROOTLESS" = 1 ]; then
   echo -e "${YELLOW}Rootless Docker: the Network sockets view cannot show which process owns a socket (PID / Process).${NC}"
   echo -e "  The kernel only lets real root read other processes' open files. For full detail use rootful Docker or:"
   echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
@@ -675,7 +692,7 @@ case "$ENROLL_RESULT" in
       echo -e "  Register it by hand (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}" ;;
 esac
 if [ -n "$AGENT_TOKEN" ]; then  # reads the token from the container, so it never lands in the terminal history
-  echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
+  echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(${DOCKER_HINT} inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 else
   echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 fi
