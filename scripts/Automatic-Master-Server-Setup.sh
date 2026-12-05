@@ -100,6 +100,32 @@ ensure_env_secret "AUTHENTIK_SECRET_KEY" "palantir-authentik"
 ensure_env_secret "AUTHENTIK_POSTGRES_PASSWORD" "palantir-auth-db"
 ensure_env_secret "AGENT_AUTH_TOKEN" "palantir-agent"
 
+# The master's Docker network must not overlap the LAN it monitors, or hosts there become unreachable
+# from the containers. Pick a free /24 once and keep it in .env.
+ensure_env_subnet() {
+  grep -q '^PALANTIR_SUBNET=.\+' .env && return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  local used chosen
+  used=$( { ip -4 route 2>/dev/null | awk '$1 ~ /\//{print $1}'
+            docker network ls -q 2>/dev/null | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null | tr ' ' '\n'; } )
+  chosen=$(USED="$used" python3 - <<'PY'
+import ipaddress, os
+used = []
+for item in os.environ["USED"].split():
+    try: used.append(ipaddress.ip_network(item, strict=False))
+    except ValueError: pass
+for i in range(77, 77 + 256 * 4):
+    candidate = ipaddress.ip_network(f"10.{213 + i // 256}.{i % 256}.0/24")
+    if not any(candidate.overlaps(u) for u in used):
+        print(candidate); break
+PY
+  )
+  [ -n "$chosen" ] || return 0
+  if grep -q '^PALANTIR_SUBNET=' .env; then sed -i "s|^PALANTIR_SUBNET=.*|PALANTIR_SUBNET=${chosen}|" .env; else echo "PALANTIR_SUBNET=${chosen}" >> .env; fi
+  echo -e "${GREEN}✓ Master Docker network set to ${chosen} (no overlap with this machine's networks).${NC}"
+}
+ensure_env_subnet
+
 echo -e "${GREEN}✓ Environment configuration validated.${NC}"
 
 # 4. Master Server ports: conflicts are resolved automatically.
@@ -274,6 +300,20 @@ require_port() {
 
 MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-beat palantir-ui)
 
+# A network made before PALANTIR_SUBNET existed has another subnet. Compose then recreates it, and that fails
+# while containers outside the list below (Authentik, Caddy) are still attached. Take the whole project down
+# (volumes are kept) and bring those extra services back once the stack is up.
+EXTRA_SERVICES=""
+PROJECT_NAME="$(docker compose config --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null || true)"
+PROJECT_NETWORK="${PROJECT_NAME:-palantir}_default"
+WANT_SUBNET="$(setting PALANTIR_SUBNET "")"
+HAVE_SUBNET="$(docker network inspect "$PROJECT_NETWORK" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
+if [ -n "$WANT_SUBNET" ] && [ -n "$HAVE_SUBNET" ] && [ "$WANT_SUBNET" != "$HAVE_SUBNET" ]; then
+  echo -e "${YELLOW}Docker network ${PROJECT_NETWORK} uses ${HAVE_SUBNET}, but .env asks for ${WANT_SUBNET}. Recreating it...${NC}"
+  EXTRA_SERVICES=$(docker compose ps --services --status running 2>/dev/null | { grep -vxE 'backend|celery_worker|celery_beat|postgres|redis|ui' || true; } | tr '\n' ' ')
+  docker compose down >/dev/null 2>&1 || true
+fi
+
 # Remove the previous PALANTIR stack first, so it never conflicts with itself.
 docker compose rm -f -s backend celery_worker celery_beat postgres redis >/dev/null 2>&1 || true
 remove_containers "${MASTER_CONTAINERS[@]}"
@@ -326,7 +366,33 @@ start_stack() {
   echo -e "${RED}ERROR: the stack could not be started; the reason is shown above.${NC}"
   exit 1
 }
+# A Docker network whose subnet covers the real LAN swallows every packet to that LAN: the master
+# then fails with "Host collector unreachable" although the host answers from the machine itself.
+warn_network_overlap() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  local nets lan out
+  nets=$(docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null) || return 0
+  lan=$(ip -4 route 2>/dev/null | awk '$1 ~ /\// && $0 !~ /docker|br-|veth|virbr|vboxnet|tailscale/ {print $1}')
+  [ -n "$nets" ] && [ -n "$lan" ] || return 0
+  out=$(NETS="$nets" LAN="$lan" python3 - <<'PY'
+import ipaddress, os
+lan = [ipaddress.ip_network(x, strict=False) for x in os.environ["LAN"].split()]
+for line in os.environ["NETS"].splitlines():
+    name, *subnets = line.split()
+    for subnet in subnets:
+        net = ipaddress.ip_network(subnet, strict=False)
+        for l in lan:
+            if net.version == l.version and net.overlaps(l):
+                print(f"WARNING: Docker network '{name}' ({net}) overlaps your LAN {l}. Containers cannot reach hosts in that range, so registering a host there fails with 'Host collector unreachable'. If the network is unused: docker network rm {name}")
+PY
+  ) || return 0
+  [ -z "$out" ] || echo -e "${YELLOW}${out}${NC}"
+}
 start_stack
+warn_network_overlap
+
+# shellcheck disable=SC2086  # one service name per word
+[ -z "$EXTRA_SERVICES" ] || docker compose up -d $EXTRA_SERVICES
 
 echo -e "${CYAN}Waiting for PostgreSQL database healthcheck...${NC}"
 waited=0
