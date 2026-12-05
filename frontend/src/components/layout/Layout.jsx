@@ -5,7 +5,7 @@ import {
   Settings2, ShieldCheck, Sparkles, X,
 } from 'lucide-react';
 import { UI_ROLE } from '../../lib/role';
-import { formatClock, formatRelative, formatTime } from '../../lib/format';
+import { formatClock, formatRelative } from '../../lib/format';
 import { connectionState } from '../../lib/a11y';
 
 export const VIEWS = [
@@ -205,12 +205,7 @@ export function TopBar({
         </div>
         <main id="main-content" ref={mainRef} tabIndex={-1} className="term-main shell-content">
           {!OWN_HEADING.includes(view) && <h1 className="sr-only">{getPage(view)}</h1>}
-          {connection === 'lost' && (
-            <div role="alert" className="shell-offline">
-              <span>Connection to the PALANTIR server was lost. What you see is from {fleet.updatedAt ? formatTime(fleet.updatedAt) : 'earlier'} and may be out of date.</span>
-              <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Retrying…' : 'Retry now'}</button>
-            </div>
-          )}
+          {/* A lost server is explained once, by ConnectionBanner (retries by itself and lists the commands). */}
           {children}
         </main>
       </div>

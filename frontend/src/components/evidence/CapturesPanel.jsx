@@ -219,7 +219,7 @@ export default function CapturesPanel({ host, data, onViewResults, onSelectRun, 
         {evidenceState.loading && !evidenceState.data ? (
           <p className="ev-note"><Spinner /> Loading capture evidence…</p>
         ) : evidence.length === 0 ? (
-          <Empty>No capture evidence for this host yet. Start capture on the collector, then take a snapshot.</Empty>
+          <Empty>No snapshot of this host yet. Use Capture snapshot above to save its recent traffic; the collector must be capturing.</Empty>
         ) : shown.map((group) => (
           <div className="ev-snapshot" key={group.key}>
             <div className="ev-snapshot-head">
