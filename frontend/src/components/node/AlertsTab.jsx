@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, CheckCheck, Download, FileDown, Layers, Shield, Sliders } from 'lucide-react';
+import { Check, CheckCheck, Download, FileDown, Shield } from 'lucide-react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { Badge, Box, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
@@ -13,40 +13,16 @@ import { formatAlertValue, formatDateTime, formatRelative, scoreToPercent } from
 function InvestigateBtn({ onInvestigate, type, id, existing }) {
   if (existing) {
     return (
-      <button
-        className="btn sm"
-        onClick={() => onInvestigate(null, null, existing)}
-        title="Open the linked investigation"
-        style={{
-          background: 'rgba(76, 195, 138, 0.12)',
-          borderColor: '#3D444F',
-          color: '#4CC38A',
-          fontWeight: 600,
-          borderRadius: 4,
-          padding: '2px 8px',
-        }}
-      >
-        inv #{existing}
+      <button className="evt-link" onClick={() => onInvestigate(null, null, existing)} title="Open the linked investigation">
+        Investigation #{existing}
       </button>
     );
   }
   if (!CAN_WRITE) return null;
-  return (
-    <button
-      className="btn sm"
-      onClick={() => onInvestigate(type, id)}
-      style={{
-        background: '#14171B',
-        borderColor: '#262B32',
-        color: '#8B93A0',
-        borderRadius: 4,
-        padding: '2px 8px',
-      }}
-    >
-      investigate
-    </button>
-  );
+  return <button className="ev-action" onClick={() => onInvestigate(type, id)}>Investigate</button>;
 }
+
+const sevLabel = (s) => (s ? s.charAt(0) + s.slice(1).toLowerCase() : '—');
 
 // ------------------------------------------------------------------ [1] active alerts (per node)
 function ActiveAlerts({ state, onInvestigate, onPivot }) {
@@ -59,73 +35,24 @@ function ActiveAlerts({ state, onInvestigate, onPivot }) {
 
   return (
     <Box
-      n={1}
-      title="Active alerts"
-      hot
-      right={
-        <span
-          style={{
-            background: list.length > 0 ? 'rgba(229, 72, 77, 0.2)' : 'rgba(76, 195, 138, 0.12)',
-            border: `1px solid ${list.length > 0 ? '#E5484D' : '#3D444F'}`,
-            borderRadius: 5,
-            padding: '2px 8px',
-            color: list.length > 0 ? '#E5484D' : '#4CC38A',
-            fontWeight: 600,
-            fontSize: 12,
-          }}
-        >
-          {list.length} {list.length === 1 ? 'Alert firing' : 'Alerts firing'}
-        </span>
-      }
+      title="Firing now"
+      right={<span className={list.length ? 'evt-count is-bad' : 'evt-count'}>{list.length ? `${list.length} firing` : 'None firing'}</span>}
     >
       {err && <ErrorLine>{err}</ErrorLine>}
       {list.length === 0 && !err ? (
-        <div
-          style={{
-            background: 'rgba(6, 12, 8, 0.6)',
-            border: '1px solid #1D2126',
-            borderRadius: 8,
-            padding: '14px 16px',
-            color: '#8B93A0',
-            fontSize: 12,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-          }}
-        >
-          <Check size={14} strokeWidth={1.5} color="#4CC38A" aria-hidden="true" />
-          <span>No WARNING or CRITICAL alert is currently firing on this node.</span>
-        </div>
+        <p className="ev-calm"><Check size={14} aria-hidden="true" /> No warning or critical alert is firing on this host.</p>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {list.map((a) => {
             const isCrit = (a.status || '').toUpperCase() === 'CRITICAL';
             return (
-              <div
-                key={a.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  padding: '8px 12px',
-                  background: isCrit ? 'rgba(229, 72, 77, 0.08)' : 'rgba(245, 158, 11, 0.08)',
-                  border: `1px solid ${isCrit ? '#ef444444' : '#f59e0b44'}`,
-                  borderRadius: 6,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <Badge tone={severityTone(a.status)}>{a.status}</Badge>
-                <b style={{ color: '#fff', fontSize: 12.5 }}>{a.alert_name}</b>
-                <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
-                  {a.chart}
-                </span>
-                <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
-                  {formatAlertValue(a.value, a.units)}
-                </span>
+              <div key={a.id} className={`ev-firing ${isCrit ? 'is-crit' : ''}`}>
+                <Badge tone={severityTone(a.status)}>{sevLabel(a.status)}</Badge>
+                <b>{a.alert_name}</b>
+                <span className="cell-mono inv-dim">{a.chart}</span>
+                <span className="cell-mono">{formatAlertValue(a.value, a.units)}</span>
                 <span className="grow" />
-                <span style={{ color: '#8B93A0', fontSize: 12 }} title={formatDateTime(a.received_at)}>
-                  {formatRelative(a.received_at)}
-                </span>
+                <span className="inv-dim" title={formatDateTime(a.received_at)}>{formatRelative(a.received_at)}</span>
                 <InvestigateBtn onInvestigate={onInvestigate} type="alert" id={a.id} existing={a.investigation_id} />
               </div>
             );
@@ -187,7 +114,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
     try {
       const ids = Array.from(selectedAlertIds);
       const result = await api.acknowledgeEvents(ids);
-      onToast?.(`Acknowledged ${result.acknowledged_count} alert(s)`);
+      onToast?.(`Acknowledged ${result.acknowledged_count} ${result.acknowledged_count === 1 ? "alert" : "alerts"}`);
       setMore([]);  // older pages are reloaded so their state is current
       setSelectedAlertIds(new Set());
       first.refresh();
@@ -217,184 +144,64 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
     }
   }
 
+  const ackable = acknowledgeable(all);
+
   return (
     <>
+      <div className="evt-toolbar">
+        <div className="ev-filters">
+          <Chips value={type} onChange={setType} options={[{ value: 'all', label: 'All' }, { value: 'alert', label: 'Alerts' }, { value: 'anomaly', label: 'Anomalies' }]} />
+          {type !== 'anomaly' && (
+            <select aria-label="Severity" className="evt-select" value={severity} onChange={(e) => setSeverity(e.target.value)}>
+              <option value="">Any severity</option>
+              <option value="CRITICAL">Critical</option>
+              <option value="WARNING">Warning</option>
+              <option value="CLEAR">Clear</option>
+            </select>
+          )}
+          {node && (
+            <span className="ev-group" role="group" aria-label="Hosts">
+              <span className="ev-group-label">Host</span>
+              <Chips value={scope} onChange={setScope} options={[{ value: 'node', label: node.hostname }, { value: 'fleet', label: 'All hosts' }]} />
+            </span>
+          )}
+        </div>
+        <div className="evt-actions">
+          <button type="button" className="ev-action" onClick={() => setRuleMatrixOpen(true)} title="What the server checks and when it raises an alert">
+            <Shield size={13} aria-hidden="true" /> Detection rules
+          </button>
+          <button type="button" className="ev-action" onClick={() => handleExportEvents('stix')} disabled={exporting} title="Download the newest 100 alerts as a STIX 2.1 bundle">
+            <FileDown size={13} aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export STIX'}
+          </button>
+          <button type="button" className="ev-action" onClick={() => handleExportEvents('json')} disabled={exporting} title="Download the newest 100 alerts as JSON">
+            <Download size={13} aria-hidden="true" /> Export JSON
+          </button>
+        </div>
+      </div>
+
       <Box
-        n={2}
-        title="Events & anomaly timeline"
-        controls={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Chips
-              value={type}
-              onChange={setType}
-              options={[
-                { value: 'all', label: 'All' },
-                { value: 'alert', label: 'Alerts' },
-                { value: 'anomaly', label: 'Anomalies' },
-              ]}
-            />
-            {type !== 'anomaly' && (
-              <select
-                aria-label="Filter by severity"
-                className="in"
-                style={{
-                  background: '#0A0B0D',
-                  border: '1px solid #1B1F24',
-                  borderRadius: 6,
-                  padding: '2px 8px',
-                  fontSize: 12,
-                  color: '#E8EAED',
-                  outline: 'none',
-                  fontFamily: 'JetBrains Mono, monospace',
-                }}
-                value={severity}
-                onChange={(e) => setSeverity(e.target.value)}
-              >
-                <option value="">Any severity</option>
-                <option value="CRITICAL">Critical</option>
-                <option value="WARNING">Warning</option>
-                <option value="CLEAR">Clear</option>
-              </select>
-            )}
-            <Chips
-              value={scope}
-              onChange={setScope}
-              options={[...(node ? [{ value: 'node', label: 'This node' }] : []), { value: 'fleet', label: 'Fleet' }]}
-            />
-
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => setRuleMatrixOpen(true)}
-              style={{
-                background: '#14171B',
-                border: '1px solid #262B32',
-                color: '#C6FF00',
-                fontWeight: 600,
-                borderRadius: 4,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 12,
-                padding: '2px 8px',
-                cursor: 'pointer',
-              }}
-              title="What the server checks"
-            >
-              <Shield size={12} aria-hidden="true" />
-              <span>Detection rules</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => handleExportEvents('stix')}
-              disabled={exporting}
-              style={{
-                background: '#14171B',
-                border: '1px solid #262B32',
-                color: '#8B93A0',
-                borderRadius: 4,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 12,
-                padding: '2px 8px',
-                cursor: 'pointer',
-              }}
-              title="The newest 100 alerts as a STIX 2.1 bundle"
-            >
-              <FileDown size={12} aria-hidden="true" />
-              <span>{exporting ? 'Exporting…' : 'STIX 2.1'}</span>
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => handleExportEvents('json')}
-              disabled={exporting}
-              style={{ background: '#14171B', border: '1px solid #262B32', color: '#8B93A0', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap' }}
-              title="The newest 100 alerts as JSON"
-            >
-              <FileDown size={12} aria-hidden="true" />
-              <span>JSON</span>
-            </button>
-
-            {selectedAlertIds.size > 0 && CAN_WRITE && (
-              <button
-                type="button"
-                className="btn sm primary"
-                onClick={handleAcknowledgeSelected}
-                disabled={acknowledging}
-                style={{
-                  background: '#C6FF00',
-                  color: '#0A0B0D',
-                  fontWeight: 600,
-                  borderRadius: 4,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  fontSize: 12,
-                  padding: '2px 10px',
-                  cursor: 'pointer',
-                }}
-              >
-                <CheckCheck size={13} />
-                <span>Acknowledge ({selectedAlertIds.size})</span>
-              </button>
-            )}
-          </div>
-        }
-        right={
-          <span
-            style={{
-              background: 'rgba(20, 23, 27, 0.8)',
-              border: '1px solid #262B32',
-              borderRadius: 5,
-              padding: '2px 8px',
-              color: '#4CC38A',
-              fontWeight: 600,
-              fontSize: 12,
-            }}
-          >
-            {all.length}{hasMore ? '+' : ''} EVENTS
-          </span>
-        }
+        title={type === 'anomaly' ? 'Anomalies' : type === 'alert' ? 'Alerts' : 'Alerts and anomalies'}
+        right={<span className="evt-count">{all.length}{hasMore ? '+' : ''} {all.length === 1 ? 'event' : 'events'}</span>}
       >
+        {CAN_WRITE && selectedAlertIds.size > 0 && (
+          <div className="ev-selbar" role="status">
+            <span>{selectedAlertIds.size} selected</span>
+            <button type="button" className="ev-primary" onClick={handleAcknowledgeSelected} disabled={acknowledging}>
+              <CheckCheck size={13} aria-hidden="true" /> {acknowledging ? 'Acknowledging…' : `Acknowledge ${selectedAlertIds.size}`}
+            </button>
+            <button type="button" className="ev-action" onClick={() => setSelectedAlertIds(new Set())}>Clear selection</button>
+          </div>
+        )}
         {first.error && <ErrorLine>{first.error}</ErrorLine>}
         {first.loading && !first.data ? (
-          <Empty><Spinner /> loading events…</Empty>
+          <Empty><Spinner /> Loading events…</Empty>
         ) : all.length === 0 ? (
-          <div
-            style={{
-              background: 'rgba(6, 12, 8, 0.6)',
-              border: '1px solid #1D2126',
-              borderRadius: 8,
-              padding: '16px 18px',
-              color: '#8B93A0',
-              fontSize: 12,
-              lineHeight: 1.6,
-            }}
-          >
-            <div style={{ color: '#8B93A0', fontWeight: 600, marginBottom: 4 }}>
-              No events match current filter.
-            </div>
-            <div>
-              • <b>Alert events</b> are recorded when threshold triggers transition (WARNING / CRITICAL / CLEAR).<br />
-              • <b>Anomaly records</b> are saved when the multi-context engine detects concurrent deviant metrics across evaluation cycles.
-            </div>
+          <div className="evt-empty">
+            <b>No events match these filters.</b>
+            <span>Alerts are recorded when a metric crosses a warning or critical threshold, and again when it clears. Anomalies are recorded when several metrics move unusually at the same time.</span>
           </div>
         ) : (
-          <div
-            className="box-scroll"
-            style={{
-              maxHeight: 'calc(100vh - 350px)',
-              border: '1px solid #1D2126',
-              borderRadius: 8,
-              background: 'rgba(6, 12, 8, 0.6)',
-              overflowY: 'auto',
-              marginTop: 4,
-            }}
-          >
+          <div className="evt-table">
             <table className="tbl">
               <thead>
                 <tr>
@@ -402,23 +209,22 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                     <input
                       type="checkbox"
                       aria-label="Select all alerts not yet acknowledged"
-                      disabled={!CAN_WRITE || acknowledgeable(all).length === 0}
-                      checked={selectedAlertIds.size > 0 && selectedAlertIds.size === acknowledgeable(all).length}
+                      disabled={!CAN_WRITE || ackable.length === 0}
+                      checked={selectedAlertIds.size > 0 && selectedAlertIds.size === ackable.length}
                       onChange={(e) => {
                         if (e.target.checked) {
-                          setSelectedAlertIds(new Set(acknowledgeable(all).map((x) => x.id)));
+                          setSelectedAlertIds(new Set(ackable.map((x) => x.id)));
                         } else {
                           setSelectedAlertIds(new Set());
                         }
                       }}
                     />
                   </th>
-                  <th>Timestamp</th>
-                  {scope === 'fleet' && <th>Host</th>}
-                  <th>Type</th>
-                  <th>Level / score</th>
-                  <th>Incident context & value</th>
-                  <th style={{ width: 100 }} />
+                  <th scope="col">Time</th>
+                  {scope === 'fleet' && <th scope="col">Host</th>}
+                  <th scope="col">Severity</th>
+                  <th scope="col">What happened</th>
+                  <th scope="col"><span className="sr-only">Investigation</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -444,50 +250,30 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                       )}
                       {e.acknowledged_at && <span title={`Acknowledged ${formatDateTime(e.acknowledged_at)}`} aria-label={`Acknowledged ${formatDateTime(e.acknowledged_at)}`} role="img"><Check size={14} strokeWidth={1.5} /></span>}
                     </td>
-                    <td style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }} title={formatRelative(e.occurred_at)}>
+                    <td className="cell-mono inv-dim" title={formatRelative(e.occurred_at)}>
                       {formatDateTime(e.occurred_at)}
                     </td>
                     {scope === 'fleet' && (
-                      <td
-                        style={{
-                          color: '#4CC38A',
-                          fontWeight: 600,
-                          cursor: onPivot ? 'pointer' : 'default',
-                          textDecoration: onPivot ? 'underline' : 'none',
-                          textUnderlineOffset: '3px',
-                        }}
-                        title={onPivot ? 'Correlate in Pivot Forensic Drawer' : undefined}
-                      >
-                        {onPivot ? <button type="button" className="cell-button" aria-label={`Look up ${e.hostname} across captures`} onClick={(ev) => { ev.stopPropagation(); onPivot(e.hostname, 'Domain'); }}>{e.hostname}</button> : e.hostname}
+                      <td>
+                        {onPivot ? <button type="button" className="ev-host" title="Look this host up across logs, alerts and captures" onClick={(ev) => { ev.stopPropagation(); onPivot(e.hostname, 'Domain'); }}>{e.hostname}</button> : e.hostname}
                       </td>
                     )}
                     <td>
-                      <span
-                        style={{
-                          color: e.event_type === 'alert' ? '#F5A524' : '#c084fc',
-                          fontWeight: 600,
-                          fontSize: 12,
-                        }}
-                      >
-                        {e.event_type}
-                      </span>
-                    </td>
-                    <td>
                       {e.event_type === 'alert' ? (
-                        <Badge tone={severityTone(e.severity)}>{e.severity}</Badge>
+                        <Badge tone={severityTone(e.severity)}>{sevLabel(e.severity)}</Badge>
                       ) : (
-                        <Badge tone="purple">{Math.round(scoreToPercent(e.max_score) || 0)}%</Badge>
+                        <Badge tone="purple">Anomaly {Math.round(scoreToPercent(e.max_score) || 0)}%</Badge>
                       )}
                     </td>
                     <td style={{ maxWidth: 560 }}>
                       {e.event_type === 'alert' ? (
                         <>
-                          <b style={{ color: '#fff' }}>{e.alert_name}</b>{' '}
-                          <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{e.chart}</span>{' '}
-                          <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatAlertValue(e.value, e.units)}</span>
+                          <b className="ev-name">{e.alert_name}</b>{' '}
+                          <span className="cell-mono inv-dim">{e.chart}</span>{' '}
+                          <span className="cell-mono">{formatAlertValue(e.value, e.units)}</span>
                         </>
                       ) : (
-                        <span title={JSON.stringify(e.scores)} style={{ color: '#E8EAED' }}>
+                        <span title={JSON.stringify(e.scores)}>
                           {(e.contexts || []).slice(0, 4).map((c) => `${c} ${e.scores && e.scores[c] !== undefined ? `(${Math.round(scoreToPercent(e.scores[c]))}%)` : ''}`).join(' · ')}
                           {(e.contexts || []).length > 4 ? ` +${e.contexts.length - 4}` : ''}
                         </span>
@@ -509,14 +295,9 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
             </table>
             {moreError && <ErrorLine>{moreError}</ErrorLine>}
             {hasMore && (
-              <div style={{ padding: '8px 12px', borderTop: '1px solid #1D2126' }}>
-                <button
-                  className="btn primary sm"
-                  onClick={loadMore}
-                  disabled={loadingMore}
-                  style={{ padding: '4px 12px' }}
-                >
-                  {loadingMore ? 'loading older events…' : 'Load Older Events'}
+              <div className="evt-more">
+                <button className="ev-action" onClick={loadMore} disabled={loadingMore}>
+                  {loadingMore ? 'Loading older events…' : 'Load older events'}
                 </button>
               </div>
             )}

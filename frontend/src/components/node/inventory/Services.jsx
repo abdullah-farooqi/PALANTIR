@@ -1,64 +1,31 @@
 import { DataTable } from '../../ui/ui';
 import { listOf } from '../../../lib/metrics';
-import { emptyMsg, renderStateBadge } from './shared';
+import { emptyMsg, StatePill } from './shared';
 
 export function Services({ latest, filter }) {
   const rows = listOf(latest, 'services', 'services');
   const failed = rows.filter((r) => r.active === 'failed').length;
   const active = rows.filter((r) => r.active === 'active').length;
+  // "Load" is almost always "loaded"; show it only when some unit differs.
+  const loadVaries = rows.some((r) => r.load && r.load !== 'loaded');
 
   const cols = [
-    {
-      key: 'unit',
-      label: 'Unit',
-      render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
-          {r.unit}
-        </span>
-      ),
-    },
+    { key: 'unit', label: 'Unit', render: (r) => <span className="cell-mono" title={r.unit}>{r.unit}</span> },
     {
       key: 'active',
-      label: 'Active',
+      label: 'State',
       value: (r) => (r.active === 'failed' ? 0 : r.active === 'active' ? 1 : 2),
-      render: (r) => renderStateBadge(r.active),
+      render: (r) => <StatePill state={r.sub && r.sub !== r.active ? `${r.active} · ${r.sub}` : r.active} />,
     },
-    {
-      key: 'sub',
-      label: 'Substate',
-      render: (r) => renderStateBadge(r.sub),
-    },
-    {
-      key: 'load',
-      label: 'Load',
-      render: (r) => <span style={{ color: '#8B93A0', fontSize: 12 }}>{r.load}</span>,
-    },
-    {
-      key: 'description',
-      label: 'Description',
-      render: (r) => <span style={{ color: '#8B93A0', fontSize: 12 }}>{r.description || '—'}</span>,
-    },
+    ...(loadVaries ? [{ key: 'load', label: 'Load', render: (r) => <span className="cell-sub">{r.load}</span> }] : []),
+    { key: 'description', label: 'Description', render: (r) => <span className="inv-dim" title={r.description || ''}>{r.description || '—'}</span> },
   ];
 
   return (
     <>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, fontSize: 12 }}>
-        <span style={{ background: '#0D0E10', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8B93A0', fontWeight: 600 }}>
-          {rows.length} Total Units
-        </span>
-        <span style={{ background: 'rgba(76, 195, 138, 0.12)', border: '1px solid #3D444F', padding: '2px 8px', borderRadius: 5, color: '#4CC38A', fontWeight: 600 }}>
-          {active} Active
-        </span>
-        {failed > 0 ? (
-          <span style={{ background: 'rgba(229, 72, 77, 0.15)', border: '1px solid #E5484D', padding: '2px 8px', borderRadius: 5, color: '#E5484D', fontWeight: 600 }}>
-            {failed} Failed
-          </span>
-        ) : (
-          <span style={{ background: '#0D0E10', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8B93A0' }}>
-            0 Failed
-          </span>
-        )}
-      </div>
+      <p className="inv-summary">
+        {rows.length} units · {active} active · <span className={failed ? 'is-bad' : ''}>{failed} failed</span>
+      </p>
       <DataTable
         columns={cols}
         rows={rows}

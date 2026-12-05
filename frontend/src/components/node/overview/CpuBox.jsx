@@ -4,7 +4,7 @@ import { RANGES, processSummary, seriesToPoints, systemSummary } from '../../../
 import { formatPercent, formatNumber } from '../../../lib/format';
 
 // ------------------------------------------------------------------ [1] cpu
-function StackedCpuGraph({ points = [], range, height = 250 }) {
+function StackedCpuGraph({ points = [], range, height = 215, label }) {
   const wrap = useRef(null);
   const canvas = useRef(null);
   const [width, setWidth] = useState(300);
@@ -82,35 +82,27 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
     // Ensure sorted ascending by timestamp
     const sorted = [...points].sort((a, b) => a.t - b.t);
 
+    // The API reports total cpu_pct only, so the graph shows one series (no invented user/system split).
     for (let c = 0; c < cols; c += 1) {
       const colStart = tStart + (c / cols) * span;
       const colEnd = tStart + ((c + 1) / cols) * span;
       const colMid = (colStart + colEnd) / 2;
 
-      let sumV = 0;
-      let sumSys = 0;
-      let sumIowait = 0;
+      let sum = 0;
       let count = 0;
-
       for (let i = 0; i < sorted.length; i += 1) {
         const p = sorted[i];
         if (p.t >= colStart && p.t < colEnd) {
-          sumV += (p.v || 0);
-          sumSys += (typeof p.sys === 'number' ? p.sys : (p.v || 0) * 0.25);
-          sumIowait += (typeof p.iowait === 'number' ? p.iowait : 0);
+          sum += p.v || 0;
           count += 1;
         } else if (p.t >= colEnd) {
           break;
         }
       }
 
-      let pt = null;
+      let v = null;
       if (count > 0) {
-        pt = {
-          v: sumV / count,
-          sys: sumSys / count,
-          iowait: sumIowait / count,
-        };
+        v = sum / count;
       } else if (sorted.length > 0) {
         let low = 0;
         let high = sorted.length - 1;
@@ -119,46 +111,18 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
           if (sorted[mid].t < colMid) low = mid + 1;
           else high = mid - 1;
         }
-        const candidates = [];
-        if (high >= 0) candidates.push(sorted[high]);
-        if (low < sorted.length) candidates.push(sorted[low]);
-
+        const candidates = [sorted[high], sorted[low]].filter(Boolean);
         if (candidates.length > 0) {
-          const nearest = candidates.reduce((best, curr) =>
-            Math.abs(curr.t - colMid) < Math.abs(best.t - colMid) ? curr : best
-          );
-          if (Math.abs(nearest.t - colMid) <= expectedGapMs) {
-            pt = {
-              v: nearest.v || 0,
-              sys: typeof nearest.sys === 'number' ? nearest.sys : (nearest.v || 0) * 0.25,
-              iowait: typeof nearest.iowait === 'number' ? nearest.iowait : 0,
-            };
-          }
+          const nearest = candidates.reduce((best, curr) => (Math.abs(curr.t - colMid) < Math.abs(best.t - colMid) ? curr : best));
+          if (Math.abs(nearest.t - colMid) <= expectedGapMs) v = nearest.v || 0;
         }
       }
 
-      const totalV = pt ? Math.min(scaleMax, Math.max(0, pt.v || 0)) : 0;
-      const sysV = pt && typeof pt.sys === 'number' ? pt.sys : totalV * 0.25;
-      const iowaitV = pt && typeof pt.iowait === 'number' ? pt.iowait : 0;
-      const usrV = Math.max(0, totalV - sysV - iowaitV);
-
-      const totalFilled = totalV > 0 ? Math.max(1, Math.round((totalV / scaleMax) * totalRows)) : 0;
-      const usrFilled = usrV > 0 ? Math.round((usrV / scaleMax) * totalRows) : 0;
-      const sysFilled = sysV > 0 ? Math.round((sysV / scaleMax) * totalRows) : 0;
-
+      const total = v === null ? 0 : Math.min(scaleMax, Math.max(0, v));
+      const filled = total > 0 ? Math.max(1, Math.round((total / scaleMax) * totalRows)) : 0;
       for (let r = 0; r < totalRows; r += 1) {
         const y = TOP_OFFSET + totalRows * CELL - (r + 1) * CELL;
-        if (r < totalFilled) {
-          if (r < usrFilled) {
-            ctx.fillStyle = '#22c55e'; // User Space (emerald green)
-          } else if (r < usrFilled + sysFilled) {
-            ctx.fillStyle = '#06b6d4'; // Kernel / System (cyan / teal)
-          } else {
-            ctx.fillStyle = '#f59e0b'; // I/O Wait (amber)
-          }
-        } else {
-          ctx.fillStyle = '#0D0E10'; // Unfilled dot cell
-        }
+        ctx.fillStyle = r < filled ? '#4CC38A' : '#0D0E10';
         ctx.fillRect(GUTTER_W + c * CELL, y, dotW, dotH);
       }
     }
@@ -178,12 +142,9 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
 
   return (
     <div className="graph-wrap" ref={wrap} style={{ height, position: 'relative' }}>
-      <canvas ref={canvas} />
-      {/* Dedicated Y-Axis Labels Column inside Gutter */}
-      <div style={{ position: 'absolute', top: TOP_OFFSET, left: 0, width: GUTTER_W - 4, height: chartH, pointerEvents: 'none', fontFamily: 'JetBrains Mono, monospace' }}>
-        {ticks.map((tVal, idx) => {
-          const isMax = idx === ticks.length - 1;
-          const isMin = idx === 0;
+      <canvas ref={canvas} role="img" aria-label={label} />
+      <div aria-hidden="true" style={{ position: 'absolute', top: TOP_OFFSET, left: 0, width: GUTTER_W - 4, height: chartH, pointerEvents: 'none', fontFamily: 'JetBrains Mono, monospace' }}>
+        {ticks.map((tVal) => {
           const pct = (tVal / scaleMax) * 100;
           return (
             <span
@@ -193,9 +154,8 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
                 bottom: `${pct}%`,
                 right: 4,
                 transform: 'translateY(50%)',
-                color: isMax || isMin ? '#4CC38A' : '#8B93A0',
+                color: '#8B93A0',
                 fontSize: 12,
-                fontWeight: isMax || isMin ? 800 : 600,
               }}
             >
               {formatTick(tVal)}
@@ -203,8 +163,8 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
           );
         })}
       </div>
-      {/* Dedicated X-Axis Time Labels Row */}
       <div
+        aria-hidden="true"
         style={{
           position: 'absolute',
           bottom: 2,
@@ -262,8 +222,6 @@ export function CpuBox({ data, range, setRange }) {
     return combined.slice(0, 6);
   }, [proc.host, proc.apps]);
 
-  const maxAppCpu = useMemo(() => Math.max(1, ...topCpu.map((a) => a.cpu || 0)), [topCpu]);
-
   const coreCount = sys.cores || (sys.cpuCoresPct && sys.cpuCoresPct.length) || 0;
   const coresList = useMemo(() => {
     if (sys.cpuCoresPct && sys.cpuCoresPct.length > 0) {
@@ -272,118 +230,60 @@ export function CpuBox({ data, range, setRange }) {
     return [];
   }, [sys.cpuCoresPct]);
 
-  const coresLabel = coreCount > 0 ? ` (${coreCount} Cores)` : '';
-  const cpuHeaderTitle = sys.cpuModel ? `CPU • ${sys.cpuModel}${coresLabel}` : `CPU${coresLabel}`;
-
-  // Legend and time controls placed cleanly inline in Box controls
-  const controls = (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-      <Chips value={range.key} onChange={(k) => setRange(RANGES.find((r) => r.key === k))} options={RANGES.map((r) => ({ value: r.key, label: r.label }))} />
-      <div style={{ display: 'flex', gap: 12, fontSize: 12, fontWeight: 600, marginLeft: 6, }}>
-        <span style={{ color: '#4CC38A' }}>■ usr</span>
-        <span style={{ color: '#E8EAED' }}>■ sys</span>
-        <span style={{ color: '#F5A524' }}>■ iowait</span>
-      </div>
-    </div>
-  );
-
   const l1 = sys.load[0] !== undefined ? formatNumber(sys.load[0], 2) : '—';
   const l5 = sys.load[1] !== undefined ? formatNumber(sys.load[1], 2) : '—';
   const l15 = sys.load[2] !== undefined ? formatNumber(sys.load[2], 2) : '—';
+  const nowPct = sys.cpuPct != null ? formatPercent(sys.cpuPct, 0) : '—';
+  const span = range?.label || '10m';
+  const graphLabel = `CPU use over the last ${span}: now ${nowPct}, average ${formatPercent(avg, 0)}, peak ${formatPercent(peak, 0)}.`;
+  const model = [sys.cpuModel, coreCount > 0 ? `${coreCount} cores` : null].filter(Boolean).join(' · ');
 
   return (
     <Box
-      n={1}
-      title={cpuHeaderTitle}
-      controls={controls}
-      hot
+      title="CPU"
+      controls={<Chips value={range.key} onChange={(k) => setRange(RANGES.find((r) => r.key === k))} options={RANGES.map((r) => ({ value: r.key, label: r.label, title: `Show the last ${r.label}` }))} />}
+      right={model || null}
     >
-      <div className="cpu-split">
-        {/* Left Column (~50%): Stacked Main Timeline Graph */}
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between' }}>
-          {points.length === 0 ? (
-            <Empty>No data available</Empty>
-          ) : (
-            <StackedCpuGraph points={points} range={range} height={250} />
-          )}
+      <div className="ov-cpu">
+        <div className="ov-cpu-graph">
+          <dl className="ov-stats">
+            <div><dt>Now</dt><dd>{nowPct}</dd></div>
+            <div><dt>Average ({span})</dt><dd>{formatPercent(avg, 0)}</dd></div>
+            <div><dt>Peak ({span})</dt><dd>{formatPercent(peak, 0)}</dd></div>
+            <div><dt>Load 1 / 5 / 15 min</dt><dd>{l1} · {l5} · {l15}</dd></div>
+          </dl>
+          {points.length === 0 ? <Empty>No CPU history for this range yet.</Empty> : <StackedCpuGraph points={points} range={range} height={190} label={graphLabel} />}
         </div>
 
-        {/* Middle Column (~25%): Core Matrix Grid */}
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', background: 'rgba(13, 14, 16, 0.5)', border: '1px solid #1D2126', borderRadius: 8, padding: '10px 12px' }}>
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 8 }}>
-              CORES{coreCount > 0 ? ` (${coreCount})` : ''}
-            </div>
-            {coresList.length === 0 && <Empty>No data available</Empty>}
-            <div style={{ display: 'grid', gridTemplateColumns: coreCount > 8 ? 'repeat(2, 1fr)' : '1fr', gap: '4px 10px', maxHeight: 165, overflowY: 'auto', paddingRight: 2 }}>
+        <section className="ov-side" aria-labelledby="ov-cores-title">
+          <h3 id="ov-cores-title" className="ov-side-title">Per core</h3>
+          {coresList.length === 0 ? <Empty>No per-core data.</Empty> : (
+            <ul className={`ov-cores ${coresList.length > 8 ? 'is-two-col' : ''}`}>
               {coresList.map((c) => (
-                <div key={c.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', minWidth: 26, fontWeight: 600 }}>
-                    C{String(c.id).padStart(2, '0')}
-                  </span>
-                  <Meter pct={c.pct} tone="usage" style={{ height: 6, margin: '0 6px' }} />
-                  <span style={{ color: c.pct > 75 ? '#E5484D' : '#E8EAED', fontFamily: 'JetBrains Mono, monospace', fontSize: 12, minWidth: 32, textAlign: 'right', fontWeight: 600 }}>
-                    {Math.round(c.pct)}%
-                  </span>
-                </div>
+                <li key={c.id}>
+                  <span className="ov-key">Core {c.id}</span>
+                  <Meter pct={c.pct} tone="usage" label={`Core ${c.id}`} />
+                  <span className="ov-num">{Math.round(c.pct)}%</span>
+                </li>
               ))}
-            </div>
-          </div>
-          <div style={{ borderTop: '1px solid #1D2126', paddingTop: 8, marginTop: 8, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' }}>
-            <div style={{ color: '#8B93A0', display: 'flex', alignItems: 'center', gap: 6, width: '100%', marginBottom: 5 }}>
-              <span style={{ color: '#8B93A0', fontWeight: 600 }}>Load:</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, justifyContent: 'flex-end' }}>
-                <span style={{ color: '#E8EAED', fontWeight: 600 }}>
-                  {l1} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 12 }}>(1m)</span>
-                </span>
-                <span style={{ color: '#E8EAED', fontWeight: 600 }}>
-                  {l5} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 12 }}>(5m)</span>
-                </span>
-                <span style={{ color: '#E8EAED', fontWeight: 600 }}>
-                  {l15} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 12 }}>(15m)</span>
-                </span>
-              </div>
-            </div>
-            <div style={{ color: '#8B93A0', display: 'flex', justifyContent: 'space-between', width: '100%', flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
-              <span>Current: <span style={{ color: '#E8EAED', fontWeight: 600 }}>{sys.cpuPct != null ? formatPercent(sys.cpuPct, 0) : '—'}</span></span>
-              <span>Avg: <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatPercent(avg, 0)}</span></span>
-              <span>Max: <span style={{ color: '#F5A524', fontWeight: 600 }}>{formatPercent(peak, 0)}</span></span>
-            </div>
-          </div>
-        </div>
+            </ul>
+          )}
+        </section>
 
-        {/* Right Column (~25%): Top Apps by CPU */}
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', background: 'rgba(13, 14, 16, 0.5)', border: '1px solid #1D2126', borderRadius: 8, padding: '10px 12px' }}>
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 8 }}>
-              Top apps by CPU
-            </div>
-            {topCpu.length === 0 ? (
-              <Empty>No data available</Empty>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {topCpu.map((a) => {
-                  const pctVal = Math.min(100, Math.max(0, a.cpu || 0));
-                  return (
-                    <div key={a.name} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, width: '100%' }}>
-                      <span style={{ color: '#E8EAED', fontWeight: 600, width: 140, flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={a.name}>
-                        {a.name}
-                      </span>
-                      <div style={{ flex: 1, minWidth: 40 }}>
-                        <Meter pct={pctVal} tone="cool" style={{ height: 5 }} />
-                      </div>
-                      <span style={{ color: '#E8EAED', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, fontSize: 12, width: 46, textAlign: 'right', flexShrink: 0 }}>
-                        {a.cpu > 0 && a.cpu < 0.1 ? a.cpu.toFixed(2) : formatNumber(a.cpu, 1)}%
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+        <section className="ov-side" aria-labelledby="ov-topcpu-title">
+          <h3 id="ov-topcpu-title" className="ov-side-title">Top apps by CPU</h3>
+          {topCpu.length === 0 ? <Empty>No process data.</Empty> : (
+            <ul className="ov-list">
+              {topCpu.map((a) => (
+                <li key={a.name}>
+                  <span className="ov-name" title={a.name}>{a.name}</span>
+                  <span className="ov-num">{a.cpu > 0 && a.cpu < 0.1 ? a.cpu.toFixed(2) : formatNumber(a.cpu, 1)}%</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
     </Box>
   );
 }
-

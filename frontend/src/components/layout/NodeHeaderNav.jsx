@@ -1,4 +1,5 @@
-import React from 'react';
+import { ArrowLeft } from 'lucide-react';
+import { hostAddress, hostState } from '../fleet/hostList';
 
 const TABS = [
   { key: 'overview', label: 'Overview' },
@@ -6,60 +7,43 @@ const TABS = [
   { key: 'events', label: 'Alerts & events' },
   { key: 'logs', label: 'Logs' },
   { key: 'investigations', label: 'Investigations' },
-  { key: 'pcap', label: 'Network Evidence' },
+  { key: 'pcap', label: 'Network evidence' },
 ];
 
 // `picker` replaces the plain host name with a menu for switching host (Network Evidence).
 export default function NodeHeaderNav({ node, currentView, onViewChange, onBack, picker = null }) {
-  const rawAddr = node?.collector_url ? node.collector_url.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '';
-  const hostIp = rawAddr.endsWith(':20000') ? rawAddr.replace(':20000', '') : rawAddr;
+  const state = hostState(node);
 
   return (
     <div className="node-header-nav">
-      {/* Left: Back button + Hostname + IP */}
       <div className="node-header-identity">
         {onBack && (
-          <button
-            className="node-header-back"
-            onClick={onBack}
-            title="Return to Fleet Grid"
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="19" y1="12" x2="5" y2="12"></line>
-              <polyline points="12 19 5 12 12 5"></polyline>
-            </svg>
+          <button type="button" className="node-header-back" onClick={onBack} aria-label="Back" title="Back">
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
         )}
-        {picker || (
-          <span className="node-header-hostname">
-            {node?.hostname || 'Host Details'}
-          </span>
-        )}
-        {hostIp && (
-          <span className="node-header-address">
-            {hostIp}
-          </span>
-        )}
-        {node?.reachability && <span className={`node-header-reachability ${node.reachability}`}>{node.reachability}</span>}
+        {picker || <span className="node-header-hostname">{node?.hostname || 'Host details'}</span>}
+        {node?.collector_url && <span className="node-header-address">{hostAddress(node.collector_url)}</span>}
+        {node?.reachability && <span className={`host-status is-${state.tone}`}>{state.label}</span>}
       </div>
 
-      {/* Right: Quick Tab Navigation Buttons */}
-      <div className="node-header-tabs" role="tablist" aria-label="Host screens">
+      {/* These switch screens, so they are navigation links, not ARIA tabs. */}
+      <nav className="node-header-tabs" aria-label="Host screens">
         {TABS.map((tab) => {
           const isActive = currentView === tab.key;
           return (
             <button
+              type="button"
               key={tab.key}
               onClick={() => onViewChange(tab.key)}
               className={`node-header-tab ${isActive ? 'active' : ''}`}
-              role="tab"
-              aria-selected={isActive}
+              aria-current={isActive ? 'page' : undefined}
             >
               {tab.label}
             </button>
           );
         })}
-      </div>
+      </nav>
     </div>
   );
 }

@@ -8,12 +8,12 @@ export function Box({ n, title, controls, right, hot, className = '', style, chi
   return (
     <section className={`box ${hot ? 'hot' : ''} ${className}`} style={style}>
       <div className="box-title">
-        <span className="t-edge">┐</span>
+        <span className="t-edge" aria-hidden="true">┐</span>
         <span className="t-chip">
           {n !== undefined && n !== null && <sup>{n}</sup>}
           <span className="t-name">{title}</span>
         </span>
-        <span className="t-edge">┌</span>
+        <span className="t-edge" aria-hidden="true">┌</span>
         {controls && <span className="t-controls">{controls}</span>}
         <span className="t-line" />
         {right && <span className="t-right">{right}</span>}
@@ -66,25 +66,13 @@ export function Chips({ options, value, onChange }) {
           key={o.value}
           type="button"
           className={`chip-btn ${value === o.value ? 'on' : ''}`}
+          aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
-          title={o.title}
+          // Shortcut letters live in the tooltip, not as extra badges on every chip.
+          title={[o.title, o.hotkey && `Shortcut: ${o.hotkey.toUpperCase()}`].filter(Boolean).join(' · ') || undefined}
+          aria-keyshortcuts={o.hotkey || undefined}
           style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
         >
-          {o.hotkey && (
-            <span
-              style={{
-                fontSize: 12,
-                color: value === o.value ? '#1B1F24' : '#C9D0DA',
-                background: value === o.value ? '#4CC38A' : 'rgba(255,255,255,0.08)',
-                padding: '0 4px',
-                borderRadius: 3,
-                fontWeight: 600,
-                lineHeight: '13px',
-              }}
-            >
-              {o.hotkey}
-            </span>
-          )}
           <span>{o.label}</span>
         </button>
       ))}
@@ -251,7 +239,7 @@ function cmp(a, b) {
  * columns: [{ key, label, num?, value?(row) -> sortable, render?(row) -> node, search?: bool }]
  * Click a header to sort; `filter` does a case-insensitive substring match across searchable columns.
  */
-export function DataTable({ columns, rows, rowKey, filter = '', initialSort, limit = 400, onRowClick, selectedKey, empty = 'nothing to show' }) {
+export function DataTable({ columns, rows, rowKey, filter = '', initialSort, limit = 400, onRowClick, selectedKey, empty = 'Nothing to show.' }) {
   const [sort, setSort] = useState(initialSort || null);
 
   const view = useMemo(() => {
@@ -287,12 +275,25 @@ export function DataTable({ columns, rows, rowKey, filter = '', initialSort, lim
       <table className="tbl">
         <thead>
           <tr>
-            {columns.map((c) => (
-              <th key={c.key} className={`${c.num ? 'num' : ''} ${c.sortable === false ? '' : 'sortable'}`} onClick={() => toggle(c)}>
-                {c.label}
-                {sort && sort.key === c.key ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}
-              </th>
-            ))}
+            {columns.map((c) => {
+              const sorted = sort && sort.key === c.key ? sort.dir : null;
+              const canSort = c.sortable !== false && c.label;
+              return (
+                <th
+                  key={c.key}
+                  scope="col"
+                  className={`${c.num ? 'num' : ''} ${canSort ? 'sortable' : ''}`}
+                  aria-sort={sorted ? (sorted === 'asc' ? 'ascending' : 'descending') : undefined}
+                >
+                  {canSort ? (
+                    <button type="button" className="th-sort" onClick={() => toggle(c)}>
+                      {c.label}
+                      <span aria-hidden="true">{sorted ? (sorted === 'asc' ? ' ↑' : ' ↓') : ''}</span>
+                    </button>
+                  ) : c.label}
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>
@@ -302,6 +303,7 @@ export function DataTable({ columns, rows, rowKey, filter = '', initialSort, lim
               <tr
                 key={k}
                 tabIndex={onRowClick ? 0 : undefined}
+                aria-current={selectedKey !== undefined && selectedKey === k ? 'true' : undefined}
                 className={`${onRowClick ? 'click focus-visible:ring-1 focus-visible:ring-[#C6FF00]' : ''} ${selectedKey !== undefined && selectedKey === k ? 'sel' : ''}`}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
                 onKeyDown={onRowClick ? (e) => {
@@ -322,14 +324,18 @@ export function DataTable({ columns, rows, rowKey, filter = '', initialSort, lim
           })}
         </tbody>
       </table>
-      {view.length === 0 && <Empty>no rows match “{filter}”</Empty>}
-      {view.length > limit && <div className="tone-dim">showing {limit} of {view.length} — use the filter to narrow down</div>}
+      {view.length === 0 && <Empty>No rows match “{filter}”.</Empty>}
+      {view.length > limit && <div className="tone-dim">Showing {limit} of {view.length}. Use the filter to narrow the list.</div>}
     </>
   );
 }
 
 // ------------------------------------------------------------------ Toast
+// The live region stays mounted so screen readers announce each new message.
 export function Toast({ toast }) {
-  if (!toast) return null;
-  return <div className={`toast ${toast.error ? 'err' : ''}`}>{toast.text}</div>;
+  return (
+    <div role="status" aria-live="polite" aria-atomic="true">
+      {toast && <div className={`toast ${toast.error ? 'err' : ''}`}>{toast.text}</div>}
+    </div>
+  );
 }

@@ -2,7 +2,6 @@ import { useMemo } from 'react';
 import { DataTable, ErrorLine } from '../../ui/ui';
 import { agentData, listOf, ownerGap } from '../../../lib/metrics';
 import { formatCount } from '../../../lib/format';
-import { clickable } from '../../../lib/a11y';
 import { emptyMsg, renderStateBadge } from './shared';
 
 // Loopback and "any" addresses are this host itself, so there is nothing to look up.
@@ -31,45 +30,31 @@ export function Sockets({ latest, filter, onPivot }) {
       key: 'type',
       label: 'Proto',
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600, fontSize: 12 }}>
-          {r.type}
-        </span>
+<span className="cell-mono">{r.type}</span>
       ),
     },
     {
       key: 'local',
       label: 'Local address',
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
-          {r.local}
-        </span>
+<span className="cell-mono">{r.local}</span>
       ),
     },
     {
       key: 'remote',
       label: 'Remote address',
       render: (r) => {
-        const isPivotable = Boolean(r.remote_address) && !LOCAL_ONLY.test(r.remote_address);
+        const isPivotable = Boolean(r.remote_address) && !LOCAL_ONLY.test(r.remote_address) && onPivot;
+        if (!isPivotable) return <span className="inv-dim cell-mono">{r.remote}</span>;
         return (
-          <span
-            style={{
-              color: r.remote === '*' ? '#8B93A0' : isPivotable ? '#C6FF00' : '#8B93A0',
-              fontFamily: 'JetBrains Mono, monospace',
-              fontSize: 12,
-              cursor: isPivotable ? 'pointer' : 'default',
-              textDecoration: isPivotable ? 'underline' : 'none',
-              textUnderlineOffset: '3px',
-            }}
-            {...clickable((e) => {
-              if (isPivotable && onPivot) {
-                e.stopPropagation();
-                onPivot(r.remote_address, r.family === 'ipv6' ? 'IPv6' : 'IPv4');
-              }
-            })}
-            title={isPivotable ? 'Click to correlate in Pivot Forensic Drawer' : undefined}
+          <button
+            type="button"
+            className="inv-pivot"
+            onClick={(e) => { e.stopPropagation(); onPivot(r.remote_address, r.family === 'ipv6' ? 'IPv6' : 'IPv4'); }}
+            title="Look this address up across logs, alerts and captures"
           >
             {r.remote}
-          </span>
+          </button>
         );
       },
     },
@@ -94,9 +79,7 @@ export function Sockets({ latest, filter, onPivot }) {
       key: 'process',
       label: 'Process',
       render: (r) => (
-        <span style={{ color: '#4CC38A', fontWeight: 600 }}>
-          {r.process || '—'}
-        </span>
+<span className="cell-mono">{r.process || '—'}</span>
       ),
     },
   ];
@@ -104,16 +87,10 @@ export function Sockets({ latest, filter, onPivot }) {
 
   return (
     <>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10, fontSize: 12 }}>
-        <span style={{ background: '#0D0E10', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8B93A0', fontWeight: 600 }}>
-          {formatCount(rows.length)} Sockets{meta.truncated && Number.isFinite(meta.count) ? ` of ${formatCount(meta.count)} (list truncated)` : ''}
-        </span>
-        {by.slice(0, 5).map(([k, v]) => (
-          <span key={k} style={{ background: 'rgba(255, 255, 255, 0.03)', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8aa690', fontSize: 12 }}>
-            <span style={{ color: '#E8EAED', fontWeight: 600 }}>{k}</span>: {v}
-          </span>
-        ))}
-      </div>
+      <p className="inv-summary">
+        {formatCount(rows.length)} sockets{meta.truncated && Number.isFinite(meta.count) ? ` of ${formatCount(meta.count)} (list truncated)` : ''}
+        {by.slice(0, 5).map(([k, v]) => <span key={k}> · {v} {String(k).toLowerCase().replace(/_/g, ' ')}</span>)}
+      </p>
       {denied > 0 && (
         <ErrorLine warn>
           The collector could not read the open files of {formatCount(denied)} processes, so most sockets show “hidden” instead of their PID and process.

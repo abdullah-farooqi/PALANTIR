@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Filter, Layers, Search, Shield, Sliders, X } from 'lucide-react';
+import { Search, Sliders, X } from 'lucide-react';
 import { api } from '../../api';
 import { useDialog } from '../../hooks/useDialog';
 
@@ -40,6 +40,9 @@ export default function RuleMatrixModal({ isOpen, onClose, onToast }) {
     const matchesCat = categoryFilter === 'all' || r.category === categoryFilter;
     return matchesQ && matchesCat;
   });
+  // A description shared by several rules is said once above the table instead of on every row.
+  const noteCounts = filteredRules.reduce((acc, r) => { if (r.description) acc[r.description] = (acc[r.description] || 0) + 1; return acc; }, {});
+  const sharedNotes = Object.keys(noteCounts).filter((note) => noteCounts[note] > 1);
 
   return (
     <div
@@ -94,42 +97,48 @@ export default function RuleMatrixModal({ isOpen, onClose, onToast }) {
                 key={cat}
                 type="button"
                 onClick={() => setCategoryFilter(cat)}
-                className={`h-7 px-2.5 rounded transition-colors uppercase text-[11px] font-semibold ${
+                aria-pressed={categoryFilter === cat}
+                className={`h-7 px-2.5 rounded transition-colors text-xs font-semibold ${
                   categoryFilter === cat
                     ? 'bg-[#C6FF00] text-[#0A0B0D]'
                     : 'bg-[#14171B] border border-[#262B32] text-[#8B93A0] hover:text-[#E8EAED]'
                 }`}
               >
-                {cat}
+                {cat === 'all' ? 'All' : cat.charAt(0).toUpperCase() + cat.slice(1)}
               </button>
             ))}
           </div>
         </div>
 
         {/* Rules Table */}
-        <div className="flex-1 overflow-auto p-4" tabIndex={0}>
+        <div className="flex-1 overflow-auto p-4" tabIndex={0} aria-label="Detection rules">
+          {sharedNotes.length > 0 && (
+            <ul className="m-0 mb-3 pl-4 text-xs text-[#aab3bd] leading-relaxed list-disc">
+              {sharedNotes.map((note) => <li key={note}>{note}</li>)}
+            </ul>
+          )}
           <div className="bg-[#0A0B0D] border border-[#262B32] rounded overflow-hidden">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="h-8 bg-[#1B1F24] border-b border-[#262B32] text-[#8B93A0] font-mono text-[11px]">
-                  <th className="px-3 py-1">Rule Name</th>
-                  <th className="px-3 py-1">Category</th>
-                  <th className="px-3 py-1">Metric / Chart</th>
-                  <th className="px-3 py-1">Severity</th>
-                  <th className="px-3 py-1">Condition Threshold</th>
+                <tr className="h-8 bg-[#1B1F24] border-b border-[#262B32] text-[#8B93A0] font-mono text-xs">
+                  <th scope="col" className="px-3 py-1">Rule</th>
+                  <th scope="col" className="px-3 py-1">Category</th>
+                  <th scope="col" className="px-3 py-1">Metric</th>
+                  <th scope="col" className="px-3 py-1">Severity</th>
+                  <th scope="col" className="px-3 py-1">Fires when</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#262B32]/60 font-mono text-xs text-[#E8EAED]">
                 {loading ? (
                   <tr>
                     <td colSpan={5} className="text-center py-8 text-[#8B93A0]">
-                      Loading detection rule matrix…
+                      Loading detection rules…
                     </td>
                   </tr>
                 ) : filteredRules.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="text-center py-8 text-[#8B93A0]">
-                      No rules matched the filter criteria.
+                      No rule matches this search or category.
                     </td>
                   </tr>
                 ) : (
@@ -139,19 +148,19 @@ export default function RuleMatrixModal({ isOpen, onClose, onToast }) {
                       <tr key={r.id} className="h-9 hover:bg-[#1B1F24] transition-colors">
                         <td className="px-3 py-1.5 font-semibold text-[#E8EAED]">
                           <div>{r.name}</div>
-                          <div className="text-[11px] text-[#8B93A0] font-sans font-normal max-w-xs">
-                            {r.description}
-                          </div>
+                          {!sharedNotes.includes(r.description) && (
+                            <div className="text-xs text-[#8B93A0] font-sans font-normal max-w-xs">{r.description}</div>
+                          )}
                         </td>
-                        <td className="px-3 py-1.5 text-[11px] text-[#8B93A0]">{r.category}</td>
-                        <td className="px-3 py-1.5 text-[#C6FF00]">{r.chart}</td>
+                        <td className="px-3 py-1.5 text-xs text-[#8B93A0]">{r.category}</td>
+                        <td className="px-3 py-1.5 text-[#aab3bd]">{r.chart}</td>
                         <td className="px-3 py-1.5">
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                            className={`px-1.5 py-0.5 rounded text-xs font-bold ${
                               isCrit ? 'bg-[#E5484D]/20 text-[#FFA4A7]' : 'bg-[#F5A524]/20 text-[#F5A524]'
                             }`}
                           >
-                            {r.severity}
+                            {r.severity ? r.severity.charAt(0) + r.severity.slice(1).toLowerCase() : '—'}
                           </span>
                         </td>
                         <td className="px-3 py-1.5 text-[#E8EAED] font-bold">{r.condition}</td>

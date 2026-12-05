@@ -82,6 +82,12 @@ function Dashboard() {
     setScope('fleet');
     changeView('fleet');
   }, [changeView]);
+  // From Network Evidence back to one of the host's own tabs.
+  const openHostView = useCallback((hostId, nextView) => {
+    setSelectedId(hostId);
+    setScope('node');
+    changeView(nextView);
+  }, [changeView]);
   const goBackFromSettings = useCallback(() => {
     changeView(prevView || 'fleet');
   }, [changeView, prevView]);
@@ -165,13 +171,6 @@ function Dashboard() {
     setSelectedId(nodeId);
     setScope('node');
     changeView('overview');
-  }, [changeView]);
-
-  // From Network Evidence back to one of the host's own tabs.
-  const openHostView = useCallback((hostId, nextView) => {
-    setSelectedId(hostId);
-    setScope('node');
-    changeView(nextView);
   }, [changeView]);
 
   // ---- actions ----------------------------------------------------------------
@@ -283,7 +282,7 @@ function Dashboard() {
   } else if (view === 'pcap') {
     body = <EvidencePage nodeId={selectedId} fromHost={scope === 'node'} onOpenHost={openHostView} onBack={goBack} onOpenInvestigations={() => navigateShell('investigations')} refreshMs={refreshMs} onPivot={openPivot} />;
   } else if (view === 'agent') {
-    body = <AgentChatbotTab onToast={notify} />;
+    body = <AgentChatbotTab />;
   } else if (view === 'fleet') {
     body = (
       <FleetGridTab
@@ -339,6 +338,7 @@ function Dashboard() {
         refreshing={fleet.refreshing || nodeData.refreshing}
         onRefresh={refreshAll}
         node={node}
+        scope={scope}
         query={query}
         setQuery={setQuery}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
@@ -360,7 +360,7 @@ function Dashboard() {
         onTriggerIngest={async () => {
           try {
             const result = await api.triggerIngest();
-            notify(result.task_id ? `Telemetry ingest queued (${result.task_id})` : 'Telemetry ingest queued');
+            notify('Collecting all hosts now. New readings appear within a minute.');
             fleet.refresh();
           } catch (err) {
             notify(err.message, true);

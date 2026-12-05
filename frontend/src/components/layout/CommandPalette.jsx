@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useDialog } from '../../hooks/useDialog';
-import {
-  Activity, AlertTriangle, ArrowRight, CornerDownLeft, FileDown,
-  LayoutDashboard, Logs, Plus, Search, Server, Settings2, ShieldCheck,
-  Sparkles, X,
-} from 'lucide-react';
+import { Activity, AlertTriangle, CornerDownLeft, FileDown, LayoutDashboard, Logs, Plus, Search, Server, Settings2, ShieldCheck, Sparkles } from 'lucide-react';
 
 export default function CommandPalette({
   isOpen,
@@ -36,29 +32,29 @@ export default function CommandPalette({
 
   // Navigation commands
   const navCommands = [
-    { id: 'nav-fleet-overview', label: 'Go to Fleet Overview', group: 'Navigation', icon: LayoutDashboard, action: () => { onChangeView('fleet-overview'); onClose(); } },
-    { id: 'nav-hosts', label: 'Go to Hosts Fleet Grid / Table', group: 'Navigation', icon: Server, action: () => { onChangeView('fleet'); onClose(); } },
-    { id: 'nav-alerts', label: 'Go to Alerts & Events Triage', group: 'Navigation', icon: AlertTriangle, action: () => { onChangeView('events'); onClose(); } },
-    { id: 'nav-logs', label: 'Go to Live Fleet Logs', group: 'Navigation', icon: Logs, action: () => { onChangeView('logs'); onClose(); } },
-    { id: 'nav-investigations', label: 'Go to Security Investigations', group: 'Navigation', icon: ShieldCheck, action: () => { onChangeView('investigations'); onClose(); } },
-    { id: 'nav-pcap', label: 'Go to Network Evidence & PCAP', group: 'Navigation', icon: Activity, action: () => { onChangeView('pcap'); onClose(); } },
-    { id: 'nav-copilot', label: 'Go to Query Console (rule-based)', group: 'Navigation', icon: Sparkles, action: () => { onChangeView('agent'); onClose(); } },
-    { id: 'nav-settings', label: 'Go to System Settings', group: 'Navigation', icon: Settings2, action: () => { onChangeView('settings'); onClose(); } },
+    { id: 'nav-fleet-overview', label: 'Go to Fleet Overview', group: 'Page', icon: LayoutDashboard, action: () => { onChangeView('fleet-overview'); onClose(); } },
+    { id: 'nav-hosts', label: 'Go to Hosts', group: 'Page', icon: Server, action: () => { onChangeView('fleet'); onClose(); } },
+    { id: 'nav-alerts', label: 'Go to Alerts & Events', group: 'Page', icon: AlertTriangle, action: () => { onChangeView('events'); onClose(); } },
+    { id: 'nav-logs', label: 'Go to Logs', group: 'Page', icon: Logs, action: () => { onChangeView('logs'); onClose(); } },
+    { id: 'nav-investigations', label: 'Go to Investigations', group: 'Page', icon: ShieldCheck, action: () => { onChangeView('investigations'); onClose(); } },
+    { id: 'nav-pcap', label: 'Go to Network Evidence', group: 'Page', icon: Activity, action: () => { onChangeView('pcap'); onClose(); } },
+    { id: 'nav-copilot', label: 'Go to Query Console', group: 'Page', icon: Sparkles, action: () => { onChangeView('agent'); onClose(); } },
+    { id: 'nav-settings', label: 'Go to Settings', group: 'Page', icon: Settings2, action: () => { onChangeView('settings'); onClose(); } },
   ];
 
   // Actions commands
   const actionCommands = [
-    { id: 'act-add-node', label: 'Register New Host Node', group: 'Actions', icon: Plus, action: () => { onAddNode?.(); onClose(); } },
-    { id: 'act-ingest', label: 'Trigger Telemetry Ingest', group: 'Actions', icon: Activity, action: () => { onTriggerIngest?.(); onClose(); } },
-    { id: 'act-export', label: 'Export Fleet Alerts (STIX 2.1)', group: 'Actions', icon: FileDown, action: () => { onExportAlerts?.(); onClose(); } },
+    { id: 'act-add-node', label: 'Register a host', group: 'Action', icon: Plus, action: () => { onAddNode?.(); onClose(); } },
+    { id: 'act-ingest', label: 'Collect all hosts now', group: 'Action', icon: Activity, action: () => { onTriggerIngest?.(); onClose(); } },
+    { id: 'act-export', label: 'Export alerts as STIX 2.1', group: 'Action', icon: FileDown, action: () => { onExportAlerts?.(); onClose(); } },
   ];
 
   // Node commands
   const nodeCommands = nodes.map((node) => ({
     id: `node-${node.id}`,
-    label: `Jump to Host: ${node.hostname}`,
+    label: `Open host ${node.hostname}`,
     sub: `${node.collector_url || 'no-collector'} · OS: ${node.os_type || 'not reported'}`,
-    group: 'Hosts',
+    group: 'Host',
     icon: Server,
     action: () => {
       onSelectNode(node.id);
@@ -109,7 +105,7 @@ export default function CommandPalette({
             type="text"
             aria-label="Search commands and hosts"
             className="flex-1 bg-transparent border-none text-[#E8EAED] font-mono text-sm placeholder:text-[#8B93A0] focus:outline-none"
-            placeholder="Quick command or jump to host... (e.g. web-01, copilot, alerts)"
+            placeholder="Type a page, host or action"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -117,7 +113,7 @@ export default function CommandPalette({
             }}
             onKeyDown={handleInputKeyDown}
           />
-          <kbd className="px-1.5 py-0.5 text-[11px] font-mono bg-[#0A0B0D] border border-[#262B32] text-[#8B93A0] rounded">
+          <kbd className="px-1.5 py-0.5 text-xs font-mono bg-[#0A0B0D] border border-[#262B32] text-[#8B93A0] rounded">
             Esc
           </kbd>
         </div>
@@ -147,11 +143,11 @@ export default function CommandPalette({
                     <Icon size={15} className={isSelected ? 'text-[#C6FF00]' : 'text-[#8B93A0]'} />
                     <span className="font-medium truncate">{item.label}</span>
                     {item.sub && (
-                      <span className="text-[11px] font-mono text-[#8B93A0] truncate">({item.sub})</span>
+                      <span className="text-xs font-mono text-[#8B93A0] truncate">({item.sub})</span>
                     )}
                   </div>
                   <div className="flex items-center gap-2 text-[#8B93A0]">
-                    <span className="text-[11px] font-mono bg-[#0A0B0D] px-1.5 py-0.5 rounded border border-[#262B32]">
+                    <span className="text-xs font-mono bg-[#0A0B0D] px-1.5 py-0.5 rounded border border-[#262B32]">
                       {item.group}
                     </span>
                     {isSelected && <CornerDownLeft size={12} className="text-[#C6FF00]" />}
@@ -162,7 +158,7 @@ export default function CommandPalette({
           )}
         </div>
 
-        <div className="px-4 py-2 bg-[#0A0B0D] border-t border-[#262B32] flex items-center justify-between text-[11px] font-mono text-[#8B93A0]">
+        <div className="px-4 py-2 bg-[#0A0B0D] border-t border-[#262B32] flex items-center justify-between text-xs font-mono text-[#8B93A0]">
           <div className="flex items-center gap-3">
             <span>↑↓ Navigate</span>
             <span>↵ Select</span>

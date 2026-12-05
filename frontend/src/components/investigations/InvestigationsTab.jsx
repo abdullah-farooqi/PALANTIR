@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
-import { Badge, Box, Chips, DataTable, Empty, ErrorLine, Spinner } from '../ui/ui';
+import { Plus, Trash2 } from 'lucide-react';
+import { Badge, Box, Chips, DataTable, Empty, ErrorLine, Meter, Spinner } from '../ui/ui';
+import { hostAddress } from '../fleet/hostList';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
 import PipelineLinks from '../evidence/PipelineLinks';
 import DeleteInvestigationModal from '../modals/DeleteInvestigationModal';
 import { CAN_WRITE } from '../../lib/role';
 import { describeTrigger, severityTone, statusTone } from '../../lib/events';
 import { formatDateTime, formatDuration, formatRelative, formatNumber, formatBytes, scoreToPercent } from '../../lib/format';
-import { clickable } from '../../lib/a11y';
 
 function formatMetricValue(key, val) {
   if (val === null || val === undefined) return { label: key, value: '—' };
@@ -58,166 +59,68 @@ function formatMetricValue(key, val) {
   return { label, value: typeof val === 'number' ? formatNumber(val, 0) : String(val) };
 }
 
+const titleCase = (v) => (v ? String(v).charAt(0).toUpperCase() + String(v).slice(1).replace(/_/g, ' ') : '—');
+const triggerLabel = (inv) => titleCase(describeTrigger(inv));
+
+function Section({ title, children }) {
+  return (
+    <section className="invd-section">
+      <h3 className="inv-heading">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
 function Evidence({ inv }) {
   const out = inv.raw_output;
   if (!out || !out.evidence) return null;
   const ev = out.evidence;
+  const alerts = ev.active_alerts || [];
+  const anomalies = ev.recent_anomalies || [];
 
   return (
-    <div style={{ marginTop: 14 }}>
-      {/* Assessment banner */}
-      {out.assessment && (
-        <div
-          style={{
-            background: 'rgba(76, 195, 138, 0.08)',
-            border: '1px solid #262B32',
-            borderRadius: 6,
-            padding: '8px 12px',
-            color: '#8B93A0',
-            fontSize: 12,
-            marginBottom: 12,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-          }}
-        >
-          <span style={{ color: '#4CC38A', fontWeight: 600 }}>ASSESSMENT:</span>
-          <span style={{ color: '#fff', fontWeight: 600 }}>{out.assessment.result}</span>
-          {out.assessment.root_cause_inferred === false && (
-            <span style={{ color: '#8B93A0' }}>— telemetry evidence captured, no automated root cause inferred</span>
-          )}
-        </div>
-      )}
-
-      {/* Trigger info */}
-      {out.trigger && out.trigger.type !== 'manual' && (
-        <div
-          style={{
-            background: 'rgba(245, 158, 11, 0.08)',
-            border: '1px solid #785215',
-            borderRadius: 6,
-            padding: '8px 12px',
-            color: '#E8EAED',
-            fontSize: 12,
-            marginBottom: 14,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            flexWrap: 'wrap',
-          }}
-        >
-          <span style={{ color: '#F5A524', fontWeight: 600 }}>INCIDENT TRIGGER:</span>
-          <span>{out.trigger.type} #{out.trigger.id}</span>
-          {out.trigger.alert_name && (
-            <>
-              <b style={{ color: '#fff' }}>{out.trigger.alert_name}</b>
-              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{out.trigger.chart}</span>
-            </>
-          )}
-          {out.trigger.severity && <Badge tone={severityTone(out.trigger.severity)}>{out.trigger.severity}</Badge>}
-        </div>
-      )}
-
-      {/* Telemetry Evidence Grid */}
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 8 }}>
-        Telemetry evidence snapshot
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
-        {(ev.latest_metrics || []).map((m, i) => {
-          const metricEntries = Object.entries(m.metrics || {});
-          return (
-            <div
-              key={i}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 12,
-                padding: '7px 12px',
-                background: 'rgba(6, 12, 8, 0.5)',
-                border: '1px solid #1D2126',
-                borderRadius: 6,
-                flexWrap: 'wrap',
-                fontSize: 12,
-              }}
-            >
-              <span
-                style={{
-                  color: '#E8EAED',
-                  fontWeight: 600,
-                  minWidth: 110,
-                  fontFamily: 'JetBrains Mono, monospace',
-                }}
-              >
-                {m.category}
-              </span>
-              <div style={{ flex: 1, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-                {metricEntries.length > 0 ? (
-                  metricEntries.map(([k, v]) => {
-                    const formatted = formatMetricValue(k, v);
-                    return (
-                      <span
-                        key={k}
-                        style={{
-                          background: 'rgba(255, 255, 255, 0.03)',
-                          border: '1px solid #1B1F24',
-                          padding: '2px 8px',
-                          borderRadius: 5,
-                          fontSize: 12,
-                          fontFamily: 'JetBrains Mono, monospace',
-                        }}
-                      >
-                        <span style={{ color: '#8B93A0', marginRight: 4 }}>{formatted.label}:</span>
-                        <span style={{ color: '#4CC38A', fontWeight: 600 }}>
-                          {formatted.value}
-                        </span>
-                      </span>
-                    );
-                  })
-                ) : (
-                  <span style={{ color: '#8B93A0' }}>—</span>
-                )}
+    <>
+      <Section title="Telemetry at the time">
+        <div className="invd-metrics">
+          {(ev.latest_metrics || []).map((m, i) => {
+            const entries = Object.entries(m.metrics || {});
+            return (
+              <div key={i} className="invd-metric-group">
+                <span className="invd-metric-cat">{m.category === 'vms' ? 'Virtual machines' : titleCase(m.category)}</span>
+                {entries.length ? (
+                  <dl>
+                    {entries.map(([k, v]) => {
+                      const f = formatMetricValue(k, v);
+                      return <div key={k}><dt>{f.label}</dt><dd>{f.value}</dd></div>;
+                    })}
+                  </dl>
+                ) : <span className="inv-dim">No values</span>}
               </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Active alerts during incident */}
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 6 }}>
-        CONCURRENT ACTIVE ALERTS ({(ev.active_alerts || []).length})
-      </div>
-      {(ev.active_alerts || []).length === 0 ? (
-        <div style={{ color: '#8B93A0', fontSize: 12, marginBottom: 14 }}>No other active alerts recorded during incident window.</div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 14 }}>
-          {(ev.active_alerts || []).map((a) => (
-            <div key={a.id} className="row" style={{ gap: 8, fontSize: 12 }}>
-              <Badge tone={severityTone(a.severity)}>{a.severity}</Badge>
-              <b style={{ color: '#fff' }}>{a.alert_name}</b>
-              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{a.chart}</span>
-            </div>
-          ))}
+            );
+          })}
         </div>
-      )}
+      </Section>
 
-      {/* Recent anomalies */}
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 6 }}>
-        RECENT ANOMALOUS CONTEXTS ({(ev.recent_anomalies || []).length})
-      </div>
-      {(ev.recent_anomalies || []).length === 0 ? (
-        <div style={{ color: '#8B93A0', fontSize: 12 }}>No recent anomaly events in evaluation baseline.</div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {(ev.recent_anomalies || []).map((a) => (
-            <div key={a.id} className="row" style={{ gap: 8, fontSize: 12 }}>
-              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{formatDateTime(a.detected_at)}</span>
-              <Badge tone="purple">{Math.round(scoreToPercent(a.max_score))}%</Badge>
-              <span style={{ color: '#E8EAED' }}>{(a.contexts || []).join(', ')}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+      <Section title={`Other alerts firing (${alerts.length})`}>
+        {alerts.length === 0 ? <p className="inv-dim invd-none">None.</p> : (
+          <ul className="invd-list">
+            {alerts.map((a) => (
+              <li key={a.id}><Badge tone={severityTone(a.severity)}>{titleCase(String(a.severity || '').toLowerCase())}</Badge><b>{a.alert_name}</b><span className="cell-mono inv-dim">{a.chart}</span></li>
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      <Section title={`Recent anomalies (${anomalies.length})`}>
+        {anomalies.length === 0 ? <p className="inv-dim invd-none">None.</p> : (
+          <ul className="invd-list">
+            {anomalies.map((a) => (
+              <li key={a.id}><span className="cell-mono inv-dim">{formatDateTime(a.detected_at)}</span><Badge tone="purple">{Math.round(scoreToPercent(a.max_score))}%</Badge><span>{(a.contexts || []).join(', ')}</span></li>
+            ))}
+          </ul>
+        )}
+      </Section>
+    </>
   );
 }
 
@@ -225,6 +128,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState(null);
   const [creating, setCreating] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
 
   const params = { node_id: scope === 'node' && node ? node.id : '', status, limit: 100 };
   const key = JSON.stringify(params);
@@ -243,7 +147,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
     setCreating(true);
     try {
       const inv = await api.triggerInvestigation(node.id, 'manual');
-      onToast(`investigation #${inv.id} queued`);
+      onToast(`Investigation #${inv.id} started`);
       setSelected(inv.id);
       state.refresh();
     } catch (err) {
@@ -253,289 +157,121 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
     }
   }
 
-  const nodesList = (fleet && fleet.nodes) || [];
+  const nodesList = fleet?.data?.nodes || [];
   const getNodeName = (r) => {
     if (r.node_hostname) return r.node_hostname;
     const found = nodesList.find((n) => n.id === r.node_id);
     return found ? found.hostname : (r.node_id ? `#${r.node_id}` : '—');
   };
+  const statusLabel = (r) => (r.status === 'running' ? `Running ${r.progress}%` : titleCase(r.status));
 
   const cols = [
-    {
-      key: 'id',
-      label: 'ID',
-      num: true,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>#{r.id}</span>,
-    },
-    ...(scope === 'fleet' ? [{
-      key: 'host',
-      label: 'Host',
-      render: (r) => (
-        <span style={{ color: '#4CC38A', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
-          {getNodeName(r)}
-        </span>
-      ),
-    }] : []),
-    { key: 'status', label: 'Status', render: (r) => <Badge tone={statusTone(r.status)}>{r.status}</Badge> },
-    {
-      key: 'trigger',
-      label: 'Trigger',
-      value: (r) => describeTrigger(r),
-      render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600 }}>
-          {describeTrigger(r)}
-        </span>
-      ),
-    },
-    {
-      key: 'progress',
-      label: 'Progress',
-      num: true,
-      render: (r) => (
-        <span style={{ color: r.progress >= 100 ? '#4CC38A' : '#F5A524', fontWeight: 600 }}>
-          {r.progress}%
-        </span>
-      ),
-    },
-    {
-      key: 'queued_at',
-      label: 'Queued',
-      render: (r) => (
-        <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
-          {formatRelative(r.queued_at)}
-        </span>
-      ),
-    },
+    { key: 'id', label: 'ID', num: true, render: (r) => <span className="cell-mono">#{r.id}</span> },
+    ...(scope === 'fleet' ? [{ key: 'host', label: 'Host', value: getNodeName, render: (r) => getNodeName(r) }] : []),
+    { key: 'status', label: 'Status', render: (r) => <Badge tone={statusTone(r.status)}>{statusLabel(r)}</Badge> },
+    { key: 'trigger', label: 'Trigger', value: (r) => describeTrigger(r), render: (r) => triggerLabel(r) },
+    { key: 'queued_at', label: 'Started', render: (r) => <span className="inv-dim" title={formatDateTime(r.queued_at)}>{formatRelative(r.queued_at)}</span> },
   ];
 
-  const [pendingDelete, setPendingDelete] = useState(null);
-  const [deleting, setDeleting] = useState(false);
-
-  async function handleConfirmDelete() {
-    if (!pendingDelete) return;
-    setDeleting(true);
-    const targetId = pendingDelete.id;
-    try {
-      await api.deleteInvestigation(targetId);
-      onToast(`Investigation #${targetId} deleted`);
-      setPendingDelete(null);
-      if (selected === targetId) setSelected(null);
-      state.refresh();
-    } catch (err) {
-      onToast(`Failed to delete investigation #${targetId}: ${err.message}`, true);
-    } finally {
-      setDeleting(false);
-    }
-  }
+  const hostName = current ? (current.node_hostname || (node ? node.hostname : `Host #${current.node_id}`)) : '';
+  const out = current?.raw_output;
 
   return (
     <>
       {scope === 'node' && node && <NodeHeaderNav node={node} currentView="investigations" onViewChange={onChangeView} onBack={onBack} />}
 
-      <div className="two-col investigation-layout" style={{ alignItems: 'stretch' }}>
-        {/* Left Box: Investigations List */}
-        <Box
-          n={5}
-          title="Investigations"
-          hot
-          controls={
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <select
-                aria-label="Filter investigations by status"
-                className="in"
-                style={{
-                  background: '#0A0B0D',
-                  border: '1px solid #1B1F24',
-                  borderRadius: 6,
-                  padding: '2px 8px',
-                  fontSize: 12,
-                  color: '#E8EAED',
-                  outline: 'none',
-                  fontFamily: 'JetBrains Mono, monospace',
-                }}
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
-              >
-                {['', 'queued', 'running', 'complete', 'failed'].map((s) => (
-                  <option key={s} value={s}>
-                    {s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ') : 'Any status'}
-                  </option>
-                ))}
-              </select>
-              <Chips
-                value={scope}
-                onChange={setScope}
-                options={[...(node ? [{ value: 'node', label: 'This node' }] : []), { value: 'fleet', label: 'Fleet' }]}
-              />
-              {CAN_WRITE && (
-                <button
-                  className="btn sm primary"
-                  onClick={create}
-                  disabled={creating || !node}
-                  style={{ padding: '3px 10px', fontSize: 12 }}
-                >
-                  {creating ? 'queuing…' : '+ Trigger Investigation'}
-                </button>
-              )}
-            </div>
-          }
-          right={
-            <span
-              style={{
-                background: 'rgba(20, 23, 27, 0.8)',
-                border: '1px solid #262B32',
-                borderRadius: 5,
-                padding: '2px 8px',
-                color: '#4CC38A',
-                fontWeight: 600,
-                fontSize: 12,
-              }}
-            >
-              {items.length} JOBS{fast ? ' • LIVE' : ''}
+      <div className="evt-toolbar">
+        <div className="ev-filters">
+          <label className="hosts-sort">
+            <span>Status</span>
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              {['', 'queued', 'running', 'complete', 'failed'].map((s) => <option key={s} value={s}>{s ? titleCase(s) : 'Any'}</option>)}
+            </select>
+          </label>
+          {node && (
+            <span className="ev-group" role="group" aria-label="Hosts">
+              <span className="ev-group-label">Host</span>
+              <Chips value={scope} onChange={setScope} options={[{ value: 'node', label: node.hostname }, { value: 'fleet', label: 'All hosts' }]} />
             </span>
-          }
+          )}
+        </div>
+        {CAN_WRITE && node && (
+          <button type="button" className="ev-primary" onClick={create} disabled={creating} title={`Collect evidence from ${node.hostname} now`}>
+            <Plus size={14} aria-hidden="true" /> {creating ? 'Starting…' : 'Start investigation'}
+          </button>
+        )}
+      </div>
+
+      <div className="invx-layout">
+        <Box
+          title="Investigations"
+          right={<span className="evt-count" role="status">{items.length} {items.length === 1 ? 'investigation' : 'investigations'}{fast ? ' · updating' : ''}</span>}
         >
           {state.error && <ErrorLine>{state.error}</ErrorLine>}
           {state.loading && !state.data ? (
-            <Empty><Spinner /> loading jobs…</Empty>
+            <Empty><Spinner /> Loading investigations…</Empty>
           ) : (
-            <div className="box-scroll" style={{ maxHeight: 'calc(100vh - 210px)' }}>
-              <DataTable
-                columns={cols}
-                rows={items}
-                rowKey={(r) => r.id}
-                onRowClick={(r) => setSelected(r.id)}
-                selectedKey={selected}
-                initialSort={{ key: 'id', dir: 'desc' }}
-                empty="No investigations yet. Alerts and anomalies trigger one automatically."
-              />
-            </div>
+            <div className="evt-table"><DataTable
+              columns={cols}
+              rows={items}
+              rowKey={(r) => r.id}
+              onRowClick={(r) => setSelected(r.id)}
+              selectedKey={selected}
+              initialSort={{ key: 'id', dir: 'desc' }}
+              empty={status ? 'No investigations with this status.' : 'No investigations yet. Warning and critical alerts start one automatically.'}
+            /></div>
           )}
         </Box>
 
-        {/* Right Box: Selected Job Details */}
         <Box
-          n={null}
-          title={current ? `INCIDENT INVESTIGATION #${current.id}` : 'JOB DETAILS'}
-          right={current ? <Badge tone={statusTone(current.status)}>{current.status}</Badge> : ''}
+          title={current ? `Investigation #${current.id}` : 'Investigation'}
+          right={current ? <Badge tone={statusTone(current.status)}>{statusLabel(current)}</Badge> : ''}
         >
           {!current ? (
-            <Empty>Select an investigation to view incident evidence.</Empty>
+            <Empty>Select an investigation in the list to see its evidence.</Empty>
           ) : (
-            <div className="box-scroll" style={{ maxHeight: 'calc(100vh - 210px)' }}>
-              <PipelineLinks key={current.id} investigation={current} refreshMs={refreshMs} />
-              <div className="investigation-summary-detail">
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                  gap: 10,
-                  marginBottom: 12,
-                  background: 'rgba(6, 12, 8, 0.6)',
-                  border: '1px solid #1D2126',
-                  borderRadius: 8,
-                  padding: '12px 14px',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Target host</div>
-                  <div
-                    style={{
-                      color: '#E8EAED',
-                      fontWeight: 600,
-                      fontSize: 13,
-                      marginTop: 2,
-                      fontFamily: 'JetBrains Mono, monospace',
-                      cursor: onPivot ? 'pointer' : 'default',
-                      textDecoration: onPivot ? 'underline' : 'none',
-                      textUnderlineOffset: '3px',
-                    }}
-                    {...clickable(() => {
-                      const target = current.node_hostname || (node ? node.hostname : '');
-                      if (target && onPivot) onPivot(target, 'Domain');
-                    })}
-                    title={onPivot ? 'Correlate in Pivot Forensic Drawer' : undefined}
-                  >
-                    {current.node_hostname || (node ? node.hostname : `Node #${current.node_id}`)}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Host IP / endpoint</div>
-                  <div style={{ color: '#F5A524', fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
-                    {current.node_ip || (node && node.collector_url ? node.collector_url.replace(/^https?:\/\//, '').replace(/:\d+.*$/, '') : '—')}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Trigger</div>
-                  <div style={{ color: '#fff', fontWeight: 600, fontSize: 13, marginTop: 2 }}>{describeTrigger(current)}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Job ID</div>
-                  <div style={{ color: '#E8EAED', fontSize: 12, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
-                    {current.job_id ? current.job_id.slice(0, 16) + '…' : '—'}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Queued at</div>
-                  <div style={{ color: '#E8EAED', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.queued_at)}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Completed at</div>
-                  <div style={{ color: '#E8EAED', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.completed_at)}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Queue delay</div>
-                  <div style={{ color: '#4CC38A', fontWeight: 600, fontSize: 12, marginTop: 2 }}>
-                    {current.queue_delay_ms === null || current.queue_delay_ms === undefined ? '—' : formatDuration(current.queue_delay_ms)}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Progress</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                    <div className="pbar" style={{ width: 80 }}>
-                      <i style={{ width: `${current.progress}%`, background: current.status === 'failed' ? 'var(--red)' : '#4CC38A' }} />
-                    </div>
-                    <span style={{ color: '#fff', fontWeight: 600, fontSize: 12 }}>{current.progress}%</span>
-                  </div>
-                </div>
-              </div>
-
+            <div className="invd">
               {current.error_code && <ErrorLine>{current.error_code}: {current.error_message}</ErrorLine>}
-              {current.summary && (
-                <div style={{ fontSize: 12.5, color: '#E8EAED', lineHeight: 1.5, margin: '8px 0' }}>
-                  {current.summary}
-                </div>
+              {current.summary && <p className="invd-summary">{current.summary}</p>}
+              {out?.assessment && (
+                <p className="invd-assess">
+                  <b>Result:</b> {titleCase(out.assessment.result)}
+                  {out.assessment.root_cause_inferred === false && <span className="inv-dim"> · evidence collected, no root cause was inferred automatically</span>}
+                </p>
               )}
+
+              <dl className="invd-facts">
+                <div><dt>Host</dt><dd>{onPivot ? <button type="button" className="ev-host" title="Look this host up across logs, alerts and captures" onClick={() => onPivot(hostName, 'Domain')}>{hostName}</button> : hostName}</dd></div>
+                <div><dt>Address</dt><dd className="cell-mono">{current.node_ip || (node ? hostAddress(node.collector_url) : '—')}</dd></div>
+                <div><dt>Trigger</dt><dd>
+                  {triggerLabel(current)}
+                  {out?.trigger?.alert_name && <> · <b>{out.trigger.alert_name}</b> <span className="cell-mono inv-dim">{out.trigger.chart}</span></>}
+                  {out?.trigger?.severity && <> <Badge tone={severityTone(out.trigger.severity)}>{titleCase(String(out.trigger.severity).toLowerCase())}</Badge></>}
+                </dd></div>
+                <div><dt>Started</dt><dd>{formatDateTime(current.queued_at)}</dd></div>
+                <div><dt>Finished</dt><dd>{current.completed_at ? formatDateTime(current.completed_at) : '—'}</dd></div>
+                <div><dt>Waited in queue</dt><dd>{current.queue_delay_ms == null ? '—' : formatDuration(current.queue_delay_ms)}</dd></div>
+                {current.status !== 'complete' && <div><dt>Progress</dt><dd className="invd-progress"><Meter pct={current.progress} label="Progress" /> {current.progress}%</dd></div>}
+                <div><dt>Job ID</dt><dd className="cell-mono clip" title={current.job_id || ''}>{current.job_id || '—'}</dd></div>
+              </dl>
+
+              <Section title="Network evidence">
+                <PipelineLinks key={current.id} investigation={current} refreshMs={refreshMs} />
+              </Section>
+
               <Evidence inv={current} />
 
               {current.raw_output && (
-                <details style={{ marginTop: 14 }}>
-                  <summary style={{ color: '#8B93A0', fontSize: 12, cursor: 'pointer', userSelect: 'none' }}>
-                    ▸ View Raw JSON Evidence
-                  </summary>
-                  <pre className="pre" style={{ marginTop: 6, maxHeight: 250, fontSize: 12 }}>
-                    {JSON.stringify(current.raw_output, null, 2)}
-                  </pre>
+                <details className="invd-raw">
+                  <summary>Raw evidence (JSON)</summary>
+                  <pre className="pre">{JSON.stringify(current.raw_output, null, 2)}</pre>
                 </details>
               )}
-              </div>
 
-              {/* Bottom Right Actions */}
               {CAN_WRITE && (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 24, paddingTop: 14, borderTop: '1px solid #1D2126' }}>
-                  <button
-                    type="button"
-                    onClick={() => setPendingDelete(current)}
-                    className="btn-quiet-danger"
-                    title="Permanently delete this investigation"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="3 6 5 6 21 6"/>
-                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                      <line x1="10" y1="11" x2="10" y2="17"/>
-                      <line x1="14" y1="11" x2="14" y2="17"/>
-                    </svg>
-                    <span>Delete Investigation</span>
+                <div className="invd-foot">
+                  <button type="button" onClick={() => setPendingDelete(current)} className="btn-quiet-danger">
+                    <Trash2 size={14} aria-hidden="true" /> Delete investigation
                   </button>
                 </div>
               )}
@@ -548,7 +284,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
         isOpen={Boolean(pendingDelete)}
         onClose={() => setPendingDelete(null)}
         investigation={pendingDelete}
-        hostname={pendingDelete ? (pendingDelete.node_hostname || (fleet?.data?.nodes || []).find((n) => n.id === pendingDelete.node_id)?.hostname) : undefined}
+        hostname={pendingDelete ? (pendingDelete.node_hostname || nodesList.find((n) => n.id === pendingDelete.node_id)?.hostname) : undefined}
         onSuccess={(deletedId) => {
           if (selected === deletedId) setSelected(null);
           state.refresh();

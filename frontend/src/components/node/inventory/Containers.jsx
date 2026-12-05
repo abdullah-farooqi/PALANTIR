@@ -37,7 +37,7 @@ export function Containers({ latest, filter, overrideOf, onActionContainer, onVi
 
   const cols = [
     {
-      key: 'name', label: 'Container',
+      key: 'name', label: 'Container', value: (r) => `${r.namespace || ''}/${r.name} ${r.command || ''} ${(r.networks || []).join(' ')}`,
       render: (r) => (
         <>
           <span className="cell-mono" style={{ fontWeight: 600 }} title={[r.command, r.networks?.length ? `network: ${r.networks.join(', ')}` : ''].filter(Boolean).join('\n')}>{r.namespace ? `${r.namespace}/` : ''}{r.name}</span>
@@ -105,10 +105,10 @@ export function Containers({ latest, filter, overrideOf, onActionContainer, onVi
     <>
       <SourceBadges sources={containerSources(latest)} />
       {rows.length > 0 && (
-        <div className="inv-summary">
+        <div className="inv-tally">
           <span><strong className="ok">{running}</strong> running</span>
           <span><strong>{rows.length - running}</strong> stopped</span>
-          <div className="ev-subtabs inv-filter" role="group" aria-label="Show containers">
+          <div className="ev-subtabs inv-tally-end" role="group" aria-label="Show containers">
             {FILTERS.map(([key, label]) => <button key={key} type="button" className={`chip-btn ${show === key ? 'on' : ''}`} aria-pressed={show === key} onClick={() => setShow(key)}>{label}</button>)}
           </div>
         </div>

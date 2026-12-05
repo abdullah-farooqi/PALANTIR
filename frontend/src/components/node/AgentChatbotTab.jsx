@@ -6,95 +6,100 @@ import { formatDateTime } from '../../lib/format';
 import { consoleBadge } from '../../lib/a11y';
 import { Badge, Box, Empty, ErrorLine } from '../ui/ui';
 
-export default function AgentChatbotTab({ onToast }) {
+export default function AgentChatbotTab() {
   const presetState = usePolling(() => api.getCopilotPresets(), [], 0, true);
   const presets = presetState.data?.presets || [];
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState([]);
 
+  const [error, setError] = useState('');
+
   async function runQuery(promptText) {
     const prompt = promptText.trim();
     if (!prompt || loading) return;
     setLoading(true);
+    setError('');
     try {
       const answer = await api.queryCopilot(prompt);
-      setMessages((prev) => [...prev, { prompt, answer }]);
+      setMessages((prev) => [{ prompt, answer }, ...prev]);
       setInputText('');
     } catch (err) {
-      onToast?.(err.message || 'Query failed', true);
+      // The question stays in the box so it can be fixed and sent again.
+      setError(`“${prompt}” could not be answered: ${err.message || 'the query failed'}.`);
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="flex flex-col gap-4 text-[#E8EAED]">
-      <section className="bg-[#14171B] border border-[#262B32] p-4 rounded-[4px]">
-        <h1 className="font-mono font-bold text-sm m-0">Analysis query console</h1>
-        <p className="text-xs text-[#8B93A0] mt-2 mb-0">
-          {presetState.data?.engine === 'llm_routed_sql'
-            ? `A language model (${presetState.data.model}) reads your question only to choose a query. Your typed question is sent to its configured endpoint; stored data is not. `
-            : 'Rule-based, not an AI model. Keywords in your question select the query, and nothing is sent to external services. '}
-          Every answer comes from a fixed, read-only database query over stored alerts and PCAP analysis results.
-        </p>
+    <div className="fleet-grid-wrapper qc-page">
+      <section className="fleet-page-heading">
+        <div>
+          <h1>Query Console</h1>
+          <p>
+            Ask about stored alerts and capture results in plain words. Every answer comes from a fixed, read-only database query.{' '}
+            {presetState.data?.engine === 'llm_routed_sql'
+              ? `A language model (${presetState.data.model}) only picks the query: your question is sent to it, your stored data is not.`
+              : 'Keywords in your question pick the query; nothing is sent to an outside service.'}
+          </p>
+        </div>
       </section>
 
-      {presetState.error && <ErrorLine>{presetState.error}</ErrorLine>}
-      <div className="flex flex-wrap gap-2">
-        {presets.map((preset) => (
-          <button key={preset.id} type="button" className="btn sm" disabled={loading} onClick={() => runQuery(preset.prompt)} style={{ minHeight: 40 }}>
-            {preset.label}
-          </button>
-        ))}
-      </div>
-
-      <Box title="Results">
-        <div className="flex flex-col gap-3" aria-live="polite">
-          {messages.length === 0 && !loading && <Empty>Choose a preset or ask about alerts, IOCs, CVE matches or PCAP findings.</Empty>}
-          {messages.map(({ prompt, answer }, index) => (
-            <article key={index} className="border border-[#262B32] rounded p-3 text-xs bg-[#0A0B0D]">
-              <div className="font-mono text-[#C6FF00] mb-2">&gt; {prompt}</div>
-              <p className="leading-relaxed mt-0">{answer.narrative}</p>
-              {answer.matches?.length > 0 && (
-                <ul className="font-mono pl-4">
-                  {answer.matches.map((match) => (
-                    <li key={match.id}>{match.label}{match.detail ? ` · ${match.detail}` : ''}</li>
-                  ))}
-                </ul>
-              )}
-              <div className="flex flex-wrap items-center gap-2 text-[#8B93A0]">
-                <Badge tone={consoleBadge(answer.diagnostic_badge).tone}>{consoleBadge(answer.diagnostic_badge).label}</Badge>
-                <span>{answer.diagnostic_observation}</span>
-                <span>· host {answer.target_host}</span>
-                <span>· routed by {answer.engine === 'llm_routed_sql' ? answer.model : 'keywords'}</span>
-                <span>· tables: {answer.evidence_sources?.join(', ') || 'none read'}</span>
-                <span>· {formatDateTime(answer.timestamp)}</span>
-              </div>
-            </article>
-          ))}
-          {loading && <div className="text-xs text-[#8B93A0] font-mono flex items-center gap-2"><RefreshCw size={14} className="animate-spin" /> Querying stored results…</div>}
-        </div>
-      </Box>
-
-      <form
-        className="flex gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          runQuery(inputText);
-        }}
-      >
+      <form className="qc-form" onSubmit={(e) => { e.preventDefault(); runQuery(inputText); }}>
+        <label htmlFor="qc-input" className="sr-only">Question</label>
         <input
-          aria-label="Question"
+          id="qc-input"
+          type="search"
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           placeholder="e.g. show CVE matches, or an IP address, domain or hash"
-          className="flex-1 h-10 px-3 bg-[#14171B] border border-[#262B32] rounded text-xs font-mono focus:border-[#C6FF00] focus:outline-none"
+          aria-describedby={error ? 'qc-error' : undefined}
+          aria-invalid={error ? true : undefined}
         />
-        <button type="submit" className="btn sm" disabled={loading || !inputText.trim()} style={{ minHeight: 40, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <Send size={13} /> Run query
+        <button type="submit" className="ev-primary" disabled={loading || !inputText.trim()}>
+          <Send size={13} aria-hidden="true" /> {loading ? 'Asking…' : 'Ask'}
         </button>
       </form>
+      {error && <p id="qc-error" className="qc-error" role="alert">{error}</p>}
+
+      {presetState.error && <ErrorLine>Suggestions could not be loaded: {presetState.error}</ErrorLine>}
+      {presets.length > 0 && (
+        <div className="qc-presets">
+          <span className="ev-group-label">Try</span>
+          {presets.map((preset) => (
+            <button key={preset.id} type="button" className="ev-action" disabled={loading} onClick={() => runQuery(preset.prompt)}>{preset.label}</button>
+          ))}
+        </div>
+      )}
+
+      <Box title="Answers" right={messages.length > 0 && <button type="button" className="ev-action" onClick={() => setMessages([])}>Clear</button>}>
+        <div className="qc-answers" aria-live="polite">
+          {loading && <p className="pv-note"><RefreshCw size={14} className="animate-spin" aria-hidden="true" /> Searching stored results…</p>}
+          {messages.length === 0 && !loading && <Empty>Answers appear here, newest first. Pick a suggestion above or type a question.</Empty>}
+          {messages.map(({ prompt, answer }, index) => {
+            const badge = consoleBadge(answer.diagnostic_badge);
+            return (
+              <article key={messages.length - index} className="qc-answer">
+                <h2 className="qc-q">{prompt}</h2>
+                <p className="qc-a">{answer.narrative}</p>
+                {answer.matches?.length > 0 && (
+                  <ul className="qc-matches">
+                    {answer.matches.map((match) => <li key={match.id}>{match.label}{match.detail ? <span className="inv-dim"> · {match.detail}</span> : null}</li>)}
+                  </ul>
+                )}
+                <p className="qc-meta">
+                  <Badge tone={badge.tone}>{badge.label}</Badge>
+                  {answer.diagnostic_observation && <span>{answer.diagnostic_observation}</span>}
+                </p>
+                <p className="qc-meta inv-dim">
+                  Host {answer.target_host} · picked by {answer.engine === 'llm_routed_sql' ? answer.model : 'keywords'} · read {answer.evidence_sources?.join(', ') || 'no tables'} · {formatDateTime(answer.timestamp)}
+                </p>
+              </article>
+            );
+          })}
+        </div>
+      </Box>
     </div>
   );
 }

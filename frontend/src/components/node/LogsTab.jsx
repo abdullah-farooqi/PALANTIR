@@ -83,31 +83,34 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
     <>
       {scope === 'node' && node && <NodeHeaderNav node={node} currentView="logs" onViewChange={onChangeView} onBack={onBack} />}
 
+      <div className="log-filters" role="search" aria-label="Filter logs">
+        <label className="lf-field lf-grow"><span>Search</span><input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Words in the message" /></label>
+        <label className="lf-field"><span>Service</span><input value={service} onChange={(e) => setService(e.target.value)} placeholder="e.g. sshd" /></label>
+        <label className="lf-field"><span>Source</span><input value={source} onChange={(e) => setSource(e.target.value.trim())} placeholder="e.g. journald" /></label>
+        <label className="lf-field"><span>Severity</span>
+          <select value={severity} onChange={(e) => setSeverity(e.target.value)}>{SEVERITIES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}</select>
+        </label>
+        <label className="lf-field"><span>Time</span>
+          <select value={range} onChange={(e) => setRange(e.target.value)}>{RANGES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}</select>
+        </label>
+        {node && (
+          <span className="ev-group lf-scope" role="group" aria-label="Hosts">
+            <span className="ev-group-label">Host</span>
+            <Chips value={scope} onChange={setScope} options={[{ value: 'node', label: node.hostname }, { value: 'fleet', label: 'All hosts' }]} />
+          </span>
+        )}
+        {(q || service || source || severity || range !== '1h') && <button type="button" className="ev-action" onClick={() => { setQ(''); setService(''); setSource(''); setSeverity(''); setRange('1h'); }}>Reset filters</button>}
+      </div>
+
       <Box
-        n={4}
-        title="System logs"
-        hot
-        controls={
-          <div className="log-toolbar">
-            <input className="log-input" style={{ width: 200 }} aria-label="Search log messages" placeholder="Search messages" value={q} onChange={(e) => setQ(e.target.value)} />
-            <input className="log-input" style={{ width: 130 }} aria-label="Filter logs by service" placeholder="Service" value={service} onChange={(e) => setService(e.target.value)} />
-            <input className="log-input" style={{ width: 110 }} aria-label="Filter logs by source" placeholder="Source" value={source} onChange={(e) => setSource(e.target.value.trim())} />
-            <select className="log-input" aria-label="Filter by severity" value={severity} onChange={(e) => setSeverity(e.target.value)}>
-              {SEVERITIES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-            </select>
-            <select className="log-input" aria-label="Time range" value={range} onChange={(e) => setRange(e.target.value)}>
-              {RANGES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
-            </select>
-            <Chips value={scope} onChange={setScope} options={[...(node ? [{ value: 'node', label: 'This node' }] : []), { value: 'fleet', label: 'Fleet' }]} />
-            <button type="button" className="row-action" onClick={() => setPaused(!paused)} aria-pressed={paused}>
-              {paused ? <Play size={14} strokeWidth={1.5} aria-hidden="true" /> : <Pause size={14} strokeWidth={1.5} aria-hidden="true" />}
-              <span>{paused ? 'Resume' : 'Pause'}</span>
-            </button>
-          </div>
-        }
+        title="Log lines"
         right={
-          <span className="cell-mono" style={{ color: '#8B93A0' }}>
-            {paused ? 'Paused · ' : 'Live · '}{all.length}{hasMore ? '+' : ''} lines · kept {first.data ? first.data.retention_days : '?'} days
+          <span className="log-status">
+            <span role="status">{paused ? 'Paused' : 'Live'} · {all.length}{hasMore ? '+' : ''} lines · kept {first.data ? first.data.retention_days : '?'} days</span>
+            <button type="button" className="ev-action" onClick={() => setPaused(!paused)} aria-pressed={paused}>
+              {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+              {paused ? 'Resume' : 'Pause'}
+            </button>
           </span>
         }
       >
@@ -129,11 +132,11 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
             <table className="tbl log-table">
               <thead>
                 <tr>
-                  <th style={{ width: 92 }}>Time</th>
-                  <th style={{ width: 92 }}>Level</th>
-                  {fleet && <th style={{ width: 130 }}>Host</th>}
-                  <th style={{ width: 200 }}>Service</th>
-                  <th>Message</th>
+                  <th scope="col" style={{ width: 92 }}>Time</th>
+                  <th scope="col" style={{ width: 92 }}>Level</th>
+                  {fleet && <th scope="col" style={{ width: 130 }}>Host</th>}
+                  <th scope="col" style={{ width: 200 }}>Service</th>
+                  <th scope="col">Message</th>
                 </tr>
               </thead>
               <tbody>
@@ -141,7 +144,7 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                   const tone = logTone(e.severity);
                   const expanded = open === e.id;
                   return (
-                    <tr key={e.id} className={`log-row ${tone}`} onClick={() => toggle(e.id)}>
+                    <tr key={e.id} className={`log-row ${tone}`} onClick={(ev) => { if (!ev.target.closest('.log-fields') && !window.getSelection()?.toString()) toggle(e.id); }}>
                       <td className="cell-mono" title={formatDateTime(e.event_at)}>
                         <button type="button" className="cell-button" aria-expanded={expanded} aria-label={`${expanded ? 'Hide' : 'Show'} details of the ${e.severity || ''} log line at ${formatTime(e.event_at)}`} onClick={(ev) => { ev.stopPropagation(); toggle(e.id); }}>
                           {expanded ? <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" /> : <ChevronRight size={12} strokeWidth={1.5} aria-hidden="true" />}
@@ -154,10 +157,10 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                         <span className="cell-mono clip" title={e.service || ''} style={{ maxWidth: 190 }}>{e.service || '—'}{e.pid ? <span style={{ color: '#8B93A0' }}>[{e.pid}]</span> : null}</span>
                         <span className="cell-sub">{e.source}</span>
                       </td>
-                      <td className="log-msg">
+                      <td className={expanded ? "log-msg is-open" : "log-msg"}>
                         {e.message}
                         {expanded && (
-                          <div className="log-fields" onClick={(ev) => ev.stopPropagation()}>
+                          <div className="log-fields">
                             <dl>
                               <dt>Host</dt><dd>{e.hostname || '—'}</dd>
                               <dt>Source</dt><dd>{e.source || '—'}</dd>

@@ -9,7 +9,7 @@ export default function PipelineLinks({ investigation, refreshMs }) {
   return (
     <section aria-label="Evidence pipeline" style={{ marginBottom: 12 }}>
       <div style={{ color: '#8B93A0', fontSize: 12, marginBottom: 4 }}>
-        Evidence pipeline{p.evidence.length > 1 ? ` · newest of ${p.evidence.length} captures` : ''} · open a stage to check it
+        {p.evidence.length > 1 ? `Newest of ${p.evidence.length} captures. ` : ''}Select a stage to open it in Network Evidence.
       </div>
       <StageStepper compact stages={p.stages} hrefFor={(stage) => evidenceHash({ host: investigation.node_id, evidence, stage })} />
     </section>

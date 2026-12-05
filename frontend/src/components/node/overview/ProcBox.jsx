@@ -61,9 +61,9 @@ const renderStateBadge = (stateStr) => {
 const cpuText = (cpu) => (cpu === null || cpu === undefined ? '—' : `${cpu > 0 && cpu < 0.1 ? cpu.toFixed(2) : formatNumber(cpu, 1)}%`);
 
 export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
-  const proc = useMemo(() => processSummary(data.latest), [data.latest]);
   // A process the host has just confirmed it terminated leaves the list at once, not at the next collection.
   const recent = useRecentChanges();
+  const proc = useMemo(() => processSummary(data.latest), [data.latest]);
   const [mode, setMode] = useState('tree');
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState(new Set());
@@ -279,83 +279,34 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
 
   return (
     <Box
-      n={5}
-      title="Process table"
+      title="Processes"
       controls={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Chips
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: 'tree', label: 'tree', title: 'Parent and child processes, like Process Hacker' },
-              { value: 'host', label: 'host', title: 'Flat process list from the PALANTIR host collector, sortable' },
-            ]}
-          />
-          <input
-            className="in"
-            style={{
-              width: 140,
-              background: '#0A0B0D',
-              border: '1px solid #1B1F24',
-              borderRadius: 6,
-              padding: '2px 8px',
-              fontSize: 12,
-              color: '#E8EAED',
-              outline: 'none',
-              fontFamily: 'JetBrains Mono, monospace',
-            }}
-            aria-label="Filter processes"
-                placeholder="filter..."
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-        </div>
+        <Chips
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'tree', label: 'Tree', title: 'Parent and child processes' },
+            { value: 'host', label: 'List', title: 'Flat list, sortable by any column' },
+          ]}
+        />
       }
       right={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span
-            style={{
-              background: 'rgba(20, 23, 27, 0.8)',
-              border: '1px solid #262B32',
-              borderRadius: 4,
-              padding: '1px 7px',
-              fontSize: 12,
-              fontWeight: 600,
-              color: '#4CC38A',
-            }}
-          >
-            Tasks: {displayRows.length}/{totalProcCount}
-          </span>
-          <span
-            style={{
-              background: oomKillsCount > 0 ? 'rgba(229, 72, 77, 0.15)' : 'rgba(16, 18, 21, 0.6)',
-              border: oomKillsCount > 0 ? '1px solid #E5484D' : '1px solid #21262D',
-              borderRadius: 4,
-              padding: '1px 7px',
-              fontSize: 12,
-              fontWeight: 600,
-              color: oomKillsCount > 0 ? '#E5484D' : '#8B93A0',
-            }}
-          >
-            OOM Kills: {oomKillsCount}
-          </span>
-        </div>
+        <span className="ov-proc-meta">
+          {totalProcCount} processes
+          {oomKillsCount > 0 && <span className="ov-proc-oom" title="Processes the kernel ended because memory ran out"> · {oomKillsCount} out-of-memory kills</span>}
+        </span>
       }
       className="a-proc"
     >
-      <div
-        className="box-scroll"
-        style={{
-          flex: 1,
-          maxHeight: 540,
-          border: '1px solid #1D2126',
-          borderRadius: 8,
-          background: 'rgba(6, 12, 8, 0.6)',
-          overflowY: 'auto',
-          marginTop: 4,
-          paddingBottom: 10,
-        }}
-      >
+      <input
+        type="search"
+        className="in ov-proc-filter"
+        aria-label="Filter processes by name or command"
+        placeholder="Filter by name or command"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+      />
+      <div className="box-scroll ov-proc-scroll">
         <DataTable
           key={mode}
           columns={mode === 'host' ? hostCols : treeCols}
@@ -363,7 +314,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
           rowKey={(r) => `${r.pid}`}
           filter={filter}
           initialSort={mode === 'host' ? { key: 'cpu', dir: 'desc' } : null}
-          empty="No data available"
+          empty={filter ? `No process matches "${filter}".` : 'No process list from this host yet.'}
         />
       </div>
 

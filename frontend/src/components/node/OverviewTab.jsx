@@ -18,15 +18,11 @@ export default function OverviewTab({ node, state, range, setRange, onBack, onCh
         onViewChange={onChangeView}
         onBack={onBack}
       />
-      {state.error && <ErrorLine warn>refresh failed: {state.error}</ErrorLine>}
-      <div className="grid-overview" style={{ marginTop: 6 }}>
+      {state.error && <ErrorLine warn>Refresh failed: {state.error}. Showing the last reading.</ErrorLine>}
+      <div className="grid-overview">
         <div className="a-cpu"><CpuBox data={data} range={range} setRange={setRange} /></div>
-        <div className="a-mem">
-          <div className="two-col" style={{ gap: 14 }}>
-            <MemBox data={data} />
-            <DisksBox data={data} nodeId={node?.id} />
-          </div>
-        </div>
+        <div className="a-mem"><MemBox data={data} /></div>
+        <div className="a-disk"><DisksBox data={data} nodeId={node?.id} /></div>
         <div className="a-net"><NetBox data={data} /></div>
         <ProcBox data={data} nodeId={node?.id} onToast={onToast} onRefresh={onRefresh} updatedAt={state.updatedAt} />
       </div>

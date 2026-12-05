@@ -1,12 +1,12 @@
-import { useRecentChanges } from '../../hooks/useRecentChanges';
 import { useEffect, useRef, useState } from 'react';
-import { Box, Chips, Empty, ErrorLine } from '../ui/ui';
+import { Chips, Empty, ErrorLine } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
 import { api } from '../../api';
 import ContainerRestartModal from '../modals/ContainerRestartModal';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import { containerFacts, vmFacts } from '../../lib/a11y';
 import { useDialog } from '../../hooks/useDialog';
+import { useRecentChanges } from '../../hooks/useRecentChanges';
 import VmStopModal from '../modals/VmStopModal';
 import { Capabilities } from './inventory/Capabilities';
 import { Containers } from './inventory/Containers';
@@ -151,6 +151,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
   if (state.loading && !state.data) return <Empty><span className="spinner" /> loading telemetry…</Empty>;
   if (!state.data) return <ErrorLine>{state.error || 'No data'}</ErrorLine>;
   if (!latest) return <ErrorLine>{(state.data.errors && state.data.errors.latest) || 'No telemetry returned'}</ErrorLine>;
+  const sectionLabel = (SECTIONS.find((x) => x.value === section) || SECTIONS[0]).label;
   const rawCaps = (node && node.capabilities) || {};
   const caps = (rawCaps && typeof rawCaps === 'object' && rawCaps.capabilities) ? rawCaps.capabilities : rawCaps;
 
@@ -163,75 +164,46 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
         onBack={onBack}
       />
 
-      {/* Main Panel Box */}
-      <Box
-        n={3}
-        title="System inventory"
-        hot
-        controls={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Chips value={section} onChange={setSection} options={SECTIONS} />
-            {section !== 'caps' && (
-              <input
-                className="in"
-                style={{
-                  width: 160,
-                  background: '#0A0B0D',
-                  border: '1px solid #1B1F24',
-                  borderRadius: 6,
-                  padding: '2px 8px',
-                  fontSize: 12,
-                  color: '#E8EAED',
-                  outline: 'none',
-                  fontFamily: 'JetBrains Mono, monospace',
-                }}
-                aria-label="Filter inventory records"
-                placeholder="filter records..."
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              />
-            )}
-          </div>
-        }
-      >
-        <div
-          className="box-scroll"
-          style={{
-            maxHeight: 'calc(100vh - 210px)',
-            border: '1px solid #1D2126',
-            borderRadius: 8,
-            background: 'rgba(6, 12, 8, 0.6)',
-            padding: '12px 14px',
-            overflowY: 'auto',
-            marginTop: 4,
-          }}
-        >
-          {section === 'services' && <Services latest={latest} filter={filter} />}
-          {section === 'containers' && (
-            <Containers
-              latest={latest}
-              filter={filter}
-              overrideOf={(id) => recent.current(id, state.updatedAt)}
-              onActionContainer={(act) => setPendingContainerAction(act)}
-              onViewLogs={handleOpenLogs}
-            />
+      <div className="inv-toolbar">
+        <Chips value={section} onChange={(v) => { setSection(v); setFilter(''); }} options={SECTIONS} />
+        {section !== 'caps' && (
+          <input
+            type="search"
+            className="in inv-filter"
+            aria-label={`Filter ${sectionLabel.toLowerCase()}`}
+            placeholder={`Filter ${sectionLabel.toLowerCase()}…`}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        )}
+      </div>
+
+      <section className="box inv-box" aria-label={sectionLabel}>
+        {section === 'services' && <Services latest={latest} filter={filter} />}
+        {section === 'containers' && (
+          <Containers
+            latest={latest}
+            filter={filter}
+            overrideOf={(id) => recent.current(id, state.updatedAt)}
+            onActionContainer={(act) => setPendingContainerAction(act)}
+            onViewLogs={handleOpenLogs}
+          />
           )}
-          {section === 'vms' && (
-            <Vms
-              latest={latest}
-              filter={filter}
-              overrideOf={(id) => recent.current(id, state.updatedAt)}
-              onActionVm={(act) => {
-                setPendingVmAction(act);
-                setForceVm(false);
-              }}
-            />
+        {section === 'vms' && (
+          <Vms
+            latest={latest}
+            filter={filter}
+            overrideOf={(id) => recent.current(id, state.updatedAt)}
+            onActionVm={(act) => {
+              setPendingVmAction(act);
+              setForceVm(false);
+            }}
+          />
           )}
-          {section === 'sockets' && <Sockets latest={latest} filter={filter} onPivot={onPivot} />}
-          {section === 'storage' && <Storage latest={latest} filter={filter} />}
-          {section === 'caps' && <Capabilities caps={caps} />}
-        </div>
-      </Box>
+        {section === 'sockets' && <Sockets latest={latest} filter={filter} onPivot={onPivot} />}
+        {section === 'storage' && <Storage latest={latest} filter={filter} />}
+        {section === 'caps' && <Capabilities caps={caps} />}
+      </section>
 
       {/* Dedicated Container Restart Modal matching Stitch specification */}
       {pendingContainerAction && pendingContainerAction.action === 'restart' && (
@@ -347,7 +319,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 </svg>
                 <div>
                   <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#fff', fontFamily: 'JetBrains Mono, monospace' }}>
-                    CONTAINER LOGS: {logContainer.name || logContainer.id}
+                    Logs: {logContainer.name || logContainer.id}
                   </h3>
                   <div style={{ fontSize: 12, color: '#8B93A0', marginTop: 2 }}>
                     Image: <span style={{ color: '#8B93A0' }}>{logContainer.image || '—'}</span> &bull; Runtime: <span style={{ color: '#E8EAED' }}>{logContainer.runtime || 'not reported'}</span>
@@ -369,6 +341,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   cursor: 'pointer',
                 }}
                 title="Close logs"
+                aria-label="Close logs"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <line x1="18" y1="6" x2="6" y2="18" />
@@ -393,11 +366,12 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 12, color: '#8B93A0', fontWeight: 600 }}>TAIL:</span>
+                <span style={{ fontSize: 12, color: '#8B93A0', fontWeight: 600 }}>Last lines:</span>
                 {[50, 100, 200, 500].map((t) => (
                   <button
                     key={t}
                     type="button"
+                    aria-pressed={logTail === t}
                     onClick={() => {
                       setLogTail(t);
                       fetchContainerLogs(logContainer, t);
@@ -422,6 +396,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 <button
                   type="button"
                   onClick={() => setLogWrap(!logWrap)}
+                  aria-pressed={logWrap}
                   style={{
                     background: logWrap ? 'rgba(76, 195, 138, 0.12)' : 'transparent',
                     border: `1px solid ${logWrap ? '#3D444F' : '#1B1F24'}`,
@@ -434,7 +409,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   }}
                   title="Toggle text wrapping"
                 >
-                  {logWrap ? 'Wrap: On' : 'Wrap: Off'}
+                  Wrap lines
                 </button>
 
                 <button
@@ -512,7 +487,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
             >
               {logLoading && !logData && (
                 <div style={{ color: '#8B93A0', padding: '16px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="spinner" /> Streaming container logs…
+                  <span className="spinner" /> Loading container logs…
                 </div>
               )}
               {logError && (
@@ -521,7 +496,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 </div>
               )}
               {!logLoading && !logError && !logData && (
-                <div style={{ color: '#566e5d' }}>(no output produced by container)</div>
+                <div style={{ color: '#8B93A0' }}>The container has not written any log output.</div>
               )}
               {logData && (
                 <pre

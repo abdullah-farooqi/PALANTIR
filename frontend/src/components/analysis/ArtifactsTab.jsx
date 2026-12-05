@@ -51,7 +51,7 @@ export default function ArtifactsTab({ EMPTY_HINTS, collectionItems, defangActiv
                           onChange={(e) => setDefangActive(e.target.checked)}
                           style={{ accentColor: '#C6FF00' }}
                         />
-                        <span>Defanged display (<span style={{ color: '#C6FF00' }}>hxxp://</span> / <span style={{ color: '#C6FF00' }}>[.]</span>)</span>
+                        <span>Show in safe form (hxxp://example[.]com)</span>
                       </label>
                     </div>
                   </div>

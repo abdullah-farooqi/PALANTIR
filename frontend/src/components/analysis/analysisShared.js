@@ -1,12 +1,11 @@
 import { formatDateTime } from '../../lib/format';
-import Connections from './Connections';
 
 export const COLLECTIONS = [
   { key: 'http', label: 'HTTP & Files' },
   { key: 'connections', label: 'Connections' },
   { key: 'artifacts', label: 'Artifacts', count: 'artifact_count' },
   { key: 'cve_matches', label: 'CVE matches', count: 'cve_match_count' },
-  { key: 'iocs', label: 'IOCs', count: 'ioc_count' },
+  { key: 'iocs', label: 'Indicators', count: 'ioc_count' },
   { key: 'sessions', label: 'Sessions', count: 'session_count' },
   { key: 'flows', label: 'All flows', count: 'flow_count' },
 ];
@@ -18,7 +17,7 @@ export const SELECT_STYLE = {
   borderRadius: 4,
   background: '#101215',
   color: '#dce0e4',
-  font: "11px 'JetBrains Mono', monospace",
+  font: "12px 'JetBrains Mono', monospace",
 };
 
 export function stamp(value) {

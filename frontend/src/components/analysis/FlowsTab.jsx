@@ -1,4 +1,4 @@
-import { Filter, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { formatBytes, formatNumber } from '../../lib/format';
 import { formatSpan } from '../../lib/analysis';
 import { Empty } from '../ui/ui';

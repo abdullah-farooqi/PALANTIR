@@ -110,7 +110,7 @@ export default function ArtifactQuarantineModal({
             </div>
             <div>
               <div style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#E5484D', }}>
-                Hazard Artifact Quarantine · Frame 02
+                Possibly unsafe file
               </div>
               <h2 id="artifact-modal-title" style={{ margin: 0, fontSize: 16, fontWeight: 600, color: '#FFFFFF' }}>
                 Download extracted artifact
@@ -147,7 +147,7 @@ export default function ArtifactQuarantineModal({
             <AlertTriangle size={18} style={{ color: '#E5484D', flexShrink: 0, marginTop: 1 }} />
             <div>
               <span style={{ fontWeight: 600, display: 'block', marginBottom: 2, color: '#FFFFFF' }}>
-                Quarantine Warning
+                Handle with care
               </span>
               This file was extracted from captured network traffic and may be malicious. Do not open it on a production machine or without sandbox isolation.
             </div>
@@ -201,7 +201,7 @@ export default function ArtifactQuarantineModal({
                   }}
                 >
                   {copiedSha ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedSha ? 'COPIED' : 'COPY HASH'}</span>
+                  <span>{copiedSha ? 'Copied' : 'Copy hash'}</span>
                 </button>
               </div>
               <div style={{ background: '#1F2022', padding: '6px 8px', borderRadius: 4, border: '1px solid #262B32', fontSize: 12, color: '#E8EAED', wordBreak: 'break-all', userSelect: 'all' }}>

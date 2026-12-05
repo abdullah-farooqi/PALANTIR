@@ -1,26 +1,35 @@
 import { useEffect, useState } from 'react';
-import {
-  Activity, AlertTriangle, ArrowLeft, Check, Copy, ExternalLink,
-  Eye, FileText, Filter, Globe, Hash, Layers, Lock, Network,
-  RefreshCw, Shield, ShieldAlert, Terminal, X,
-} from 'lucide-react';
+import { ArrowLeft, Check, Copy, Filter, X } from 'lucide-react';
 import { api } from '../../api';
 import { useDialog } from '../../hooks/useDialog';
-import { clickable } from '../../lib/a11y';
+import { formatDateTime } from '../../lib/format';
+import { Spinner } from '../ui/ui';
 
-export default function PivotForensicDrawer({
-  isOpen,
-  onClose,
-  initialQuery = '',
-  initialType = '',
-  onFilterAllViews,
-  onToast,
-}) {
+// Mirrors the server rules: CRITICAL = high-severity CVE match, WARNING = CVE or threat-intel hit,
+// NEUTRAL = allowlisted or private address, INFO = nothing known against it.
+const LEVEL = {
+  CRITICAL: { label: 'High risk', tone: 'bad' },
+  WARNING: { label: 'Suspicious', tone: 'warn' },
+  NEUTRAL: { label: 'Expected', tone: 'ok' },
+  INFO: { label: 'No threat found', tone: 'neutral' },
+};
+
+function Section({ title, count, children }) {
+  return (
+    <section className="pv-section">
+      <h3>{title}{count !== undefined && <span className="pv-count">{count}</span>}</h3>
+      {children}
+    </section>
+  );
+}
+
+export default function PivotForensicDrawer({ isOpen, onClose, initialQuery = '', initialType = '', onFilterAllViews, onToast }) {
   const [history, setHistory] = useState([]);
   const [current, setCurrent] = useState({ query: '', type: '' });
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   const [data, setData] = useState(null);
-  const [copiedType, setCopiedType] = useState(null);
+  const [copied, setCopied] = useState(null);
 
   useEffect(() => {
     if (isOpen && initialQuery) {
@@ -34,26 +43,26 @@ export default function PivotForensicDrawer({
   async function fetchPivot(q, type) {
     if (!q) return;
     setLoading(true);
+    setError('');
     setData(null);
     try {
-      const res = await api.getPivotForensics(q, type);
-      setData(res);
+      setData(await api.getPivotForensics(q, type));
     } catch (err) {
-      onToast?.(err.message || 'Failed to fetch pivot forensics', true);
+      setError(err.message || 'The lookup failed.');
     } finally {
       setLoading(false);
     }
   }
 
-  function handleDrillDown(nextQuery, nextType) {
+  function drillDown(nextQuery, nextType) {
     if (!nextQuery || nextQuery === current.query) return;
     setHistory((prev) => [...prev, current]);
-    const nextItem = { query: nextQuery, type: nextType };
-    setCurrent(nextItem);
-    fetchPivot(nextItem.query, nextItem.type);
+    const next = { query: nextQuery, type: nextType };
+    setCurrent(next);
+    fetchPivot(next.query, next.type);
   }
 
-  function handleBack() {
+  function goBack() {
     if (history.length === 0) return;
     const prev = history[history.length - 1];
     setHistory((h) => h.slice(0, -1));
@@ -61,314 +70,142 @@ export default function PivotForensicDrawer({
     fetchPivot(prev.query, prev.type);
   }
 
-  function copyText(text, label) {
-    navigator.clipboard.writeText(text);
-    setCopiedType(label);
-    setTimeout(() => setCopiedType(null), 1500);
-    onToast?.(`Copied ${label} to clipboard`);
+  async function copyText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      setTimeout(() => setCopied(null), 1500);
+      onToast?.(`Copied ${label} value`);
+    } catch {
+      onToast?.('Could not copy. Select the value and copy it by hand.', true);
+    }
   }
 
   const dialogRef = useDialog(isOpen, onClose);
-
   if (!isOpen) return null;
 
   const defanged = data?.defanged || current.query;
   const original = data?.query || current.query;
-  const threatLevel = data?.threat_level || 'UNKNOWN';
-  const isCritical = threatLevel === 'CRITICAL';
-  const isSuspicious = threatLevel === 'WARNING';
+  const type = data?.type || current.type || 'Indicator';
+  const level = LEVEL[data?.threat_level] || { label: 'Not rated', tone: 'off' };
+  const flows = data?.flows || [];
+  const peer = (flow) => (flow.dst?.split(':')[0] !== current.query ? flow.dst : flow.src)?.split(':')[0];
 
   return (
     <>
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-[#0A0B0D]/70 backdrop-blur-[2px] z-40 transition-opacity"
-        onClick={onClose}
-      />
+      {/* Mouse convenience only; Escape and the Close button are the accessible ways out. */}
+      <div className="pv-backdrop" aria-hidden="true" onClick={onClose} />
 
-      {/* Slide-over Drawer (540px wide) */}
-      <aside
-        className="fixed top-12 right-0 bottom-0 w-[540px] max-w-[95vw] bg-[#14171B] border-l border-[#262B32] shadow-2xl z-50 flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-200 select-none text-[#E8EAED]"
-        ref={dialogRef}
-        aria-label="Indicator pivot"
-        role="dialog"
-        aria-modal="true"
-      >
-        {/* Header & Traversal Breadcrumbs */}
-        <div className="flex flex-col border-b border-[#262B32] bg-[#1B1F24]">
-          {/* Breadcrumb Traversal Bar */}
-          <div className="h-10 px-4 flex items-center justify-between border-b border-[#262B32]/60 bg-[#0A0B0D] font-mono text-xs">
-            <div className="flex items-center gap-2 text-[#8B93A0]">
-              {history.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleBack}
-                  className="flex items-center gap-1 text-[#E8EAED] hover:text-[#C6FF00] px-1.5 py-0.5 rounded bg-[#14171B] border border-[#262B32]"
-                >
-                  <ArrowLeft size={12} />
-                  <span>Back</span>
-                </button>
-              )}
-              <span className="text-[#C6FF00] font-semibold truncate max-w-[140px]">
-                {data?.type || current.type || 'Entity'} ({defanged})
-              </span>
-            </div>
-            <div className="flex items-center gap-2 text-[11px]">
-              <span className="text-[#8B93A0] ">DEPTH: {history.length + 1}</span>
-              <span className="text-[#262B32]" aria-hidden="true">•</span>
-              <span className="text-[#C6FF00] font-mono">Pivot forensics</span>
-            </div>
+      <aside className="pv-drawer" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="pv-title">
+        <header className="pv-head">
+          <div className="pv-top">
+            {history.length > 0 ? (
+              <button type="button" className="ev-action" onClick={goBack}>
+                <ArrowLeft size={14} aria-hidden="true" /> Back to {history[history.length - 1].query}
+              </button>
+            ) : <span className="pv-kicker">Look up across captures</span>}
+            <button type="button" className="pv-close" onClick={onClose} aria-label="Close lookup" title="Close (Esc)">
+              <X size={16} aria-hidden="true" />
+            </button>
           </div>
 
-          {/* Title & Dismiss */}
-          <div className="p-4 flex flex-col gap-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex flex-col">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[11px] font-mono font-semibold px-1.5 py-0.5 bg-[#14171B] text-[#8B93A0] rounded border border-[#262B32]">
-                    {data?.type || current.type || 'Indicator'}
-                  </span>
-                  <span
-                    className={`text-[11px] font-mono font-semibold uppercase px-1.5 py-0.5 rounded border flex items-center gap-1 ${
-                      isCritical
-                        ? 'bg-[#E5484D]/15 text-[#E5484D] border-[#E5484D]/40'
-                        : isSuspicious
-                        ? 'bg-[#F5A524]/15 text-[#F5A524] border-[#F5A524]/40'
-                        : 'bg-[#14171B] text-[#8B93A0] border-[#262B32]'
-                    }`}
-                  >
-                    <ShieldAlert size={12} />
-                    {threatLevel}
-                  </span>
-                </div>
-                <h2 className="font-mono text-xl font-bold text-[#C6FF00] select-all">
-                  {defanged}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-7 h-7 rounded bg-[#14171B] border border-[#262B32] text-[#8B93A0] hover:text-[#E8EAED] hover:bg-[#262B32] flex items-center justify-center transition-colors"
-                title="Close drawer (Esc)"
-              >
-                <X size={16} />
-              </button>
-            </div>
+          <p className="pv-meta"><span>{type}</span><span className={`state-pill ${level.tone}`}><i aria-hidden="true" />{level.label}</span></p>
+          <h2 id="pv-title" className="pv-title">{defanged}</h2>
 
-            {/* Quick Action Toolbar */}
-            <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-xs">
-              <button
-                type="button"
-                onClick={() => copyText(defanged, 'defanged')}
-                className="h-8 px-2 rounded bg-[#14171B] border border-[#262B32] hover:border-[#8B93A0] text-[#E8EAED] flex items-center justify-center gap-1.5 transition-colors"
-              >
-                {copiedType === 'defanged' ? <Check size={13} className="text-[#C6FF00]" /> : <Copy size={13} />}
-                <span>{copiedType === 'defanged' ? 'Copied!' : 'Copy defanged'}</span>
+          <div className="pv-actions">
+            <button type="button" className="ev-action" onClick={() => copyText(defanged, 'defanged')} title="Safe to paste in chat or tickets: dots and schemes are neutralised">
+              {copied === 'defanged' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />} Copy safe form
+            </button>
+            <button type="button" className="ev-action" onClick={() => copyText(original, 'original')}>
+              {copied === 'original' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />} Copy original
+            </button>
+            {onFilterAllViews && (
+              <button type="button" className="ev-primary" onClick={() => { onFilterAllViews(original); onToast?.(`Filtering every screen by ${defanged}`); }}>
+                <Filter size={13} aria-hidden="true" /> Filter all screens
               </button>
-              <button
-                type="button"
-                onClick={() => copyText(original, 'original')}
-                className="h-8 px-2 rounded bg-[#14171B] border border-[#262B32] hover:border-[#8B93A0] text-[#E8EAED] flex items-center justify-center gap-1.5 transition-colors"
-              >
-                {copiedType === 'original' ? <Check size={13} className="text-[#C6FF00]" /> : <Copy size={13} />}
-                <span>{copiedType === 'original' ? 'Copied!' : 'Copy original'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onFilterAllViews?.(original);
-                  onToast?.(`Filtered all views for ${defanged}`);
-                }}
-                className="h-8 px-2 rounded bg-[#C6FF00] hover:bg-[#D8FF4D] text-[#0A0B0D] font-bold flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Filter size={13} />
-                <span>Filter all views</span>
-              </button>
-            </div>
+            )}
           </div>
-        </div>
+        </header>
 
-        {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 font-mono text-xs">
+        <div className="pv-body" aria-busy={loading}>
           {loading ? (
-            <div className="flex items-center justify-center py-12 text-[#8B93A0]">
-              <RefreshCw size={18} className="animate-spin mr-2 text-[#C6FF00]" />
-              Correlating stored PCAP results…
+            <p className="pv-note"><Spinner /> Searching stored capture results…</p>
+          ) : error ? (
+            <div className="pv-error" role="alert">
+              <p>{error}</p>
+              <button type="button" className="ev-action" onClick={() => fetchPivot(current.query, current.type)}>Try again</button>
             </div>
           ) : (
             <>
-              {/* Entity Summary & Metadata Strip */}
-              <div className="bg-[#0A0B0D] border border-[#262B32] rounded p-3 space-y-2.5">
-                <div className="flex items-center justify-between border-b border-[#262B32]/60 pb-2">
-                  <span className="text-[#8B93A0] font-sans font-semibold text-[11px]">
-                    Classification
-                  </span>
-                  <span className="text-[#E8EAED] font-semibold text-right">
-                    {data?.classification || '—'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 border-b border-[#262B32]/60 pb-2 text-[11px]">
-                  <div>
-                    <span className="text-[#8B93A0] block text-[11px]">First seen (utc)</span>
-                    <span className="text-[#E8EAED]">{data?.first_seen ? data.first_seen.slice(11, 19) : '—'}</span>
-                  </div>
-                  <div>
-                    <span className="text-[#8B93A0] block text-[11px]">Last seen (utc)</span>
-                    <span className="text-[#E8EAED]">{data?.last_seen ? data.last_seen.slice(11, 19) : '—'}</span>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between border-b border-[#262B32]/60 pb-2">
-                  <span className="text-[#8B93A0] font-sans font-semibold text-[11px]">
-                    Threat Level
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${isCritical ? 'bg-[#E5484D]/20 text-[#E5484D]' : 'bg-[#F5A524]/20 text-[#F5A524]'}`}>
-                      {threatLevel}
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <dl className="pv-facts">
+                <div><dt>Classification</dt><dd>{data?.classification || '—'}</dd></div>
+                <div><dt>First seen</dt><dd>{data?.first_seen ? formatDateTime(data.first_seen) : '—'}</dd></div>
+                <div><dt>Last seen</dt><dd>{data?.last_seen ? formatDateTime(data.last_seen) : '—'}</dd></div>
+              </dl>
 
-              {/* SECTION A: CORRELATED FLOWS */}
-              <div className="bg-[#1B1F24] border border-[#262B32] rounded overflow-hidden">
-                <div className="h-8 px-3 bg-[#14171B] border-b border-[#262B32] flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Network size={14} className="text-[#C6FF00]" />
-                    <span className="font-sans font-semibold text-xs ">
-                      Correlated Flows
-                    </span>
-                  </div>
-                  <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#C6FF00] border border-[#C6FF00]/40 text-[11px]">
-                    {data?.flows?.length || 0} total
-                  </span>
-                </div>
-                <div className="divide-y divide-[#262B32]/50 bg-[#14171B]">
-                  {data?.flows?.length === 0 ? (
-                    <div className="p-3 text-center text-[#8B93A0]">No direct flows recorded.</div>
-                  ) : (
-                    data?.flows?.map((flow, i) => (
-                      <div
-                        key={flow.id || i}
-                        className="p-2.5 flex flex-col gap-1 hover:bg-[#1B1F24] cursor-pointer transition-colors"
-                        {...clickable(() => {
-                          const nextIp = flow.dst?.split(':')[0] || flow.src?.split(':')[0];
-                          if (nextIp && nextIp !== current.query) handleDrillDown(nextIp, 'IPv4');
-                        })}
-                      >
-                        <div className="flex items-center justify-between text-[#8B93A0]">
-                          <span className="text-[#E8EAED] font-semibold">
-                            {flow.timestamp} · Flow #{flow.id}
-                          </span>
-                          <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-[#262B32] text-[#8B93A0] ">
-                            {flow.protocol}
-                          </span>
-                        </div>
-                        <div className="text-[#E8EAED] truncate">
-                          <span className="text-[#8B93A0]">{flow.src}</span> → <span className="text-[#C6FF00] font-bold">{flow.dst}</span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-[#8B93A0]">
-                          <span>Volume: {flow.volume}</span>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* SECTION B: CORRELATED SESSIONS */}
-              {data?.sessions && data.sessions.length > 0 && (
-                <div className="bg-[#1B1F24] border border-[#262B32] rounded overflow-hidden">
-                  <div className="h-8 px-3 bg-[#14171B] border-b border-[#262B32] flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Layers size={14} className="text-[#C6FF00]" />
-                      <span className="font-sans font-semibold text-xs ">
-                        Reassembled TCP Sessions
-                      </span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#8B93A0] text-[11px]">
-                      {data.sessions.length}
-                    </span>
-                  </div>
-                  <div className="p-2 space-y-1.5">
-                    {data.sessions.map((s, idx) => (
-                      <div key={idx} className="p-2 bg-[#0A0B0D] rounded border border-[#262B32]/60 flex items-center justify-between">
-                        <div>
-                          <div className="text-[#E8EAED] font-medium">Session #{s.session_id} · {s.state}</div>
-                          <div className="text-[#8B93A0] text-[11px]">Reassembled: {s.reassembled_bytes || 0} bytes</div>
-                        </div>
-                        <span className="text-[#C6FF00] font-bold text-[11px]">{s.confidence || '—'}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* SECTION C: CORRELATED CVE MATCHES */}
-              {data?.cves && data.cves.length > 0 && (
-                <div className="bg-[#1B1F24] border border-[#262B32] rounded overflow-hidden">
-                  <div className="h-8 px-3 bg-[#14171B] border-b border-[#262B32] flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Shield size={14} className="text-[#E5484D]" />
-                      <span className="font-sans font-semibold text-xs ">
-                        Matched CVE Vulnerabilities
-                      </span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#E5484D]/20 text-[#E5484D] text-[11px]">
-                      {data.cves.length}
-                    </span>
-                  </div>
-                  <div className="p-2 space-y-1.5">
-                    {data.cves.map((cve, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2 bg-[#0A0B0D] rounded border border-[#262B32]/60 flex items-center justify-between cursor-pointer hover:border-[#C6FF00]"
-                        {...clickable(() => handleDrillDown(cve.cve_id, 'CVE'))}
-                      >
-                        <div>
-                          <div className="text-[#C6FF00] font-bold">{cve.cve_id}</div>
-                          <div className="text-[#8B93A0] text-[11px] truncate max-w-[280px]">
-                            {cve.description || 'No description recorded'}
+              <Section title="Network flows" count={flows.length}>
+                {flows.length === 0 ? <p className="pv-note">No flow in the stored captures involves this value.</p> : (
+                  <ul className="pv-list">
+                    {flows.map((flow, i) => {
+                      const next = peer(flow);
+                      return (
+                        <li key={flow.id || i}>
+                          <div className="pv-row">
+                            <span className="cell-mono">{flow.src} → {flow.dst}</span>
+                            <span className="pv-tag">{flow.protocol}</span>
                           </div>
-                        </div>
-                        <span className="text-[#E5484D] font-bold text-xs">CVSS {cve.cvss_score ?? '—'}</span>
-                      </div>
+                          <div className="pv-row pv-sub">
+                            <span>{flow.timestamp} · {flow.volume}</span>
+                            {next && next !== current.query && <button type="button" className="inv-pivot" onClick={() => drillDown(next, 'IPv4')}>Look up {next}</button>}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </Section>
+
+              {data?.sessions?.length > 0 && (
+                <Section title="Reassembled TCP sessions" count={data.sessions.length}>
+                  <ul className="pv-list">
+                    {data.sessions.map((s, i) => (
+                      <li key={i} className="pv-row">
+                        <span>Session #{s.session_id} · {s.state} · {s.reassembled_bytes || 0} bytes</span>
+                        <span className="inv-dim">{s.confidence ? `${s.confidence} confidence` : ''}</span>
+                      </li>
                     ))}
-                  </div>
-                </div>
+                  </ul>
+                </Section>
               )}
 
-              {/* SECTION D: COMMUNICATING FLEET NODES */}
-              {data?.nodes && data.nodes.length > 0 && (
-                <div className="bg-[#1B1F24] border border-[#262B32] rounded overflow-hidden">
-                  <div className="h-8 px-3 bg-[#14171B] border-b border-[#262B32] flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Terminal size={14} className="text-[#C6FF00]" />
-                      <span className="font-sans font-semibold text-xs ">
-                        Hosts With Matching Captures
-                      </span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#0A0B0D] text-[#8B93A0] text-[11px]">
-                      {data.nodes.length}
-                    </span>
-                  </div>
-                  <div className="p-2 flex flex-wrap gap-1.5">
+              {data?.cves?.length > 0 && (
+                <Section title="Known vulnerabilities (CVE)" count={data.cves.length}>
+                  <ul className="pv-list">
+                    {data.cves.map((cve, i) => (
+                      <li key={i}>
+                        <div className="pv-row">
+                          <button type="button" className="inv-pivot" onClick={() => drillDown(cve.cve_id, 'CVE')}>{cve.cve_id}</button>
+                          <span className="is-bad">CVSS {cve.cvss_score ?? '—'}</span>
+                        </div>
+                        <p className="pv-sub">{cve.description || 'No description recorded.'}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </Section>
+              )}
+
+              {data?.nodes?.length > 0 && (
+                <Section title="Hosts with matching captures" count={data.nodes.length}>
+                  <div className="pv-hosts">
                     {data.nodes.map((n) => (
-                      <span
-                        key={n.id}
-                        className="px-2 py-1 bg-[#0A0B0D] border border-[#262B32] rounded text-xs text-[#E8EAED] hover:text-[#C6FF00] hover:border-[#C6FF00] cursor-pointer flex items-center gap-1.5"
-                        {...clickable(() => handleDrillDown(n.hostname, 'Host'))}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#C6FF00]" />
-                        {n.hostname}
-                      </span>
+                      <button key={n.id} type="button" className="ev-action" onClick={() => drillDown(n.hostname, 'Host')}>{n.hostname}</button>
                     ))}
                   </div>
-                </div>
+                </Section>
               )}
             </>
           )}
         </div>
-
       </aside>
     </>
   );

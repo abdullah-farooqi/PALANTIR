@@ -15,7 +15,7 @@ export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
   const Tag = onClick ? 'button' : 'div';
   return (
     <Tag
-      {...(onClick ? { type: 'button', onClick, 'aria-label': `View ${label}` } : {})}
+      {...(onClick ? { type: 'button', onClick, title: `Open ${label}` } : {})}
       style={{ ...PANEL, padding: 14, textAlign: 'left', color: 'inherit', cursor: onClick ? 'pointer' : 'default', display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}
     >
       <span style={{ ...MUTED, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -42,7 +42,7 @@ export function RiskSummary({ detail }) {
         <span style={{ ...MONO, fontSize: 40, fontWeight: 600, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</span>
         <span style={MUTED}>/ 100 risk</span>
         <span style={{ ...MONO, marginLeft: 8, fontSize: 12, fontWeight: 600, padding: '3px 9px', borderRadius: 4, border: `1px solid ${color}`, background: `${color}33`, color: '#FFFFFF', textTransform: 'capitalize' }}>
-          {severity?.overall_severity || 'not scored'}
+          {severity?.overall_severity ? severity.overall_severity[0].toUpperCase() + severity.overall_severity.slice(1) : 'Not scored'}
         </span>
       </div>
       <div style={{ flex: '1 1 320px', minWidth: 0 }}>
@@ -71,7 +71,7 @@ export function Reasons({ detail, onOpen }) {
         {factor.points ? `+${factor.points}` : '0'}
       </span>
       <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.5, color: factor.points ? '#FFFFFF' : '#E8EAED', overflowWrap: 'anywhere' }}>{factor.title}</span>
-      <button type="button" className="btn sm" aria-label={`View: ${factor.title}`} onClick={() => onOpen(factor.target_tab)} style={{ flexShrink: 0 }}>View</button>
+      <button type="button" className="ev-action" aria-label={`View: ${factor.title}`} onClick={() => onOpen(factor.target_tab)} style={{ flexShrink: 0 }}>View <ArrowRight size={12} aria-hidden="true" /></button>
     </li>
   );
   const scored = factors.filter((f) => f.points > 0);

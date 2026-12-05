@@ -12,7 +12,7 @@ export default function AttentionPanel({ detail, onOpen }) {
   const findings = captureFindings(detail);
   if (!findings.length) return null;
   return (
-    <section aria-labelledby="attention-heading" style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14 }}>
+    <section aria-labelledby="attention-heading" style={{ background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 14, marginBottom: 16 }}>
       <h3 id="attention-heading" style={{ margin: '0 0 8px', fontSize: 13, color: '#FFFFFF' }}>What needs attention</h3>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
         {findings.map(({ tone, title, text, tab, view }) => {
@@ -25,8 +25,8 @@ export default function AttentionPanel({ detail, onOpen }) {
                 {text && <div style={{ color: '#8B93A0' }}>{text}</div>}
               </div>
               {tab && (
-                <button type="button" className="btn sm" onClick={() => onOpen(tab, view)} aria-label={`View: ${title}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 32, flexShrink: 0 }}>
-                  View <ArrowRight size={12} />
+                <button type="button" className="ev-action" onClick={() => onOpen(tab, view)} aria-label={`View: ${title}`} style={{ flexShrink: 0 }}>
+                  View <ArrowRight size={12} aria-hidden="true" />
                 </button>
               )}
             </li>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from '../../api';
 import { useDialog } from '../../hooks/useDialog';
+import { X } from 'lucide-react';
 import { Spinner } from '../ui/ui';
 
 const formatUrl = (ip, defaultPort = 20000) => {
@@ -12,28 +13,41 @@ const formatUrl = (ip, defaultPort = 20000) => {
   return `http://${clean}:${defaultPort}`;
 };
 
+const NAME_OK = /^[a-zA-Z0-9_.-]+$/;
+
+// Field errors appear after the first submit, next to the field, and are announced.
+function check(hostname, hostIp) {
+  const errors = {};
+  if (!hostname.trim()) errors.hostname = 'Enter a name for this host.';
+  else if (!NAME_OK.test(hostname.trim())) errors.hostname = 'Use letters, numbers, dots, dashes or underscores only (no spaces).';
+  const ip = hostIp.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  if (!ip) errors.hostIp = 'Enter the address of the machine running the collector.';
+  else if (/\s/.test(ip)) errors.hostIp = 'The address cannot contain spaces.';
+  return errors;
+}
+
 export default function AddNodeModal({ onClose, onCreated }) {
   const [hostname, setHostname] = useState('');
   const [hostIp, setHostIp] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-
+  const [tried, setTried] = useState(false);
   const dialogRef = useDialog(true, onClose);
+  const errors = tried ? check(hostname, hostIp) : {};
 
   async function submit(e) {
     e.preventDefault();
     setError('');
-
+    setTried(true);
+    const found = check(hostname, hostIp);
+    if (Object.keys(found).length) {
+      document.getElementById(found.hostname ? 'n-host' : 'n-ip')?.focus();
+      return;
+    }
     const cleanIp = hostIp.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-    const payload = {
-      hostname: hostname.trim(),
-      collector_url: formatUrl(cleanIp, 20000),
-      os_type: 'linux',
-    };
-
     setSubmitting(true);
     try {
-      onCreated(await api.registerNode(payload));
+      onCreated(await api.registerNode({ hostname: hostname.trim(), collector_url: formatUrl(cleanIp, 20000), os_type: 'linux' }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -42,87 +56,34 @@ export default function AddNodeModal({ onClose, onCreated }) {
   }
 
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form
-        className="box modal hot"
-        onSubmit={submit}
-        ref={dialogRef}
-        role="dialog"
-        aria-label="Register a host"
-        aria-modal="true"
-        style={{
-          maxWidth: '560px',
-          padding: '24px 22px 18px',
-          background: '#070c08',
-          borderColor: '#21262D',
-          borderRadius: '14px',
-          boxShadow: '0 0 35px rgba(33, 38, 45, 0.4)'
-        }}
-      >
-        <div className="box-title" style={{ fontSize: '14px' }}>
-          <span className="t-edge">┐</span>
-          <span className="t-chip"><span className="t-name" style={{ fontSize: '15px', color: '#4CC38A' }}>Register Host Node</span></span>
-          <span className="t-edge">┌</span>
-          <span className="t-line" />
-          <span className="t-right" style={{ fontSize: '12px', color: '#8B93A0' }}>esc to close</span>
+    <div className="confirm-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !submitting && onClose()}>
+      <form className="confirm-dialog an-dialog" onSubmit={submit} noValidate ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="an-title">
+        <div className="confirm-head">
+          <h2 id="an-title">Register a host</h2>
+          <button type="button" className="confirm-close" onClick={onClose} disabled={submitting} aria-label="Close without registering"><X size={16} aria-hidden="true" /></button>
         </div>
+        <p className="settings-lead">The PALANTIR collector must already be running on the machine. The server checks that it can reach it before saving.</p>
 
-        {error && <div className="banner" style={{ marginBottom: 14, fontSize: '13.5px' }}>{error}</div>}
+        {error && <p className="qc-error" role="alert">Could not register the host: {error}</p>}
 
-        <div style={{ display: 'grid', gap: 18, marginTop: 6 }}>
-          <div>
-            <label className="lbl" htmlFor="n-host" style={{ fontSize: '14px', fontWeight: '600', color: '#8B93A0', marginBottom: '6px' }}>
-              Hostname / Label
-            </label>
-            <input
-              id="n-host"
-              data-autofocus
-              className="in"
-              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#262B32', color: '#fff' }}
-              required
-              pattern="[a-zA-Z0-9_.\-]+"
-              placeholder="e.g. prod-server-01"
-              value={hostname}
-              onChange={(e) => setHostname(e.target.value)}
-            />
-          </div>
+        <label className="an-field" htmlFor="n-host">
+          <span>Host name</span>
+          <input id="n-host" data-autofocus value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="e.g. prod-server-01" autoComplete="off" spellCheck={false}
+            aria-invalid={errors.hostname ? true : undefined} aria-describedby={errors.hostname ? 'n-host-err' : undefined} />
+          {errors.hostname && <small id="n-host-err" className="qc-error">{errors.hostname}</small>}
+        </label>
 
-          <div>
-            <label className="lbl" htmlFor="n-ip" style={{ fontSize: '14px', fontWeight: '600', color: '#8B93A0', marginBottom: '6px' }}>
-              Target Host IP / Port
-            </label>
-            <input
-              id="n-ip"
-              className="in"
-              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#262B32', color: '#fff' }}
-              required
-              placeholder="e.g. 192.168.1.50 or 192.168.1.50:20001"
-              value={hostIp}
-              onChange={(e) => setHostIp(e.target.value)}
-            />
-            <div style={{ fontSize: '12px', color: '#8B93A0', marginTop: '6px', lineHeight: '1.4' }}>
-              Direct hosts use port <span style={{ color: '#4CC38A' }}>20000</span> by default. For NAT VMs (VirtualBox, VMware, WSL2, Hyper-V), append your forwarded port (e.g. <span style={{ color: '#E8EAED' }}>192.168.1.50:20001</span>).
-            </div>
-          </div>
+        <label className="an-field" htmlFor="n-ip">
+          <span>Collector address</span>
+          <input id="n-ip" value={hostIp} onChange={(e) => setHostIp(e.target.value)} placeholder="e.g. 192.168.1.50" autoComplete="off" spellCheck={false}
+            aria-invalid={errors.hostIp ? true : undefined} aria-describedby={`n-ip-help${errors.hostIp ? ' n-ip-err' : ''}`} />
+          {errors.hostIp && <small id="n-ip-err" className="qc-error">{errors.hostIp}</small>}
+          <small id="n-ip-help" className="inv-dim">Port 20000 is used unless you add one. For a VM behind NAT (VirtualBox, VMware, WSL2, Hyper-V), add the forwarded port, e.g. 192.168.1.50:20001.</small>
+        </label>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 8, alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn"
-              onClick={onClose}
-              style={{ padding: '8px 20px', fontSize: '14px', fontWeight: '600', borderRadius: '8px', borderColor: '#30363D', color: '#8B93A0' }}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="btn primary"
-              disabled={submitting}
-              style={{ padding: '8px 24px', fontSize: '14px', fontWeight: 600, borderRadius: '8px', background: '#4CC38A', color: '#000', boxShadow: '0 0 15px rgba(76, 195, 138, 0.3)' }}
-            >
-              {submitting ? <><Spinner /> Connecting…</> : 'Register Host'}
-            </button>
-          </div>
+        <div className="confirm-actions">
+          <button type="button" className="btn" onClick={onClose} disabled={submitting}>Cancel</button>
+          <button type="submit" className="ev-primary" disabled={submitting}>{submitting ? <><Spinner /> Checking the collector…</> : 'Register host'}</button>
         </div>
       </form>
     </div>

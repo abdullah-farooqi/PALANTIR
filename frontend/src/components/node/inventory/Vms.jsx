@@ -80,10 +80,10 @@ export function Vms({ latest, filter, overrideOf, onActionVm }) {
     <>
       <SourceBadges sources={vmSources(latest)} />
       {rows.length > 0 && (
-        <div className="inv-summary">
+        <div className="inv-tally">
           <span><strong className="ok">{running}</strong> running</span>
           <span><strong>{rows.length - running}</strong> not running</span>
-          <div className="ev-subtabs inv-filter" role="group" aria-label="Show virtual machines">
+          <div className="ev-subtabs inv-tally-end" role="group" aria-label="Show virtual machines">
             {FILTERS.map(([key, label]) => <button key={key} type="button" className={`chip-btn ${show === key ? 'on' : ''}`} aria-pressed={show === key} onClick={() => setShow(key)}>{label}</button>)}
           </div>
         </div>
