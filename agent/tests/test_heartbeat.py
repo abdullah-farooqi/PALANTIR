@@ -33,3 +33,11 @@ def test_an_unreachable_master_is_logged_once_and_never_raises(monkeypatch):
     heartbeat.run(stop, master_url="https://master.test", token="t" * 40, machine_id=lambda: "abc12345",
                   port=20000, override="http://10.0.0.2:20000", log=lines.append)
     assert len(calls) == 3 and lines == ["[palantir-collector] heartbeat: OSError"]
+
+
+def test_master_on_same_machine_reports_the_default_route_address_not_loopback(monkeypatch):
+    seen = []
+    monkeypatch.setattr(heartbeat, "_source_address", lambda host, _port: seen.append(host) or ("127.0.0.1" if host == "127.0.0.1" else "172.15.41.21"))
+    assert heartbeat.local_address_towards("http://127.0.0.1:8002") == "172.15.41.21"
+    assert heartbeat.local_address_towards("http://10.0.0.5:8002") == "172.15.41.21"
+    assert seen == ["127.0.0.1", "192.0.2.1", "10.0.0.5"]
