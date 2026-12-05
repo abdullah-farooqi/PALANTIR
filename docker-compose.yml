@@ -288,6 +288,14 @@ services:
       PALANTIR_WEBHOOK_SECRET: ${PALANTIR_WEBHOOK_SECRET:?Set PALANTIR_WEBHOOK_SECRET in .env}
       PCAP_STORAGE_DIR: ${PCAP_STORAGE_DIR:-/var/lib/palantir-evidence}
 
+# One small subnet, chosen by the master setup so it avoids the real LAN. Docker's default pool hands out
+# a /16 such as 172.20.0.0/16, which swallows every packet to a lab network inside it.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${PALANTIR_SUBNET:-10.213.77.0/24}
+
 volumes:
   postgres_data:
   evidence_data:

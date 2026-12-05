@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import socket
 import threading
 import time
@@ -24,15 +25,22 @@ def sign(token: str, machine_id: str, collector_url: str, timestamp: int) -> str
     return hmac.new(token.encode(), message, hashlib.sha256).hexdigest()
 
 
-def local_address_towards(master_url: str) -> str:
-    """The source address this host would use to reach the master. Sends no packet."""
-    parts = urlsplit(master_url)
-    family, _type, _proto, _name, target = socket.getaddrinfo(
-        parts.hostname, parts.port or 443, type=socket.SOCK_DGRAM
-    )[0]
+def _source_address(host: str, port: int) -> str:
+    family, _type, _proto, _name, target = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)[0]
     with socket.socket(family, socket.SOCK_DGRAM) as probe:
         probe.connect(target)
         return probe.getsockname()[0]
+
+
+def local_address_towards(master_url: str) -> str:
+    """The source address this host would use to reach the master. Sends no packet."""
+    parts = urlsplit(master_url)
+    address = _source_address(parts.hostname, parts.port or 443)
+    if ipaddress.ip_address(address).is_loopback:
+        # Master on this same machine: the route is loopback, which the master rejects.
+        # Report the address the default route uses, which is what other machines see.
+        return _source_address("192.0.2.1", 9)
+    return address
 
 
 def advertised_url(master_url: str, port: int, override: str = "") -> str:

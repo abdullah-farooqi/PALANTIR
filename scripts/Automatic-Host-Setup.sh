@@ -496,6 +496,23 @@ if command -v getenforce &> /dev/null && [ "$(getenforce 2>/dev/null)" = "Enforc
   SECURITY_OPTS+=(--security-opt label=disable)
 fi
 
+# 7b. Started as root on a host with both engines: run the collector on the rootful one. Rootless Docker cannot
+#     capture host traffic or read other processes' sockets; the rootless engine's containers are still read through
+#     its socket (DOCKER_SOCKET above). Cleanup above already covered both engines.
+ENGINE_ROOTLESS=0
+[ -S "$ROOTLESS_DOCKER_SOCKET" ] && ENGINE_ROOTLESS=1
+DOCKER_HINT=docker
+ROOTFUL_ENGINE=unix:///var/run/docker.sock
+if [ "$ENGINE_ROOTLESS" = 1 ] && [ "$(id -u)" = 0 ] && [ -S /var/run/docker.sock ]; then
+  if [ "$DRY_RUN" = "1" ] || docker -H "$ROOTFUL_ENGINE" pull "${COLLECTOR_IMAGE}" &>/dev/null \
+     || docker -H "$ROOTFUL_ENGINE" image inspect "${COLLECTOR_IMAGE}" &>/dev/null; then
+    export DOCKER_HOST="$ROOTFUL_ENGINE"
+    ENGINE_ROOTLESS=0
+    DOCKER_HINT="docker -H ${ROOTFUL_ENGINE}"
+    [ "$DRY_RUN" = "1" ] || echo -e "${GREEN}✓ Running the collector on the rootful Docker engine (packet capture and socket owners need it).${NC}"
+  fi
+fi
+
 # 8. Deploy Palantir Host Hardware Collector
 #    /:/host:ro,rslave  = the whole host tree read-only (disks, /proc, /sys, /run sockets, /etc, logs)
 #    --net=host --pid=host = real host interfaces, sockets and per-process data
@@ -570,7 +587,7 @@ elif [ -n "$PALANTIR_MASTER_URL" ]; then
 fi
 
 # 12. Register on the master, so nobody has to type this host's address into the UI.
-#     201/200 = registered, 409 = already registered (the heartbeat keeps its address current).
+#     201/200 = registered, 409 = the master has a host with this name that is inactive or at another address; the enroll token may not change it.
 NODE_NAME=$(hostname | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-253)
 ENROLL_RESULT=""
 if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENROLL_TOKEN" ]; then
@@ -590,7 +607,7 @@ if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENRO
       "${PALANTIR_MASTER_URL%/}/api/v1/nodes" 2>/dev/null) || ENROLL_CODE="000"
     case "$ENROLL_CODE" in
       200|201) ENROLL_RESULT="registered" ;;
-      409) ENROLL_RESULT="already registered" ;;
+      409) ENROLL_RESULT="exists" ;;
       000) ENROLL_RESULT="failed: the master at ${PALANTIR_MASTER_URL} did not answer (is PALANTIR_API_BIND_IP=0.0.0.0 set on the master?)" ;;
       *) ENROLL_RESULT="failed (HTTP ${ENROLL_CODE}): $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
     esac
@@ -622,7 +639,7 @@ if [ "$HEALTHY" = "1" ]; then
   echo -e "${GREEN}      ✓ PALANTIR HOST SETUP COMPLETED SUCCESSFULLY   ${NC}"
 else
   echo -e "${YELLOW}      ! Collector started but is not answering yet    ${NC}"
-  echo -e "${YELLOW}        Check: docker logs palantir-collector         ${NC}"
+  echo -e "${YELLOW}        Check: ${DOCKER_HINT} logs palantir-collector${NC}"
 fi
 echo -e "${GREEN}=====================================================${NC}"
 
@@ -652,13 +669,13 @@ echo ""
 
 if [ -n "$CAPTURE_PROBLEM" ]; then
   echo -e "${YELLOW}Packet capture is NOT working: ${CAPTURE_PROBLEM}${NC}"
-  if [ -S "$ROOTLESS_DOCKER_SOCKET" ]; then
+  if [ "$ENGINE_ROOTLESS" = 1 ]; then
     echo -e "${YELLOW}  Rootless Docker cannot capture host traffic. Use rootful Docker, or the native service:${NC}"
     echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
   fi
   echo -e "  Metrics, logs and controls still work."
 fi
-if [ -S "$ROOTLESS_DOCKER_SOCKET" ]; then
+if [ "$ENGINE_ROOTLESS" = 1 ]; then
   echo -e "${YELLOW}Rootless Docker: the Network sockets view cannot show which process owns a socket (PID / Process).${NC}"
   echo -e "  The kernel only lets real root read other processes' open files. For full detail use rootful Docker or:"
   echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
@@ -666,7 +683,8 @@ fi
 [ -z "$PORT_MOVED_FROM" ] || echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was busy, so the collector listens on ${PALANTIR_COLLECTOR_PORT}.${NC}"
 case "$ENROLL_RESULT" in
   registered) echo -e "${GREEN}✓ Registered on the master as '${NODE_NAME}' (${COLLECTOR_URL}). It appears in the UI within a minute.${NC}" ;;
-  "already registered") echo -e "${GREEN}✓ '${NODE_NAME}' was already registered on the master; its address is kept current by the heartbeat.${NC}" ;;
+  exists) echo -e "${YELLOW}A host named '${NODE_NAME}' already exists on the master (inactive or at another address), so it was NOT updated and is not being monitored.${NC}"
+      echo -e "  Fix it once as admin: Hosts → Register host, address ${CYAN}${COLLECTOR_URL}${NC}. After that the heartbeat keeps the address current." ;;
   "") echo -e "Register this host on the master (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}"
       echo -e "  To skip this step next time, run with PALANTIR_MASTER_URL and PALANTIR_ENROLL_TOKEN (the master setup prints the full line)." ;;
   nat:*) echo -e "${YELLOW}Not registered on the master: ${ENROLL_RESULT#nat: }${NC}" ;;
@@ -674,7 +692,7 @@ case "$ENROLL_RESULT" in
       echo -e "  Register it by hand (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}" ;;
 esac
 if [ -n "$AGENT_TOKEN" ]; then  # reads the token from the container, so it never lands in the terminal history
-  echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
+  echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(${DOCKER_HINT} inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 else
   echo -e "Troubleshooting: curl -s http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 fi
