@@ -570,7 +570,7 @@ elif [ -n "$PALANTIR_MASTER_URL" ]; then
 fi
 
 # 12. Register on the master, so nobody has to type this host's address into the UI.
-#     201/200 = registered, 409 = already registered (the heartbeat keeps its address current).
+#     201/200 = registered, 409 = the master has a host with this name that is inactive or at another address; the enroll token may not change it.
 NODE_NAME=$(hostname | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-253)
 ENROLL_RESULT=""
 if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENROLL_TOKEN" ]; then
@@ -590,7 +590,7 @@ if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENRO
       "${PALANTIR_MASTER_URL%/}/api/v1/nodes" 2>/dev/null) || ENROLL_CODE="000"
     case "$ENROLL_CODE" in
       200|201) ENROLL_RESULT="registered" ;;
-      409) ENROLL_RESULT="already registered" ;;
+      409) ENROLL_RESULT="exists" ;;
       000) ENROLL_RESULT="failed: the master at ${PALANTIR_MASTER_URL} did not answer (is PALANTIR_API_BIND_IP=0.0.0.0 set on the master?)" ;;
       *) ENROLL_RESULT="failed (HTTP ${ENROLL_CODE}): $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
     esac
@@ -666,7 +666,8 @@ fi
 [ -z "$PORT_MOVED_FROM" ] || echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was busy, so the collector listens on ${PALANTIR_COLLECTOR_PORT}.${NC}"
 case "$ENROLL_RESULT" in
   registered) echo -e "${GREEN}✓ Registered on the master as '${NODE_NAME}' (${COLLECTOR_URL}). It appears in the UI within a minute.${NC}" ;;
-  "already registered") echo -e "${GREEN}✓ '${NODE_NAME}' was already registered on the master; its address is kept current by the heartbeat.${NC}" ;;
+  exists) echo -e "${YELLOW}A host named '${NODE_NAME}' already exists on the master (inactive or at another address), so it was NOT updated and is not being monitored.${NC}"
+      echo -e "  Fix it once as admin: Hosts → Register host, address ${CYAN}${COLLECTOR_URL}${NC}. After that the heartbeat keeps the address current." ;;
   "") echo -e "Register this host on the master (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}"
       echo -e "  To skip this step next time, run with PALANTIR_MASTER_URL and PALANTIR_ENROLL_TOKEN (the master setup prints the full line)." ;;
   nat:*) echo -e "${YELLOW}Not registered on the master: ${ENROLL_RESULT#nat: }${NC}" ;;
