@@ -312,7 +312,8 @@ async def receive_collector_heartbeat(
     try:
         return await apply_heartbeat(session, **report.model_dump())
     except HeartbeatRejected as exc:
-        logger.warning("Rejected collector heartbeat: %s", exc.detail)
+        # Who sent it, so an unenrolled or misconfigured host can be found (the call is unauthenticated: %r keeps hostile text on one line).
+        logger.warning("Rejected collector heartbeat from machine %.12s at %r: %s", report.machine_id, report.collector_url, exc.detail)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
