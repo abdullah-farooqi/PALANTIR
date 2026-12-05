@@ -93,7 +93,7 @@ bash scripts/Automatic-Master-Server-Setup.sh
 1. **System & Dependency Verification**: Checks Docker engine and Node.js / npm (v18+) requirements.
 2. **Automated Secret Generation**: Generates 32-character cryptographic hex secrets in `.env` with strict permissions (`chmod 600`).
 3. **Conflict Resolution**: Removes the previous PALANTIR containers. A port held by anything else is left alone and the next free port is used. See [Automatic conflict handling](#automatic-conflict-handling).
-4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker`, `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
+4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker` (packet analysis), `palantir-celery-worker-core` (metrics and alerts), `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
 5. **Schema & Partition Migration**: Applies PostgreSQL initializations, B-tree indexes, GIN indexes, and range-partitioned tables (`sql/init.sql`).
 6. **Frontend Dashboard Launch**: Installs UI dependencies in `frontend/` and starts the React dashboard on `http://localhost:3000`.
 7. **Host command**: Prints one line to run on every host you want to monitor. It carries the tokens and the master's address, so each host registers itself and appears in the UI without typing its address. Remote hosts can only reach the master API when `PALANTIR_API_BIND_IP=0.0.0.0` is set in `.env` (every API call still needs a token).
