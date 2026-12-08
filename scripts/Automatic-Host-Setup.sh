@@ -608,7 +608,7 @@ if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENRO
     case "$ENROLL_CODE" in
       200|201) ENROLL_RESULT="registered" ;;
       409) ENROLL_RESULT="exists" ;;
-      000) ENROLL_RESULT="failed: the master at ${PALANTIR_MASTER_URL} did not answer (is PALANTIR_API_BIND_IP=0.0.0.0 set on the master?)" ;;
+      000) ENROLL_RESULT="failed: the master at ${PALANTIR_MASTER_URL} did not answer. 127.0.0.1 means this machine only. For another master: check this computer can reach it, and that its setup was told other machines will connect" ;;
       *) ENROLL_RESULT="failed (HTTP ${ENROLL_CODE}): $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
     esac
     rm -f "$ENROLL_BODY"
