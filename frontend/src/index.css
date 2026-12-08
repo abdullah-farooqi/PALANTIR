@@ -576,16 +576,19 @@ label.lbl { display: block; color: var(--dim); margin-bottom: 2px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   width: 100%;
 }
 
 .header-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
 .hostname-ip-block {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -604,6 +607,7 @@ label.lbl { display: block; color: var(--dim); margin-bottom: 2px; }
   margin: 0;
   line-height: 1.1;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
 
 .cyber-ip {
@@ -615,6 +619,7 @@ label.lbl { display: block; color: var(--dim); margin-bottom: 2px; }
 }
 
 .header-right {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -730,7 +735,7 @@ label.lbl { display: block; color: var(--dim); margin-bottom: 2px; }
 /* 2x2 Metrics Grid */
 .cyber-metrics-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   width: 100%;
 }
@@ -752,6 +757,8 @@ label.lbl { display: block; color: var(--dim); margin-bottom: 2px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
   width: 100%;
 }
 
@@ -1082,6 +1089,7 @@ button.fleet-stat-card { cursor: pointer; }
 .node-header-reachability.reachable { border-color: #3D444F; color: #c2db75; }
 .node-header-reachability.stale { border-color: #594b30; color: #dfb866; }
 .node-header-reachability.unreachable { border-color: #5b3436; color: #e68e90; }
+.node-header-offline { margin: 0; padding: 8px 12px; border: 1px solid #594b30; border-radius: 3px; color: #dfb866; font-size: 13px; }
 .node-header-tabs { display: flex; align-items: stretch; align-self: stretch; gap: 2px; overflow-x: auto; }
 .node-header-tab { position: relative; display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; line-height: 1; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #8B93A0; cursor: pointer; white-space: nowrap; font: 11px 'JetBrains Mono', monospace; }
 .node-header-tab:hover { color: #d9dde1; }

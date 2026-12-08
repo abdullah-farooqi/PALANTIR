@@ -51,17 +51,18 @@ celery_app.conf.update(
     task_routes={
         "workers.pcap_pipeline.*": {"queue": "pcap_analysis"},
         "workers.pcap_tasks.*": {"queue": "pcap_transfer"},
-        "workers.metrics_tasks.*": {"queue": "default"},
-        "workers.anomaly_tasks.*": {"queue": "default"},
+        # Own queue and worker: a slow investigation or maintenance job must not delay the fleet poll.
+        "workers.metrics_tasks.*": {"queue": "metrics"},
+        "workers.anomaly_tasks.*": {"queue": "metrics"},
+        "workers.health_tasks.*": {"queue": "metrics"},
         "workers.maintenance_tasks.*": {"queue": "default"},
         "workers.reconcile.*": {"queue": "default"},
         "workers.hash_reputation.*": {"queue": "default"},
-        "workers.health_tasks.*": {"queue": "default"},
         "workers.investigation_tasks.*": {"queue": "default"},
     },
     # An unacknowledged task (worker killed or OOM) is redelivered after this long.
-    # It must exceed the longest task time limit, or running work is delivered twice.
-    broker_transport_options={"visibility_timeout": 3600},
+    # It must exceed the longest task time limit (merge_snapshot_task uses 1800), or running work is delivered twice.
+    broker_transport_options={"visibility_timeout": max(3600, settings.PCAP_TASK_TIME_LIMIT + 300)},
     broker_connection_retry_on_startup=True,
     task_acks_late=True,
     task_reject_on_worker_lost=True,

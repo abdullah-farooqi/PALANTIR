@@ -1,11 +1,15 @@
 """Gateway-origin and rate-limit checks applied to every request before routing."""
 
+import ipaddress
 import time
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from core.config import settings
+
+
+MAX_TRACKED_CLIENTS = 10_000
 
 
 class RateLimiter:
@@ -24,6 +28,8 @@ class RateLimiter:
         window = int(now // 60)
         if window != self.window:
             self.window, self.hits = window, {}
+        if client not in self.hits and len(self.hits) >= MAX_TRACKED_CLIENTS:
+            client = "*overflow*"  # memory stays bounded when a caller invents identities
         self.hits[client] = self.hits.get(client, 0) + 1
         return 60 - int(now % 60) if self.hits[client] > limit else 0
 
@@ -32,10 +38,15 @@ limiter = RateLimiter()
 
 
 def client_key(request: Request) -> str:
-    # The backend port is only published on loopback, so the last X-Forwarded-For
-    # entry is the one our own proxy (Caddy or Vite) appended.
-    forwarded = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1].strip()
-    return forwarded or (request.client.host if request.client else "unknown")
+    # Our own proxy (Caddy or Vite) appends the last X-Forwarded-For entry. Trust it only when the direct peer is
+    # a local or private address: a caller reaching the published port from outside could send any value.
+    peer = request.client.host if request.client else "unknown"
+    try:
+        local = (address := ipaddress.ip_address(peer)).is_loopback or address.is_private
+    except ValueError:
+        local = False
+    forwarded = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1].strip() if local else ""
+    return forwarded or peer
 
 
 async def guard_request(request: Request, call_next):

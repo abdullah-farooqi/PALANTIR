@@ -316,14 +316,16 @@ def pcap_analysis_extract_iocs(
 # Step 7: External threat-intel enrichment (AbuseIPDB + OTX, optional)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# shortcut: starting points, not an industry standard; a single OTX community pulse or a 1 % AbuseIPDB score
-# is common for benign hosts (NTP servers, CDNs). Raise or lower once real traffic shows the false-positive rate.
-_MIN_ADVERSE_SCORE = {"otx": 5, "abuseipdb": 25}
+# An OTX pulse count says how many community uploads mention a value, not that it is bad: GitHub, Google and
+# claude.ai all have many. It is only specific enough for a file hash, so OTX is asked about nothing else.
+# shortcut: domains have no intel source now; add a curated domain blocklist if domain matching is needed.
+_MIN_OTX_PULSES = 5
 
 
 def _is_adverse(match: dict[str, Any]) -> bool:
     """A provider answering "no reports", or only a trace, is not a threat hit."""
-    return (match.get("score") or 0) >= _MIN_ADVERSE_SCORE.get(match.get("provider"), 1)
+    minimum = {"otx": _MIN_OTX_PULSES, "abuseipdb": settings.PCAP_ABUSEIPDB_MIN_CONFIDENCE}
+    return (match.get("score") or 0) >= minimum.get(match.get("provider"), 1)
 
 
 def _match_blocklists(run_id: str, feeds: list[Any]) -> int:
@@ -383,6 +385,7 @@ class _ProviderRefused(Exception):
 
 
 _PROVIDER_NAMES = {"abuseipdb": "AbuseIPDB", "otx": "AlienVault OTX"}
+_PROVIDER_COVERS = {"abuseipdb": "IP addresses", "otx": "files"}
 
 
 def _check_refused(resp: httpx.Response) -> None:
@@ -417,17 +420,9 @@ def _lookup_abuseipdb(ip: str, api_key: str) -> dict[str, Any] | None:
         return None
 
 
-def _lookup_otx(ioc_type: str, ioc_value: str, api_key: str) -> dict[str, Any] | None:
-    section = {
-        "ipv4": "IPv4",
-        "ipv6": "IPv6",
-        "domain": "domain",
-        "sha256": "file",
-    }.get(ioc_type)
-    if not section:
-        return None
+def _lookup_otx(sha256: str, api_key: str) -> dict[str, Any] | None:
     try:
-        url = f"https://otx.alienvault.com/api/v1/indicators/{section}/{urllib.parse.quote(ioc_value, safe='')}/general"
+        url = f"https://otx.alienvault.com/api/v1/indicators/file/{urllib.parse.quote(sha256, safe='')}/general"
         resp = httpx.get(url, headers={"X-OTX-API-KEY": api_key}, timeout=10.0)
         _check_refused(resp)
         if resp.status_code != 200:
@@ -444,7 +439,7 @@ def _lookup_otx(ioc_type: str, ioc_value: str, api_key: str) -> dict[str, Any] |
     except _ProviderRefused:
         raise
     except Exception as exc:
-        logger.warning("OTX lookup failed for %s: %s", ioc_value, exc)
+        logger.warning("OTX lookup failed for %s: %s", sha256, exc)
         return None
 
 
@@ -464,7 +459,7 @@ def pcap_analysis_enrich_iocs(
     feeds = load_feeds()
     listed = _match_blocklists(run_id, feeds)
     sources = source_records(feeds) + [
-        {"name": _PROVIDER_NAMES[name]} for name, key in (("abuseipdb", abuse_key), ("otx", otx_key)) if key
+        {"name": _PROVIDER_NAMES[name], "covers": _PROVIDER_COVERS[name]} for name, key in (("abuseipdb", abuse_key), ("otx", otx_key)) if key
     ]
     _record_intel_sources(run_id, sources)
     if not abuse_key and not otx_key:
@@ -499,7 +494,7 @@ def pcap_analysis_enrich_iocs(
             select(PcapIocs).where(
                 PcapIocs.run_id == run_id,
                 PcapIocs.is_allowlisted.is_(False),
-                PcapIocs.ioc_type.in_(("ipv4", "ipv6", "domain", "sha256")),
+                PcapIocs.ioc_type.in_(("ipv4", "ipv6", "sha256")),
                 # A web page body is not a file: common pages (error pages, login forms) sit in many OTX pulses.
                 ~func.coalesce(PcapIocs.artifact_id.in_(
                     select(PcapArtifacts.id).where(PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type == "http_response")
@@ -516,10 +511,8 @@ def pcap_analysis_enrich_iocs(
             providers: list[tuple[str, Any]] = []
             if ioc.ioc_type in ("ipv4", "ipv6") and abuse_key:
                 providers.append(("abuseipdb", lambda v=ioc.ioc_value: _lookup_abuseipdb(v, abuse_key)))
-            if otx_key and ioc.ioc_type in ("ipv4", "ipv6", "domain", "sha256"):
-                providers.append(
-                    ("otx", lambda t=ioc.ioc_type, v=ioc.ioc_value: _lookup_otx(t, v, otx_key))
-                )
+            if otx_key and ioc.ioc_type == "sha256":
+                providers.append(("otx", lambda v=ioc.ioc_value: _lookup_otx(v, otx_key)))
 
             for provider, fetcher in providers:
                 if provider in refused:

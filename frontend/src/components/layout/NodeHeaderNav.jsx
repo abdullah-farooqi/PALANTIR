@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatAgo } from '../../lib/format';
 
 const TABS = [
   { key: 'overview', label: 'Overview' },
@@ -14,7 +15,10 @@ export default function NodeHeaderNav({ node, currentView, onViewChange, onBack,
   const rawAddr = node?.collector_url ? node.collector_url.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '';
   const hostIp = rawAddr.endsWith(':20000') ? rawAddr.replace(':20000', '') : rawAddr;
 
+  const offline = node?.reachability && node.reachability !== 'reachable';
+
   return (
+    <>
     <div className="node-header-nav">
       {/* Left: Back button + Hostname + IP */}
       <div className="node-header-identity">
@@ -61,5 +65,11 @@ export default function NodeHeaderNav({ node, currentView, onViewChange, onBack,
         })}
       </div>
     </div>
+    {offline && (
+      <p className="node-header-offline" role="status">
+        This host stopped reporting{node.last_seen_at ? ` (last contact ${formatAgo(node.last_seen_at)})` : ''}. Containers, services and metrics shown for it are its last known state, not what is running now.
+      </p>
+    )}
+    </>
   );
 }

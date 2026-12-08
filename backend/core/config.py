@@ -134,6 +134,10 @@ class Settings(BaseSettings):
         default="",
         description="Optional shared token sent to PALANTIR host collector endpoints",
     )
+    AGENT_CA_FILE: str = Field(
+        default="",
+        description="Optional CA bundle used to verify https collectors; empty uses the system trust store",
+    )
     METRICS_RETENTION_HOURS: int = Field(default=24, ge=1)
     LOG_RETENTION_DAYS: int = Field(default=7, ge=1)
     PCAP_STORAGE_DIR: Path = Field(default=Path("/var/lib/palantir-evidence"))
@@ -154,6 +158,9 @@ class Settings(BaseSettings):
     PCAP_ALLOWLIST_DOMAINS: str = Field(default="")
     ABUSEIPDB_API_KEY: str = Field(default="", description="Optional AbuseIPDB API key for IOC enrichment")
     OTX_API_KEY: str = Field(default="", description="Optional AlienVault OTX API key for IOC enrichment")
+    PCAP_ABUSEIPDB_MIN_CONFIDENCE: int = Field(
+        default=75, ge=1, le=100, description="AbuseIPDB confidence at which an address counts as a threat"
+    )
     MALWAREBAZAAR_API_KEY: str = Field(
         default="", description="Optional abuse.ch key; sends SHA-256 hashes of rebuilt files to MalwareBazaar"
     )
