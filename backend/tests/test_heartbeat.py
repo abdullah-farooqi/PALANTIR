@@ -62,6 +62,7 @@ async def test_signed_report_moves_the_host_and_replays_are_refused(monkeypatch)
 @pytest.mark.parametrize("change,expected", [
     ({"token": "x" * 40}, 401),                 # wrong secret
     ({"timestamp": 1_000_000}, 401),            # stale clock or old capture
+    ({"timestamp": int(time.time()) + 120}, 401),  # future stamp would lock out honest reports
     ({"url": "http://127.0.0.1:20000"}, 400),   # the master itself
     ({"url": "http://169.254.169.254:80"}, 400),
     ({"url": "http://redis:6379"}, 400),        # a stack service name

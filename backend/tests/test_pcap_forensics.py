@@ -6,15 +6,17 @@ import re
 import socket
 import struct
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from starlette.requests import Request
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, select, text
 
 from core.config import settings
 from core.database import async_engine, get_sync_session
-from core.request_guards import RateLimiter, limiter
+from core.request_guards import MAX_TRACKED_CLIENTS, RateLimiter, client_key, limiter
 from core.storage import get_storage_backend, validate_pcap_magic
 from main import app
 from models.investigation import AgentInvestigation
@@ -456,6 +458,41 @@ def test_prune_expires_capture_carved_files_and_empty_directories(tmp_path, monk
         session.rollback()
 
 
+def test_prune_marks_rows_before_deleting_files(tmp_path, monkeypatch):
+    ev_id, _inv, _run = _seed_run(tmp_path, monkeypatch, b"capture", status="complete")
+    now = datetime.now(timezone.utc)
+    with get_sync_session() as session:
+        evidence = session.get(InvestigationEvidence, ev_id)
+        evidence.uploaded_at = now - timedelta(days=settings.PCAP_EVIDENCE_RETENTION_DAYS + 1)
+        capture_path = tmp_path / evidence.storage_key
+        session.commit()
+    real_unlink = Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+        if self == capture_path:
+            raise OSError("disk error")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    with get_sync_session() as session:
+        _prune_pcap_evidence(session, now)
+    with get_sync_session() as session:  # a fresh session: only committed state counts
+        assert session.get(InvestigationEvidence, ev_id).status == "unavailable"
+    assert capture_path.exists()  # an orphan the daily sweep removes, not a row pointing at a missing file
+
+
+def test_rate_limit_ignores_forwarded_for_from_public_peers_and_bounds_memory():
+    def request(peer, forwarded):
+        return Request({"type": "http", "client": (peer, 1), "headers": [(b"x-forwarded-for", forwarded.encode())]})
+
+    assert client_key(request("172.18.0.5", "198.51.100.7")) == "198.51.100.7"  # our proxy
+    assert client_key(request("8.8.8.8", "198.51.100.7")) == "8.8.8.8"  # a caller on the open port
+    window = RateLimiter()
+    for index in range(MAX_TRACKED_CLIENTS + 50):
+        window.retry_after(f"fake-{index}", 10, 120.0)
+    assert len(window.hits) <= MAX_TRACKED_CLIENTS + 1
+
+
 def test_metric_partitions_are_created_and_drain_the_default_partition():
     future = datetime(2031, 3, 15, tzinfo=timezone.utc)
     names = ["metric_snapshots_y2031m03", "metric_snapshots_y2031m04"]
@@ -596,7 +633,7 @@ async def test_every_api_route_rejects_anonymous_and_bogus_tokens(monkeypatch):
 @pytest.mark.parametrize(
     "ioc_type, pattern, stored_type, stored_pattern",
     [("cidr", "198.51.100.0/24", "ipv4", "198.51.100.0/24"), ("cidr", "2001:db8::/32", "ipv6", "2001:db8::/32"),
-     ("sha256", "A" * 64, "sha256", "a" * 64), ("ipv4", "203.0.113.9", "ipv4", "203.0.113.9")],
+     ("sha256", "A" * 64, "sha256", "a" * 64), ("ipv4", "8.8.8.8", "ipv4", "8.8.8.8")],
 )
 async def test_allowlist_entries_are_stored_under_a_type_the_database_accepts(ioc_type, pattern, stored_type, stored_pattern):
     from core.api_auth import get_api_role as role

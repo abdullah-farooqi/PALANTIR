@@ -324,7 +324,7 @@ require_port() {
     echo -e "${YELLOW}Port ${port} could not be freed, so ${service_name} now uses ${moved} (saved to .env).${NC}"
 }
 
-MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-worker-core palantir-celery-beat palantir-ui)
+MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-worker-core palantir-celery-worker-transfer palantir-celery-worker-metrics palantir-celery-beat palantir-ui)
 
 # A network made before PALANTIR_SUBNET existed has another subnet. Compose then recreates it, and that fails
 # while containers outside the list below (Authentik, Caddy) are still attached. Take the whole project down

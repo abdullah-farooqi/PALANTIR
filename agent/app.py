@@ -31,6 +31,12 @@ def _stop_pcap_manager() -> None:
 
 
 @app.on_event("startup")
+def _warn_open_collector() -> None:
+    if not agent_config.AGENT_TOKEN:
+        print("[palantir-collector] WARNING: PALANTIR_AGENT_TOKEN is unset; telemetry routes accept any caller", flush=True)
+
+
+@app.on_event("startup")
 def _start_heartbeat() -> None:
     master_url = os.getenv("PALANTIR_MASTER_URL", "").strip()
     if not master_url:

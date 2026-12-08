@@ -132,13 +132,15 @@ export function intelStatus(detail) {
   const names = sources.map((s) => (s.updated ? `${s.name} (updated ${s.updated.slice(0, 10)})` : s.name));
   const hits = detail?.metrics_summary?.iocs?.threats || 0;
   const onlyAddresses = sources.every((s) => s.covers === 'IP addresses');
+  // Runs analysed before sources recorded what they cover may have checked domains.
+  const noDomains = !onlyAddresses && sources.every((s) => s.covers);
   const credits = [...new Set(sources.map((s) => s.credit).filter(Boolean))];
   const skipped = sources.reduce((total, s) => total + (s.unchecked || 0), 0);
   return {
     checked: true,
     value: hits ? `${hits} match${hits === 1 ? '' : 'es'}` : skipped ? 'No matches so far' : 'No matches',
     short: `${sources.map((s) => s.name).join(', ')}${onlyAddresses ? ' (IP addresses only)' : ''}`,
-    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only. Domains and files are not checked, apart from the harmless EICAR test file' : ''}.${skipped ? ` ${plural(skipped, 'lookup')} did not fit in the time limit, so some indicators were not checked.` : ''}${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
+    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only. Domains and files are not checked, apart from the harmless EICAR test file' : ''}${noDomains ? '. Domains are not checked' : ''}.${skipped ? ` ${plural(skipped, 'lookup')} did not fit in the time limit, so some indicators were not checked.` : ''}${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
   };
 }
 

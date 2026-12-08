@@ -70,12 +70,22 @@ class AlertService:
         except (OverflowError, OSError, TypeError, ValueError):
             logger.warning("Ignoring invalid source timestamp for alert on %s", safe_hostname)
 
+        alert_name = str(data.get("alert", "unknown"))[:255]
+        chart = str(data.get("chart", "unknown"))[:255]
+        if event_at is not None:  # a resent webhook (retry or replay) must not raise a second event or investigation
+            duplicate = (await session.execute(select(AlertEvent).where(
+                AlertEvent.node_id == node.id, AlertEvent.alert_name == alert_name, AlertEvent.chart == chart,
+                AlertEvent.status == alert_status, AlertEvent.event_at == event_at,
+            ).limit(1))).scalar_one_or_none()
+            if duplicate:
+                return duplicate
+
         try:
             event = AlertEvent(
                 node_id=node.id,
                 event_at=event_at,
-                alert_name=str(data.get("alert", "unknown"))[:255],
-                chart=str(data.get("chart", "unknown"))[:255],
+                alert_name=alert_name,
+                chart=chart,
                 status=alert_status,
                 value=val,
                 units=str(data["units"])[:64] if data.get("units") is not None else None,
