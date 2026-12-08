@@ -91,7 +91,7 @@ Docker alternative: `bash scripts/Automatic-Host-Setup.sh`, without sudo (uses a
 * Signed with HMAC-SHA256 using the agent token. The token is never sent.
 * The master only updates an already enrolled, active host with the same machine ID. It never creates one.
 * Reports older than 5 minutes or older than the last accepted one are refused; loopback, link-local and service names are refused. Keep host clocks synchronised.
-* All hosts share one agent token, so any host holding it could redirect another host's polling if it knows that machine ID. Protect the token.
+* A host that registered itself signs with its own key, so no other host can redirect its polling. Hosts still on the shared agent token can redirect each other if they know the machine ID: run their setup again to give them their own key, and protect the shared token.
 
 Setup:
 1. Hosts must reach the master. Set `PALANTIR_LAN_BIND_IP` to the master's LAN or VPN address and run the `caddy` service. The backend port stays on loopback.

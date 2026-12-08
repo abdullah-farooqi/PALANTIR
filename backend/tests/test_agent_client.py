@@ -8,7 +8,7 @@ from integrations.agent.client import AgentCollectorClient, CollectorRequestErro
 
 
 def test_client_maps_canonical_vm_category_and_stale_data():
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
     requested = []
 
     async def fake_get(path, params=None, timeout=None):
@@ -32,7 +32,7 @@ def test_client_maps_canonical_vm_category_and_stale_data():
 
 
 def test_client_adapts_canonical_network_interfaces_for_existing_consumers():
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
 
     async def fake_get(path, params=None, timeout=None):
         return {
@@ -48,7 +48,7 @@ def test_client_adapts_canonical_network_interfaces_for_existing_consumers():
 
 
 def test_client_falls_back_to_legacy_metrics_route():
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
     requested = []
 
     async def fake_get(path, params=None, timeout=None):
@@ -65,7 +65,7 @@ def test_client_falls_back_to_legacy_metrics_route():
 
 
 def test_client_does_not_mask_canonical_authorization_errors_with_legacy_retry():
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
     requested = []
 
     async def fake_get(path, params=None, timeout=None):
@@ -80,7 +80,7 @@ def test_client_does_not_mask_canonical_authorization_errors_with_legacy_retry()
 
 
 def test_client_sends_alert_trigger_on_canonical_pcap_snapshot():
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
     requested = []
 
     async def fake_post(path, params=None, timeout=None, json_body=None):
@@ -95,7 +95,7 @@ def test_client_sends_alert_trigger_on_canonical_pcap_snapshot():
 
 
 def test_client_prefers_canonical_pcap_files_route():
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
     requested = []
 
     async def fake_get(path, params=None, timeout=None):
@@ -112,7 +112,7 @@ def test_client_prefers_canonical_pcap_files_route():
 def test_capture_status_says_how_far_the_host_clock_is_from_the_masters():
     from datetime import datetime, timedelta, timezone
 
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
     behind = datetime.now(timezone.utc) - timedelta(hours=9, minutes=30)
 
     async def fake_get(path, params=None, timeout=None):
@@ -126,7 +126,7 @@ def test_capture_status_says_how_far_the_host_clock_is_from_the_masters():
 
 
 def test_client_falls_back_to_legacy_pcap_files_route():
-    client = AgentCollectorClient("http://agent")
+    client = AgentCollectorClient("http://agent", token=None)
     requested = []
 
     async def fake_get(path, params=None, timeout=None):
@@ -155,9 +155,9 @@ def test_client_reports_agent_error_detail_and_does_not_retry_a_real_not_found(m
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
     with pytest.raises(CollectorRequestError) as error:
-        asyncio.run(AgentCollectorClient("http://agent").start_container("ghost"))
+        asyncio.run(AgentCollectorClient("http://agent", token=None).start_container("ghost"))
     with pytest.raises(CollectorRequestError) as missing_route:
-        asyncio.run(AgentCollectorClient("http://agent")._post("/v1/unknown"))
+        asyncio.run(AgentCollectorClient("http://agent", token=None)._post("/v1/unknown"))
 
     assert str(error.value) == "Host collector request failed (HTTP 404): Container ghost not found"
     assert error.value.route_missing is False
@@ -179,7 +179,7 @@ def test_a_timeout_error_names_what_happened_instead_of_an_empty_reason(monkeypa
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: TimingOut())
 
     with pytest.raises(RuntimeError, match=r"request failed: ReadTimeout$"):
-        asyncio.run(AgentCollectorClient("http://agent")._get("/v1/anything"))
+        asyncio.run(AgentCollectorClient("http://agent", token=None)._get("/v1/anything"))
 
 
 def _serve(monkeypatch, handler):
@@ -198,5 +198,5 @@ def test_a_failed_download_leaves_no_partial_file(case, monkeypatch, tmp_path):
     _serve(monkeypatch, lambda request: httpx.Response(200, content=stream(), headers={"content-type": "application/zstd"}))
     target = tmp_path / "evidence-1.partial"
     with pytest.raises(RuntimeError, match="PCAP file download failed: (PCAP file exceeds|ReadError|connection reset)"):
-        asyncio.run(AgentCollectorClient("http://agent").download_pcap_file("capture_20261204T105807Z_650a7f3fb707.pcap", target, max_bytes=100_000))
+        asyncio.run(AgentCollectorClient("http://agent", token=None).download_pcap_file("capture_20261204T105807Z_650a7f3fb707.pcap", target, max_bytes=100_000))
     assert not target.exists()

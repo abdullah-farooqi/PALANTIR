@@ -485,7 +485,8 @@ def test_rate_limit_ignores_forwarded_for_from_public_peers_and_bounds_memory():
     def request(peer, forwarded):
         return Request({"type": "http", "client": (peer, 1), "headers": [(b"x-forwarded-for", forwarded.encode())]})
 
-    assert client_key(request("172.18.0.5", "198.51.100.7")) == "198.51.100.7"  # our proxy
+    assert client_key(request("10.213.77.5", "198.51.100.7")) == "198.51.100.7"  # our proxy
+    assert client_key(request("192.168.1.50", "198.51.100.7")) == "192.168.1.50"  # a LAN caller cannot rename itself
     assert client_key(request("8.8.8.8", "198.51.100.7")) == "8.8.8.8"  # a caller on the open port
     window = RateLimiter()
     for index in range(MAX_TRACKED_CLIENTS + 50):

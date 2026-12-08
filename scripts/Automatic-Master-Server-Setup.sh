@@ -92,7 +92,6 @@ ensure_env_secret() {
 
 ensure_env_secret "POSTGRES_PASSWORD" "palantir-db"
 ensure_env_secret "REDIS_PASSWORD" "palantir-redis"
-ensure_env_secret "PALANTIR_WEBHOOK_SECRET" "palantir-webhook"
 ensure_env_secret "PALANTIR_API_READ_TOKEN" "palantir-read"
 ensure_env_secret "PALANTIR_API_ADMIN_TOKEN" "palantir-admin"
 ensure_env_secret "PALANTIR_API_ENROLL_TOKEN" "palantir-enroll"
@@ -446,14 +445,14 @@ if [ -n "${POSTGRES_PASS}" ]; then
 fi
 
 echo -e "${CYAN}Initializing PostgreSQL schema & partitioned tables...${NC}"
-docker exec -i palantir-postgres psql -U palantir -d palantir < sql/init.sql >/dev/null
+docker exec -i palantir-postgres psql -v ON_ERROR_STOP=1 -U palantir -d palantir < sql/init.sql >/dev/null
 
 if [ -d sql/migrations ]; then
   echo -e "${CYAN}Applying additive SQL migrations...${NC}"
   for migration in sql/migrations/*.sql; do
     [ -f "$migration" ] || continue
     echo -e "  • $(basename "$migration")"
-    docker exec -i palantir-postgres psql -U palantir -d palantir < "$migration" >/dev/null
+    docker exec -i palantir-postgres psql -v ON_ERROR_STOP=1 -U palantir -d palantir < "$migration" >/dev/null
   done
 fi
 
@@ -469,7 +468,6 @@ if [ -d frontend ]; then
     npm install --quiet
   fi
   
-  AGENT_TOKEN_VALUE="$(cd "$REPO_ROOT" && setting AGENT_AUTH_TOKEN "")"
   ENROLL_TOKEN_VALUE="$(cd "$REPO_ROOT" && setting PALANTIR_API_ENROLL_TOKEN "")"
   API_BIND_IP="$(cd "$REPO_ROOT" && setting PALANTIR_API_BIND_IP 127.0.0.1)"
   if [ "${API_BIND_IP}" = "127.0.0.1" ] || [ "${API_BIND_IP}" = "localhost" ]; then
@@ -487,9 +485,9 @@ if [ -d frontend ]; then
   echo -e "Master Backend API : ${CYAN}http://localhost:${PALANTIR_PORT_API}${NC} (Swagger: ${YELLOW}http://localhost:${PALANTIR_PORT_API}/docs${NC})"
   echo -e "Master UI Dashboard: ${CYAN}http://localhost:${PALANTIR_PORT_UI}${NC}"
   echo -e "Backend image      : ${YELLOW}${BACKEND_IMAGE}${NC}"
-  if [ -n "${AGENT_TOKEN_VALUE}" ]; then
+  if [ -n "${ENROLL_TOKEN_VALUE}" ]; then
     echo -e "On each host to monitor, run this one line. The host then registers itself and appears in the UI:"
-    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | env PALANTIR_AGENT_TOKEN=${AGENT_TOKEN_VALUE} PALANTIR_MASTER_URL=${MASTER_API_URL} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
+    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | env PALANTIR_MASTER_URL=${MASTER_API_URL} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
     if [ "${MASTER_API_HOST}" = "127.0.0.1" ]; then
       echo -e "${YELLOW}The API only listens on this machine, so only a collector on this machine can register itself.${NC}"
       echo -e "${YELLOW}For other machines, run this once: PALANTIR_API_BIND_IP=0.0.0.0 bash scripts/Automatic-Master-Server-Setup.sh${NC}"

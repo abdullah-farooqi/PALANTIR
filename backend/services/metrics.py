@@ -179,8 +179,8 @@ class MetricsService:
         self.collector: Optional[AgentCollectorClient] = None
         self.contact_successful = False
 
-    def use_collector(self, collector_url: Optional[str]) -> None:
-        self.collector = AgentCollectorClient(collector_url) if collector_url else None
+    def use_collector(self, collector_url: Optional[str], token: Optional[str] = None) -> None:
+        self.collector = AgentCollectorClient(collector_url, token=token) if collector_url else None
 
     # ------------------------------------------------------------------ entry point
     async def collect_and_persist(self, node_id: int, session) -> bool:

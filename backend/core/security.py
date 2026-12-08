@@ -1,10 +1,7 @@
-import hmac
 import ipaddress
 import re
 import socket
-from typing import Optional
 from urllib.parse import urlparse
-from core.config import settings
 
 # RFC 1123 hostname validation
 HOSTNAME_REGEX = re.compile(
@@ -47,21 +44,6 @@ def redact_sensitive_message(value: str | None) -> str | None:
     message = re.sub(r"(?<![:\w/])(?:[A-Za-z]:)?/(?!/)(?:[^/\s]+/)*[^/\s]*", "[path]", message)
     message = re.sub(r"(?i)(?<![\w])(?:[A-Z]:\\)(?:[^\\\s]+\\)*[^\\\s]*", "[path]", message)
     return message[:1000]
-
-
-def verify_webhook_secret(secret_header: Optional[str]) -> bool:
-    """
-    Verifies the X-PALANTIR-Secret webhook header using constant-time comparison
-    (hmac.compare_digest) to prevent timing attacks.
-    """
-    if not secret_header or not isinstance(secret_header, str):
-        return False
-    if not settings.PALANTIR_WEBHOOK_SECRET:
-        return False
-    return hmac.compare_digest(
-        secret_header.encode("utf-8"),
-        settings.PALANTIR_WEBHOOK_SECRET.encode("utf-8"),
-    )
 
 
 def validate_collector_url(url: str) -> str:

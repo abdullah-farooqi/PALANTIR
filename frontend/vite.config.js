@@ -17,6 +17,7 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { originGuard } from './originGuard.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -64,7 +65,8 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
-    plugins: [react()],
+    // Without a token to add (Caddy/Authentik in front), there is nothing to protect here.
+    plugins: [react(), token ? originGuard() : null],
     // Keep Vite's writable optimizer cache out of node_modules. Dependencies may
     // be installed by another user/container and left read-only for this account.
     cacheDir: path.resolve(here, '.vite'),
