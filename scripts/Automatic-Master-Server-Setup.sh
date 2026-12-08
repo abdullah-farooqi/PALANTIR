@@ -149,6 +149,25 @@ save_setting() {
   export "${name}=${value}"
 }
 
+# Can other machines reach the API? Asked once: opening it also shows it to everyone else on the network.
+choose_api_access() {
+  local answer
+  if [ -n "${PALANTIR_API_BIND_IP:-}" ]; then  # given on the command line: keep it for later runs
+    save_setting PALANTIR_API_BIND_IP "${PALANTIR_API_BIND_IP}"
+    return 0
+  fi
+  [ "$(setting PALANTIR_API_BIND_IP 127.0.0.1)" = "127.0.0.1" ] || return 0
+  [ "$(setting PALANTIR_API_BIND_ASKED 0)" != "1" ] && [ -t 0 ] || return 0
+  echo -e "Hosts on other computers can only register if this master accepts connections from the network."
+  echo -e "${YELLOW}Everyone on that network can then reach the API. It needs a token, but it is plain HTTP, so use a network you trust.${NC}"
+  read -r -p "Will other machines connect to this master? [Y/n] " answer || return 0
+  case "${answer}" in
+    "" | [Yy]*) save_setting PALANTIR_API_BIND_IP 0.0.0.0 ;;
+  esac
+  save_setting PALANTIR_API_BIND_ASKED 1
+}
+choose_api_access
+
 # >>> port-takeover (identical in both setup scripts; scripts/tests/test_port_conflicts.sh checks that)
 # Frees a port without ever using "kill -9" or "fuser -k". PALANTIR's own containers are removed.
 # Anything else is left running (the caller moves to a free port) unless PALANTIR_FREE_PORTS=1:
@@ -473,7 +492,7 @@ if [ -d frontend ]; then
     echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | env PALANTIR_AGENT_TOKEN=${AGENT_TOKEN_VALUE} PALANTIR_MASTER_URL=${MASTER_API_URL} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
     if [ "${MASTER_API_HOST}" = "127.0.0.1" ]; then
       echo -e "${YELLOW}The API only listens on this machine, so only a collector on this machine can register itself.${NC}"
-      echo -e "${YELLOW}For other machines: set PALANTIR_API_BIND_IP=0.0.0.0 in .env and rerun (every API call still needs a token).${NC}"
+      echo -e "${YELLOW}For other machines, run this once: PALANTIR_API_BIND_IP=0.0.0.0 bash scripts/Automatic-Master-Server-Setup.sh${NC}"
     fi
   fi
   echo -e "=====================================================\n"
