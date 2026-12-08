@@ -68,7 +68,7 @@ class AgentCollectorClient:
         timeout: float | None = None,
     ) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout, verify=settings.AGENT_CA_FILE or True) as client:
                 response = await client.get(
                     f"{self.base_url}{path}", params=params, headers=self._headers()
                 )
@@ -90,7 +90,7 @@ class AgentCollectorClient:
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout, verify=settings.AGENT_CA_FILE or True) as client:
                 response = await client.post(
                     f"{self.base_url}{path}", params=params, json=json_body, headers=self._headers()
                 )
@@ -261,7 +261,7 @@ class AgentCollectorClient:
         content_type = "application/octet-stream"
         last_error: Exception | None = None
         try:
-            async with httpx.AsyncClient(timeout=transfer_timeout) as client:
+            async with httpx.AsyncClient(timeout=transfer_timeout, verify=settings.AGENT_CA_FILE or True) as client:
                 for index, url in enumerate(paths):
                     try:
                         async with client.stream("GET", url, headers=self._headers()) as response:

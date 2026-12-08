@@ -17,6 +17,7 @@ from core.security import validate_collector_url
 from models.node import MonitoredNode
 
 MAX_CLOCK_SKEW_SECONDS = 300
+MAX_FUTURE_SKEW_SECONDS = 30  # a future stamp is stored and would block honest reports until the clock catches up
 
 
 class HeartbeatRejected(Exception):
@@ -62,7 +63,8 @@ async def apply_heartbeat(
         expected_signature(token, machine_id, collector_url, timestamp).encode(), signature.encode()
     ):
         raise HeartbeatRejected(401, "Invalid heartbeat signature")
-    if abs((now if now is not None else time.time()) - timestamp) > MAX_CLOCK_SKEW_SECONDS:
+    age = (now if now is not None else time.time()) - timestamp
+    if age > MAX_CLOCK_SKEW_SECONDS or -age > MAX_FUTURE_SKEW_SECONDS:
         raise HeartbeatRejected(401, "Heartbeat timestamp is outside the accepted window; check the host clock")
     url = _require_remote_address(collector_url)
 

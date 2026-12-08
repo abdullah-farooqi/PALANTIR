@@ -36,6 +36,7 @@ x-celery-worker: &celery-worker
     PCAP_THREAT_FEEDS_ENABLED: ${PCAP_THREAT_FEEDS_ENABLED:-1}
     ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
     OTX_API_KEY: ${OTX_API_KEY:-}
+    PCAP_ABUSEIPDB_MIN_CONFIDENCE: ${PCAP_ABUSEIPDB_MIN_CONFIDENCE:-75}
     MALWAREBAZAAR_API_KEY: ${MALWAREBAZAAR_API_KEY:-}
     VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
     PCAP_HASH_LOOKUP_MAX_FILES: ${PCAP_HASH_LOOKUP_MAX_FILES:-25}
@@ -140,6 +141,7 @@ services:
       PCAP_THREAT_FEEDS_ENABLED: ${PCAP_THREAT_FEEDS_ENABLED:-1}
       ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
       OTX_API_KEY: ${OTX_API_KEY:-}
+      PCAP_ABUSEIPDB_MIN_CONFIDENCE: ${PCAP_ABUSEIPDB_MIN_CONFIDENCE:-75}
       MALWAREBAZAAR_API_KEY: ${MALWAREBAZAAR_API_KEY:-}
       VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
       PCAP_HASH_LOOKUP_MAX_FILES: ${PCAP_HASH_LOOKUP_MAX_FILES:-25}
@@ -256,10 +258,12 @@ services:
       - caddy_data:/data
       - caddy_config:/config
 
+  # Packet analysis (CPU-heavy, up to 10 minutes a job). Transfers and metrics have their own workers below, so
+  # long analyses cannot hold them back. Starting this service starts those too.
   celery_worker:
     <<: *celery-worker
     container_name: palantir-celery-worker
-    command: celery -A workers.celery_app.celery_app worker --loglevel=info -n pcap@%h --concurrency=${CELERY_WORKER_CONCURRENCY:-2} -Q pcap_analysis,pcap_transfer
+    command: celery -A workers.celery_app.celery_app worker --loglevel=info -n pcap@%h --concurrency=${CELERY_WORKER_CONCURRENCY:-2} -Q pcap_analysis
     depends_on:
       backend:
         condition: service_started
@@ -269,8 +273,38 @@ services:
         condition: service_healthy
       celery_worker_core:
         condition: service_started
+      celery_worker_transfer:
+        condition: service_started
+      celery_worker_metrics:
+        condition: service_started
 
-  # Metrics collection, alerts, heartbeats, anomaly scoring and hash lookups. Started with celery_worker.
+  # Capture downloads from collectors and alert snapshots (waiting on the network, not the CPU).
+  celery_worker_transfer:
+    <<: *celery-worker
+    container_name: palantir-celery-worker-transfer
+    command: celery -A workers.celery_app.celery_app worker --loglevel=info -n transfer@%h --concurrency=${CELERY_WORKER_TRANSFER_CONCURRENCY:-2} -Q pcap_transfer
+    depends_on:
+      backend:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Fleet polling, anomaly scoring and the beat heartbeat.
+  celery_worker_metrics:
+    <<: *celery-worker
+    container_name: palantir-celery-worker-metrics
+    command: celery -A workers.celery_app.celery_app worker --loglevel=info -n metrics@%h --concurrency=${CELERY_WORKER_METRICS_CONCURRENCY:-2} -Q metrics
+    depends_on:
+      backend:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Investigations, hash lookups, maintenance and recovery of interrupted work (queue "default").
   celery_worker_core:
     <<: *celery-worker
     container_name: palantir-celery-worker-core

@@ -1188,3 +1188,15 @@ async def test_export_reports_each_files_latest_run_and_the_worst_score(client, 
 
     assert report["iocs"] == [{"type": "ipv4", "value": "1.10.16.10", "allowlisted": False, "threat_intel_match": match}]
     assert report["severity"]["overall_score"] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_resent_alert_webhook_does_not_create_a_second_event(existing_node: MonitoredNode):
+    from services.alerts import AlertService
+
+    payload = {"node": existing_node.hostname, "alert": "dedupe-test", "chart": "x.y",
+               "status": "CLEAR", "timestamp": 1_700_000_000.0}
+    async with AsyncSessionLocal() as session:
+        first = await AlertService().receive_and_classify(payload, session)
+        second = await AlertService().receive_and_classify(payload, session)
+    assert first.id == second.id

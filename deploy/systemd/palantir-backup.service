@@ -1,0 +1,12 @@
+# Nightly PostgreSQL dump, 7 days kept. Install: see docs/resilience.md. Replace /opt/palantir with your checkout.
+# Not covered: the evidence volume (captures expire by design) and .env (keep a copy of your secrets elsewhere).
+[Unit]
+Description=PALANTIR database backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/palantir
+# Written to .part first, so a failed dump never replaces or looks like a good backup.
+ExecStart=/bin/sh -ec 'mkdir -p /var/backups/palantir; f=/var/backups/palantir/palantir-$(date +%%F).dump; /usr/bin/docker compose exec -T postgres pg_dump -U palantir -Fc palantir > "$f.part"; mv "$f.part" "$f"; find /var/backups/palantir -name "palantir-*.dump" -mtime +7 -delete'

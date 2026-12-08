@@ -210,18 +210,15 @@ def _prune_pcap_evidence(session, now: datetime) -> tuple[int, int]:
         evicted[row.id] = "PCAP evidence was removed to stay within the configured storage limit."
         total -= sizes[row.id]
 
-    removed = 0
+    # Rows change first and are committed before any file is deleted: a failure in between then leaves an
+    # orphan file (swept below) instead of a "complete" row whose file is gone.
+    to_unlink: list[Path] = []
     referenced: set[Path] = set()
     for row in rows:
         path = _evidence_file(root, row.storage_key)
         if row.id in evicted:
             if path:
-                try:
-                    path.unlink(missing_ok=True)
-                    removed += 1
-                except OSError:
-                    logger.warning("Could not remove expired PCAP evidence %s", row.id, exc_info=True)
-                    continue
+                to_unlink.append(path)
             row.storage_key = None
             row.status = "unavailable"
             row.error_message = evicted[row.id]
@@ -236,15 +233,20 @@ def _prune_pcap_evidence(session, now: datetime) -> tuple[int, int]:
             )
         ).scalars():
             path = _evidence_file(root, artifact.storage_key)
-            try:
-                if path:
-                    path.unlink(missing_ok=True)
-            except OSError:
-                logger.warning("Could not remove expired carved artifact %s", artifact.id, exc_info=True)
-                continue
+            if path:
+                to_unlink.append(path)
             artifact.storage_key = None
             artifact.extraction_error = evicted[artifact.evidence_id]
         session.flush()
+
+    session.commit()
+    removed = 0
+    for path in to_unlink:
+        try:
+            path.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            logger.warning("Could not remove expired PCAP file %s; the orphan sweep will retry", path, exc_info=True)
 
     # Protect active forensic artifacts from orphan cleanup
     artifact_storage_keys = session.execute(
@@ -283,25 +285,27 @@ def _prune_pcap_evidence(session, now: datetime) -> tuple[int, int]:
 
 @celery_app.task(bind=True)
 def prune_old_snapshots(self):
-    """Prune metric snapshots and structured host logs using configured retention."""
+    """Prune metric snapshots, host logs and PCAP evidence. Each step has its own transaction, so one failing cannot undo the others."""
     now = datetime.now(timezone.utc)
     metric_cutoff = now - timedelta(hours=settings.METRICS_RETENTION_HOURS)
     log_cutoff = now - timedelta(days=settings.LOG_RETENTION_DAYS)
-    with get_sync_session() as session:
+
+    def metrics(session):
+        return session.execute(delete(MetricSnapshot).where(MetricSnapshot.collected_at < metric_cutoff)).rowcount
+
+    def logs(session):
+        return session.execute(delete(LogEvent).where(LogEvent.event_at < log_cutoff)).rowcount
+
+    results, failed = {}, None
+    for name, step in (("metric snapshots", metrics), ("log events", logs),
+                       ("expired and orphaned PCAP files", lambda session: _prune_pcap_evidence(session, now))):
         try:
-            result = session.execute(delete(MetricSnapshot).where(MetricSnapshot.collected_at < metric_cutoff))
-            log_result = session.execute(delete(LogEvent).where(LogEvent.event_at < log_cutoff))
-            pcap_removed, pcap_orphaned = _prune_pcap_evidence(session, now)
-            session.commit()
-            logger.info(
-                "Pruned %s metric snapshots, %s log events, %s expired PCAP files, and %s orphaned PCAP files (metric cutoff %s, log cutoff %s).",
-                result.rowcount,
-                log_result.rowcount,
-                pcap_removed,
-                pcap_orphaned,
-                metric_cutoff,
-                log_cutoff,
-            )
+            with get_sync_session() as session:
+                results[name] = step(session)
+                session.commit()
         except Exception as exc:
-            logger.error(f"Failed to prune old snapshots: {exc}")
-            session.rollback()
+            logger.exception("Pruning %s failed", name)
+            failed = failed or exc
+    logger.info("Pruned %s (metric cutoff %s, log cutoff %s).", results, metric_cutoff, log_cutoff)
+    if failed:
+        raise failed  # the task shows as failed in Celery instead of passing silently

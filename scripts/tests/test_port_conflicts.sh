@@ -128,6 +128,22 @@ check "master: prints a self-registering host command from main" \
   'grep -q "raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/.*PALANTIR_MASTER_URL=http://127.0.0.1:8000 PALANTIR_ENROLL_TOKEN=palantir-enroll-" "$WORK/out"'
 check "master: repairs a name conflict and retries" '[ "$(grep -c "compose up" "$STATE/calls.log")" -eq 2 ]'
 check "master: never uses sudo to kill" '! grep -qE "^sudo .*kill" "$STATE/calls.log"'
+# ── whether other machines can reach the API: asked once on a terminal, never opened unattended ──
+check "master: unattended install keeps the API closed" 'grep -qx "PALANTIR_API_BIND_IP=127.0.0.1" "$WORK/repo/.env"'
+ask_master() {  # $1 = what the user types
+  reset_state
+  { sleep 2; printf '%b' "$1"; sleep 5; } |
+    PATH="$WORK/bin:$PATH" timeout 90 script -qec "bash $WORK/repo/scripts/Automatic-Master-Server-Setup.sh" /dev/null > "$WORK/out" 2>&1
+}
+bind_is() { [ "$(grep '^PALANTIR_API_BIND_IP=' "$WORK/repo/.env" | tail -n1)" = "PALANTIR_API_BIND_IP=$1" ]; }
+rm -f "$WORK/repo/.env"; ask_master '\n'
+check "master: Enter opens the API to other machines and saves it" 'grep -q "Will other machines connect" "$WORK/out" && bind_is 0.0.0.0'
+rm -f "$WORK/repo/.env"; ask_master 'n\n'
+check "master: answering no keeps it closed" 'bind_is 127.0.0.1'
+ask_master ''
+check "master: the question is not repeated" '! grep -q "Will other machines connect" "$WORK/out" && bind_is 127.0.0.1'
+reset_state; PALANTIR_API_BIND_IP=0.0.0.0 run_master
+check "master: a value given on the command line is saved" 'bind_is 0.0.0.0'
 mkdir -p "$WORK/root"; printf '#!/bin/sh\necho 0\n' > "$WORK/root/id"; chmod +x "$WORK/root/id"
 reset_state
 PATH="$WORK/root:$WORK/bin:$PATH" timeout 30 bash "$WORK/repo/scripts/Automatic-Master-Server-Setup.sh" < /dev/null > "$WORK/out" 2>&1
