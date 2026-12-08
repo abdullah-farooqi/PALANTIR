@@ -19,7 +19,6 @@ from api.v1.catalog import router as metric_catalog_router
 from api.v1.fleet_logs import router as fleet_logs_router
 from api.v1.health import router as operational_health_router
 from api.v1.settings import router as settings_router
-from api.v1.internal import router as internal_router
 from api.v1.copilot import router as copilot_router
 from api.v1.prometheus import router as prometheus_router
 
@@ -104,5 +103,4 @@ app.include_router(
     prefix=settings.API_V1_STR,
     dependencies=[Depends(require_read)],
 )
-app.include_router(internal_router, prefix="/internal")
 app.include_router(prometheus_router)

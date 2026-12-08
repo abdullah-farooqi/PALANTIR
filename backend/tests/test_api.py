@@ -26,7 +26,6 @@ from models.pcap_analysis import (
 )
 from core.database import AsyncSessionLocal
 from services import investigations as investigation_service
-from services import alerts as alert_service
 from sqlalchemy import select
 from workers.pcap_pipeline import (
     pcap_analysis_extract_iocs,
@@ -57,14 +56,12 @@ async def client(monkeypatch):
     # Business endpoint tests use an explicit test-only admin identity. API
     # authentication itself is covered independently in test_security.py.
     app.dependency_overrides[get_api_role] = lambda: "admin"
-    monkeypatch.setattr(settings, "PALANTIR_WEBHOOK_SECRET", "test-webhook-secret-" + "x" * 40)
     monkeypatch.setattr(investigation_service, "_enqueue", lambda *_args, **_kwargs: None)
 
     async def no_pcap_request(*_args, **_kwargs):
         return 0
 
     monkeypatch.setattr(investigation_service, "request_pcap_evidence_for_alert", no_pcap_request)
-    monkeypatch.setattr(alert_service, "request_pcap_evidence_for_alert", no_pcap_request)
     try:
         async with AsyncClient(
             transport=ASGITransport(app=app),
@@ -390,112 +387,6 @@ async def test_alerts_and_anomalies_endpoints(client: AsyncClient, existing_node
 
     resp = await client.get("/api/v1/nodes/999999/anomalies")
     assert resp.status_code == 404
-
-
-# =====================================================================
-# Internal Webhook (/internal/alert) Security & Classification
-# =====================================================================
-
-@pytest.mark.asyncio
-async def test_internal_webhook_auth_and_processing(client: AsyncClient, existing_node: MonitoredNode):
-    payload = {
-        "node": existing_node.hostname,
-        "alert": "test_security_spike",
-        "chart": "system.cpu",
-        "status": "CRITICAL",
-        "value": 98.7,
-        "units": "%",
-    }
-
-    # 1. Missing secret header -> 403 Forbidden
-    resp = await client.post("/internal/alert", json=payload)
-    assert resp.status_code == 403
-
-    # 2. Invalid secret header -> 403 Forbidden
-    resp = await client.post(
-        "/internal/alert",
-        headers={"X-PALANTIR-Secret": "invalid-secret"},
-        json=payload,
-    )
-    assert resp.status_code == 403
-
-    # 3. Valid secret but unregistered node -> 200 Ignored
-    unregistered_payload = dict(payload, node="unknown-ghost-node")
-    resp = await client.post(
-        "/internal/alert",
-        headers={"X-PALANTIR-Secret": settings.PALANTIR_WEBHOOK_SECRET},
-        json=unregistered_payload,
-    )
-    assert resp.status_code == 200
-    assert resp.json()["status"] == "ignored"
-
-    # 4. Valid secret and registered node -> 200 Received and an investigation link.
-    resp = await client.post(
-        "/internal/alert",
-        headers={"X-PALANTIR-Secret": settings.PALANTIR_WEBHOOK_SECRET},
-        json=payload,
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] == "received"
-    event_id = data["event_id"]
-
-    # Verify event in DB
-    async with AsyncSessionLocal() as session:
-        stmt = select(AlertEvent).where(AlertEvent.id == event_id)
-        ev = (await session.execute(stmt)).scalar_one_or_none()
-        assert ev is not None
-        assert ev.alert_name == "test_security_spike"
-        assert ev.status == "CRITICAL"
-        assert ev.triggered_agent is False
-        assert ev.investigation_id is not None
-
-    # 5. Case-insensitivity normalization test (lowercase "warning" -> "WARNING")
-    warn_payload = {
-        "node": existing_node.hostname,
-        "alert": "ram_pressure",
-        "chart": "system.ram",
-        "status": "warning",
-        "value": 85.0,
-        "units": "%",
-    }
-    resp = await client.post(
-        "/internal/alert",
-        headers={"X-PALANTIR-Secret": settings.PALANTIR_WEBHOOK_SECRET},
-        json=warn_payload,
-    )
-    assert resp.status_code == 200
-    warn_event_id = resp.json()["event_id"]
-
-    async with AsyncSessionLocal() as session:
-        stmt = select(AlertEvent).where(AlertEvent.id == warn_event_id)
-        ev = (await session.execute(stmt)).scalar_one_or_none()
-        assert ev.status == "WARNING"
-        assert ev.triggered_agent is False
-        assert ev.investigation_id is not None
-
-    # 6. CLEAR status -> triggered_agent should be False
-    clear_payload = {
-        "node": existing_node.hostname,
-        "alert": "ram_pressure",
-        "chart": "system.ram",
-        "status": "CLEAR",
-        "value": 40.0,
-        "units": "%",
-    }
-    resp = await client.post(
-        "/internal/alert",
-        headers={"X-PALANTIR-Secret": settings.PALANTIR_WEBHOOK_SECRET},
-        json=clear_payload,
-    )
-    assert resp.status_code == 200
-    clear_event_id = resp.json()["event_id"]
-
-    async with AsyncSessionLocal() as session:
-        stmt = select(AlertEvent).where(AlertEvent.id == clear_event_id)
-        ev = (await session.execute(stmt)).scalar_one_or_none()
-        assert ev.status == "CLEAR"
-        assert ev.triggered_agent is False
 
 
 # =====================================================================
@@ -1188,15 +1079,3 @@ async def test_export_reports_each_files_latest_run_and_the_worst_score(client, 
 
     assert report["iocs"] == [{"type": "ipv4", "value": "1.10.16.10", "allowlisted": False, "threat_intel_match": match}]
     assert report["severity"]["overall_score"] == 5.0
-
-
-@pytest.mark.asyncio
-async def test_resent_alert_webhook_does_not_create_a_second_event(existing_node: MonitoredNode):
-    from services.alerts import AlertService
-
-    payload = {"node": existing_node.hostname, "alert": "dedupe-test", "chart": "x.y",
-               "status": "CLEAR", "timestamp": 1_700_000_000.0}
-    async with AsyncSessionLocal() as session:
-        first = await AlertService().receive_and_classify(payload, session)
-        second = await AlertService().receive_and_classify(payload, session)
-    assert first.id == second.id

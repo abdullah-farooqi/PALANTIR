@@ -1,6 +1,8 @@
+import hmac
 import logging
 from typing import List, Optional
 from datetime import datetime, timezone
+import httpx
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.security import validate_collector_url
@@ -15,6 +17,34 @@ class CollectorUnavailable(Exception):
     """The PALANTIR host collector could not be reached or returned an unusable response."""
 
 
+class EnrollmentDenied(Exception):
+    """The enroll token tried to change a host without proving it is that host."""
+
+
+def _why_unreachable(exc: Exception) -> str:
+    """A reason for the caller. Fixed wording only: the address is the caller's choice, so its reply is not echoed."""
+    cause = exc.__cause__
+    if isinstance(cause, httpx.HTTPStatusError):
+        code = cause.response.status_code
+        if code in (401, 403):
+            return "the collector refused the key"
+        return f"the address answered with HTTP {code}"
+    if isinstance(cause, httpx.TimeoutException):
+        return "no answer in time (a firewall may be blocking the port, or the address is wrong)"
+    if isinstance(cause, httpx.ConnectError):
+        return "could not connect (is the collector running, and the address right?)"
+    return "the address did not answer like a PALANTIR collector"
+
+
+def _may_enroll(node: MonitoredNode, collector_url: str, agent_token: Optional[str]) -> bool:
+    """The enroll token is on every host, so by itself it may not change a record that is not the caller's."""
+    if not node.active:
+        return False
+    if node.agent_token:
+        return bool(agent_token) and hmac.compare_digest(node.agent_token.encode(), agent_token.encode())
+    return node.collector_url == collector_url
+
+
 class NodeService:
     @staticmethod
     async def register_node(
@@ -22,6 +52,8 @@ class NodeService:
         session: AsyncSession,
         collector_url: str,
         os_type: str = "linux",
+        agent_token: Optional[str] = None,
+        enroll_only: bool = False,
     ) -> MonitoredNode:
         """Register (or update) a node using PALANTIR host collector."""
         if not collector_url:
@@ -30,11 +62,11 @@ class NodeService:
         os_type = os_type.strip().lower() if os_type else "linux"
 
         try:
-            collector = AgentCollectorClient(collector_url)
+            collector = AgentCollectorClient(collector_url, token=agent_token)
             info = await collector.info()
         except Exception as exc:
             logger.warning("Host collector unreachable during enrollment for %s: %s", hostname, exc)
-            raise CollectorUnavailable(str(exc)[:300]) from exc
+            raise CollectorUnavailable(_why_unreachable(exc)) from exc
         try:
             capabilities = await collector.capabilities()
         except Exception as exc:  # the node is still usable; the next poll refreshes capabilities
@@ -60,12 +92,18 @@ class NodeService:
             stmt = select(MonitoredNode).where(MonitoredNode.machine_id == machine_id)
             existing = (await session.execute(stmt)).scalar_one_or_none()
 
-        # 2. Fall back to hostname match (for legacy records before machine_id was tracked)
+        # 2. Fall back to hostname, but never onto a record that belongs to a different machine
         if not existing:
             stmt = select(MonitoredNode).where(MonitoredNode.hostname == hostname)
-            existing = (await session.execute(stmt)).scalar_one_or_none()
+            if machine_id:
+                stmt = stmt.where(MonitoredNode.machine_id.is_(None))
+            existing = (await session.execute(stmt.order_by(MonitoredNode.id).limit(1))).scalar_one_or_none()
 
         if existing:
+            if enroll_only and not _may_enroll(existing, collector_url, agent_token):
+                raise EnrollmentDenied("Enrollment token cannot modify an existing node")
+            existing.agent_token = agent_token  # the key that just worked
+
             if machine_id and not existing.machine_id:
                 existing.machine_id = machine_id
             existing.hostname = hostname  # Update to new hostname if machine was renamed
@@ -83,6 +121,7 @@ class NodeService:
             hostname=hostname,
             machine_id=machine_id,
             collector_url=collector_url,
+            agent_token=agent_token,
             capabilities=capabilities,
             os_type=os_type,
             active=True,

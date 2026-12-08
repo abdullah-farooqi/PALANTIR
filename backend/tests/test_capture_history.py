@@ -168,7 +168,7 @@ def test_snapshot_is_not_released_while_a_failed_transfer_can_be_retried(case, m
     released = []
 
     class Client:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             pass
 
         async def release_pcap_snapshot(self, snapshot_id):

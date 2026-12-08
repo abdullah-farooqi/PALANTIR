@@ -10,10 +10,11 @@
 # libvirt ...) are detected on this host, so nothing is mounted that does not exist.
 #
 # Optional environment variables:
-#   PALANTIR_AGENT_TOKEN   skip the access question and use this token (master's AGENT_AUTH_TOKEN)
+#   PALANTIR_AGENT_TOKEN   skip the access question and use this key. Not needed with the two below: the host
+#                          then makes a key of its own and keeps it in ~/.config/palantir
 #   PALANTIR_MASTER_URL    the master API (e.g. http://192.168.1.10:8000): turns on the address heartbeat
 #   PALANTIR_ENROLL_TOKEN  with PALANTIR_MASTER_URL: register this host on the master automatically
-#                          (the master's PALANTIR_API_ENROLL_TOKEN; it can only add hosts)
+#                          (the master's PALANTIR_API_ENROLL_TOKEN; it cannot change another host's record)
 #   PALANTIR_ADVERTISE_URL the address the master should use for this collector (NAT / port forwards)
 #   COLLECTOR_IMAGE        use another image (e.g. a locally built one)
 #   PROXMOX_API_URL / PROXMOX_API_TOKEN / PROXMOX_INSECURE_TLS=1   Proxmox API (full VM metrics)
@@ -28,7 +29,7 @@
 #
 # One-liner from any host (the master setup prints it with every value filled in):
 #   curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh \
-#     | env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=<url> PALANTIR_ENROLL_TOKEN=<token> bash
+#     | env PALANTIR_MASTER_URL=<url> PALANTIR_ENROLL_TOKEN=<token> bash
 # ─────────────────────────────────────────────────────────────────────────────
 set -e
 
@@ -57,7 +58,7 @@ DRY_RUN="${DRY_RUN:-0}"
 AGENT_TOKEN="${PALANTIR_AGENT_TOKEN:-${AGENT_AUTH_TOKEN:-}}"
 
 # If no token is provided in the environment, try to auto-read it from .env in current or parent dirs
-if [ -z "$AGENT_TOKEN" ]; then
+if [ -z "$AGENT_TOKEN" ] && [ -z "${PALANTIR_ENROLL_TOKEN:-}" ]; then
   for env_file in ".env" "../.env" "$(dirname "$0")/../.env"; do
     if [ -f "$env_file" ]; then
       read_token=$(grep -E "^[[:space:]]*(PALANTIR_AGENT_TOKEN|AGENT_AUTH_TOKEN)=" "$env_file" 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '"'\'' ')
@@ -213,7 +214,25 @@ ACCESS_MODE=""
 
 valid_token() { [[ "$1" =~ ^[A-Za-z0-9._-]{32,}$ ]]; }
 
+HOST_OWN_KEY=0
+
+# Registering on a master: this host answers to a key of its own, so it never holds one that opens other hosts.
+# Kept per master (named after its enroll token), so running setup again does not change it.
+use_own_key() {
+  local dir="${HOME:-/root}/.config/palantir" file
+  file="${dir}/host-key-$(printf '%s' "$PALANTIR_ENROLL_TOKEN" | sha256sum | cut -c1-16)"
+  AGENT_TOKEN=$(cat "$file" 2>/dev/null || true)
+  if ! valid_token "$AGENT_TOKEN"; then
+    AGENT_TOKEN="palantir-host-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+    [ "$DRY_RUN" = "1" ] || (umask 077 && mkdir -p "$dir" && printf '%s\n' "$AGENT_TOKEN" > "$file")
+  fi
+  HOST_OWN_KEY=1
+}
+
 configure_access() {
+  if [ -z "$AGENT_TOKEN" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENROLL_TOKEN" ]; then
+    use_own_key
+  fi
   if [ -n "$AGENT_TOKEN" ]; then
     valid_token "$AGENT_TOKEN" || { echo -e "${RED}ERROR: PALANTIR_AGENT_TOKEN must be at least 32 characters (letters, digits, . _ -).${NC}"; exit 1; }
     ACCESS_MODE="master"; return
@@ -408,13 +427,19 @@ if [ "$DRY_RUN" != "1" ]; then
 fi
 
 # Handle Firewall (UFW / firewalld), for the port the collector will really use
+FIREWALL_NOTES=()
 if [ "$DRY_RUN" != "1" ]; then
-  if command -v ufw &> /dev/null; then
-    if ufw status | grep -q "Status: active"; then
-      echo -e "${YELLOW}UFW Firewall detected. Opening port ${PALANTIR_COLLECTOR_PORT}...${NC}"
-      ufw allow "${PALANTIR_COLLECTOR_PORT}/tcp" >/dev/null
+  # "ufw status" needs root, so whether it is on is read from its config file.
+  if command -v ufw &> /dev/null && grep -q '^ENABLED=yes' "${UFW_CONF:-/etc/ufw/ufw.conf}" 2>/dev/null; then
+    if try_as_root ufw allow "${PALANTIR_COLLECTOR_PORT}/tcp" >/dev/null 2>&1; then
       echo -e "${GREEN}✓ Firewall port ${PALANTIR_COLLECTOR_PORT} opened.${NC}"
+    else
+      FIREWALL_NOTES+=("The UFW firewall is on and port ${PALANTIR_COLLECTOR_PORT} could not be opened without root. Run: sudo ufw allow ${PALANTIR_COLLECTOR_PORT}/tcp")
     fi
+  fi
+  # Left by an earlier VPN-based setup: it drops everything from the network, whatever UFW says.
+  if systemctl is-active --quiet palantir-firewall.service 2>/dev/null; then
+    FIREWALL_NOTES+=("An old PALANTIR firewall service blocks the collector port from the network. Remove it: sudo systemctl disable palantir-firewall.service && sudo nft delete table inet palantir")
   fi
   if command -v firewall-cmd &> /dev/null && firewall-cmd --state &> /dev/null; then
     echo -e "${YELLOW}firewalld detected. Opening port ${PALANTIR_COLLECTOR_PORT}...${NC}"
@@ -587,7 +612,7 @@ elif [ -n "$PALANTIR_MASTER_URL" ]; then
 fi
 
 # 12. Register on the master, so nobody has to type this host's address into the UI.
-#     201/200 = registered, 409 = the master has a host with this name that is inactive or at another address; the enroll token may not change it.
+#     201/200 = registered, 409 = the master knows this machine as removed, or with another address or key.
 NODE_NAME=$(hostname | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-253)
 ENROLL_RESULT=""
 if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENROLL_TOKEN" ]; then
@@ -601,9 +626,12 @@ if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENRO
     fi
   else
     ENROLL_BODY=$(mktemp)
-    ENROLL_CODE=$(curl -sS --max-time 30 -o "$ENROLL_BODY" -w '%{http_code}' -X POST \
+    KEY_FIELD=""
+    [ "$HOST_OWN_KEY" = "0" ] || KEY_FIELD=",\"agent_token\":\"${AGENT_TOKEN}\""
+    # The body goes in on stdin, so the key does not show up in the process list.
+    ENROLL_CODE=$(printf '{"hostname":"%s","collector_url":"%s","os_type":"linux"%s}' "$NODE_NAME" "$COLLECTOR_URL" "$KEY_FIELD" | curl -sS --max-time 30 -o "$ENROLL_BODY" -w '%{http_code}' -X POST \
       -H "Authorization: Bearer ${PALANTIR_ENROLL_TOKEN}" -H 'Content-Type: application/json' \
-      -d "{\"hostname\":\"${NODE_NAME}\",\"collector_url\":\"${COLLECTOR_URL}\",\"os_type\":\"linux\"}" \
+      --data-binary @- \
       "${PALANTIR_MASTER_URL%/}/api/v1/nodes" 2>/dev/null) || ENROLL_CODE="000"
     case "$ENROLL_CODE" in
       200|201) ENROLL_RESULT="registered" ;;
@@ -683,7 +711,7 @@ fi
 [ -z "$PORT_MOVED_FROM" ] || echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was busy, so the collector listens on ${PALANTIR_COLLECTOR_PORT}.${NC}"
 case "$ENROLL_RESULT" in
   registered) echo -e "${GREEN}✓ Registered on the master as '${NODE_NAME}' (${COLLECTOR_URL}). It appears in the UI within a minute.${NC}" ;;
-  exists) echo -e "${YELLOW}A host named '${NODE_NAME}' already exists on the master (inactive or at another address), so it was NOT updated and is not being monitored.${NC}"
+  exists) echo -e "${YELLOW}The master already knows this machine (removed there, or with another address or key), so '${NODE_NAME}' was NOT updated.${NC}"
       echo -e "  Fix it once as admin: Hosts → Register host, address ${CYAN}${COLLECTOR_URL}${NC}. After that the heartbeat keeps the address current." ;;
   "") echo -e "Register this host on the master (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}"
       echo -e "  To skip this step next time, run with PALANTIR_MASTER_URL and PALANTIR_ENROLL_TOKEN (the master setup prints the full line)." ;;
@@ -691,6 +719,12 @@ case "$ENROLL_RESULT" in
   *)  echo -e "${YELLOW}Could not register on the master automatically: ${ENROLL_RESULT}${NC}"
       echo -e "  Register it by hand (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}" ;;
 esac
+if [ "$HOST_OWN_KEY" = "1" ] && [ "$ENROLL_RESULT" != "registered" ]; then
+  echo -e "To register by hand, the form also needs this host's key: ${CYAN}cat ~/.config/palantir/host-key-$(printf '%s' "$PALANTIR_ENROLL_TOKEN" | sha256sum | cut -c1-16)${NC}"
+fi
+for note in "${FIREWALL_NOTES[@]}"; do
+  echo -e "${YELLOW}${note}${NC}"
+done
 if [ -n "$AGENT_TOKEN" ]; then  # reads the token from the container, so it never lands in the terminal history
   echo -e "Troubleshooting: curl -s -H \"X-Palantir-Agent-Token: \$(${DOCKER_HINT} inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')\" http://127.0.0.1:${PALANTIR_COLLECTOR_PORT}/api/v1/diagnostics"
 else

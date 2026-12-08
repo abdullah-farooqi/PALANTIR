@@ -56,7 +56,11 @@ async def apply_heartbeat(
     session: AsyncSession, *, machine_id: str, collector_url: str, timestamp: int, signature: str,
     now: float | None = None,
 ) -> dict[str, object]:
-    token = settings.AGENT_AUTH_TOKEN
+    machine = machine_id.strip().lower()
+    own_key = (await session.execute(
+        select(MonitoredNode.agent_token).where(MonitoredNode.machine_id == machine)
+    )).scalar_one_or_none()
+    token = own_key or settings.AGENT_AUTH_TOKEN
     if not token:
         raise HeartbeatRejected(503, "Heartbeats need AGENT_AUTH_TOKEN on the master")
     if not hmac.compare_digest(
@@ -69,7 +73,7 @@ async def apply_heartbeat(
     url = _require_remote_address(collector_url)
 
     node = (await session.execute(
-        select(MonitoredNode).where(MonitoredNode.machine_id == machine_id.strip().lower()).with_for_update()
+        select(MonitoredNode).where(MonitoredNode.machine_id == machine).with_for_update()
     )).scalar_one_or_none()
     if node is None:
         raise HeartbeatRejected(404, "No enrolled host has this machine ID; enroll it first")

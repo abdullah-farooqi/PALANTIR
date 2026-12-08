@@ -1,35 +1,14 @@
+from datetime import datetime, timezone
+
+from celery import Celery
+from celery.schedules import crontab
+from celery.signals import worker_ready
+
 from core.config import settings
 
-try:
-    from celery import Celery
-    from celery.schedules import crontab
-    celery_app = Celery("palantir", broker=settings.REDIS_URL)
-    CELERY_AVAILABLE = True
-except ImportError:
-    CELERY_AVAILABLE = False
-    crontab = lambda **kwargs: kwargs
-
-    class _DummyConf:
-        def __init__(self):
-            self.beat_schedule = {}
-
-        def update(self, *args, **kwargs):
-            pass
-
-    class _DummyCelery:
-        def __init__(self):
-            self.conf = _DummyConf()
-
-        def task(self, *args, **kwargs):
-            def decorator(fn):
-                fn.delay = fn
-                fn.apply_async = lambda *a, **k: fn(*a, **k)
-                fn.s = lambda *a, **k: fn
-                fn.si = lambda *a, **k: fn
-                return fn
-            return decorator
-
-    celery_app = _DummyCelery()
+celery_app = Celery("palantir", broker=settings.REDIS_URL)
+# Taken at import, before this process consumes anything: a poll started earlier belongs to a stopped worker.
+_PROCESS_STARTED = datetime.now(timezone.utc)
 
 celery_app.conf.update(
     task_serializer="json",
@@ -109,13 +88,13 @@ celery_app.conf.beat_schedule = {
     },
 }
 
-if CELERY_AVAILABLE:
-    from celery.signals import worker_ready
 
-    @worker_ready.connect
-    def _create_partitions_on_startup(**_kwargs):
-        # A fresh or upgraded database should not wait for the next hourly tick.
-        celery_app.send_task("workers.maintenance_tasks.create_metric_partitions")
-        celery_app.send_task("workers.maintenance_tasks.refresh_threat_feeds")
-        # Delayed so workers can report their active tasks before anything is judged lost.
-        celery_app.send_task("workers.reconcile.reconcile_interrupted_work", countdown=30)
+@worker_ready.connect
+def _create_partitions_on_startup(sender=None, **_kwargs):
+    # A fresh or upgraded database should not wait for the next hourly tick.
+    celery_app.send_task("workers.maintenance_tasks.create_metric_partitions")
+    celery_app.send_task("workers.maintenance_tasks.refresh_threat_feeds")
+    # Delayed so workers can report their active tasks before anything is judged lost.
+    celery_app.send_task("workers.reconcile.reconcile_interrupted_work", countdown=30)
+    if sender is not None and "metrics" in sender.app.amqp.queues.consume_from:
+        celery_app.send_task("workers.metrics_tasks.release_interrupted_polls", args=[_PROCESS_STARTED.isoformat()])

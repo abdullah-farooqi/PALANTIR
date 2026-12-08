@@ -30,12 +30,13 @@ TICK_SLACK_SECONDS = 2.5  # beat ticks every 5 s, so a poll due "almost now" run
 ABANDONED_POLL_SECONDS = 300
 
 
-async def _collect_one(node_id: int, hostname: str, collector_url: str | None, timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> bool:
+async def _collect_one(node_id: int, hostname: str, collector_url: str | None, token: str | None = None,
+                       timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> bool:
     """Collect one node with its OWN database session so nodes cannot commit/rollback each other."""
     try:
         with get_sync_session() as node_session:
             svc = MetricsService()
-            svc.use_collector(collector_url)
+            svc.use_collector(collector_url, token)
             reached = await asyncio.wait_for(
                 svc.collect_and_persist(node_id, node_session),
                 timeout=timeout,
@@ -48,12 +49,12 @@ async def _collect_one(node_id: int, hostname: str, collector_url: str | None, t
         return False
 
 
-async def _collect_batch(batch: list[tuple[int, str, str | None]], timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> int:
+async def _collect_batch(batch: list[tuple[int, str, str | None, str | None]], timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> int:
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_NODE_COLLECTIONS)
 
-    async def collect_one(item: tuple[int, str, str | None]):
+    async def collect_one(item: tuple[int, str, str | None, str | None]):
         async with semaphore:
-            return await _collect_one(*item, timeout)
+            return await _collect_one(*item, timeout=timeout)
 
     results = await asyncio.gather(*(collect_one(item) for item in batch), return_exceptions=True)
     return sum(1 for result in results if result is not True)
@@ -92,15 +93,26 @@ def claim_poll(session, now: datetime | None = None, name: str = HEARTBEAT, inte
 
 
 def _split_by_reachability(nodes, now: datetime):
-    """(answered recently, did not) as batches of (id, hostname, collector url)."""
+    """(answered recently, did not) as batches of (id, hostname, collector url, host key)."""
     cutoff = now - timedelta(seconds=settings.NODE_REACHABLE_SECONDS)
     fast, slow = [], []
     for node in nodes:
         seen = node.last_seen_at
         if seen is not None and seen.tzinfo is None:
             seen = seen.replace(tzinfo=timezone.utc)
-        (fast if seen is not None and seen >= cutoff else slow).append((node.id, node.hostname, node.collector_url))
+        (fast if seen is not None and seen >= cutoff else slow).append((node.id, node.hostname, node.collector_url, node.agent_token))
     return fast, slow
+
+
+@celery_app.task(name="workers.metrics_tasks.release_interrupted_polls")
+def release_interrupted_polls(started_before: str):
+    """A restart cuts a poll off; without this the next one waits ABANDONED_POLL_SECONDS for it."""
+    cutoff = datetime.fromisoformat(started_before)
+    with get_sync_session() as session:
+        for name in (HEARTBEAT, SLOW_HEARTBEAT):
+            row = session.get(ServiceHeartbeat, name)
+            if row and row.status == "running" and row.last_started_at and row.last_started_at < cutoff:
+                record_task_finish(session, name, failed=True, error_code="worker_restarted")
 
 
 @celery_app.task(bind=True, max_retries=3, default_retry_delay=10)

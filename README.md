@@ -52,7 +52,7 @@ flowchart TD
 2. **Native Host Collector (`:20000`)**:
    - Lightweight, standalone containerized Python daemon located in `agent/` (Docker image: `abdullahahmadfarooqi/palantir-host-collector:latest`).
    - Collects kernel, systemd, process, network, storage, container, and security metrics directly from `/proc`, `/sys`, and `/var/run/docker.sock` without third-party agent dependencies.
-   - Protected via Bearer token authentication (`AGENT_AUTH_TOKEN`).
+   - Protected by a token: each host that registers itself has its own key; `AGENT_AUTH_TOKEN` is only for hosts without one.
 
 ---
 
@@ -108,17 +108,19 @@ Remote hosts do not run PostgreSQL, Redis, Celery, or the central backend. Paste
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh \
-  | env PALANTIR_AGENT_TOKEN=<token> PALANTIR_MASTER_URL=http://<master-ip>:8000 PALANTIR_ENROLL_TOKEN=<token> bash
+  | env PALANTIR_MASTER_URL=http://<master-ip>:8000 PALANTIR_ENROLL_TOKEN=<token> bash
 ```
 
 No `sudo` is needed. Your user only has to be allowed to use Docker (`sudo usermod -aG docker $USER`, then log out and in again), or run rootless Docker. The few extras that need root (kernel IPv4 forwarding, a firewall rule for VM hosts, stopping an old system service) happen when passwordless sudo is available, and are skipped with a note otherwise.
+
+A host set up this way makes its own key, keeps it in `~/.config/palantir/` and sends it to the master when it registers, so no host holds a key that opens another. Hosts set up before keep using the shared `AGENT_AUTH_TOKEN` until their setup is run again.
 
 Without `PALANTIR_MASTER_URL` and `PALANTIR_ENROLL_TOKEN` the host still works; register it in the UI (Hosts → Register host) with the address the script prints.
 
 ### What the Host Setup Script Does:
 1. Verifies that Docker is installed and that your user may use it, and says how to fix it when not.
 2. After the image is downloaded and access is chosen, replaces the previous collector and frees port `20000`. See [Automatic conflict handling](#automatic-conflict-handling).
-3. Opens inbound port `20000/tcp` on the local firewall (UFW or firewalld) when one is active and root access is available.
+3. Opens inbound port `20000/tcp` on the local firewall (UFW or firewalld) when one is active and root access is available, and otherwise prints the command to run.
 4. Pulls the latest container image: `abdullahahmadfarooqi/palantir-host-collector:latest`.
 5. Deploys the collector daemon (`palantir-collector`) listening on port `20000` with read-only host mounts (`/proc`, `/sys`, `/etc`, `/var/run/docker.sock`).
 6. Registers the host on the master (when given `PALANTIR_MASTER_URL` and `PALANTIR_ENROLL_TOKEN`), or prints the address to register by hand.
@@ -317,8 +319,7 @@ All environment variables are declared in `.env` (template provided in `.env.exa
 | `PALANTIR_API_READ_TOKEN` | Bearer token for read-only API access | Secure 32-char hex |
 | `PALANTIR_API_ADMIN_TOKEN` | Bearer token for administrator API access | Secure 32-char hex |
 | `PALANTIR_API_ENROLL_TOKEN`| Bearer token for automated node enrollment | Secure 32-char hex |
-| `AGENT_AUTH_TOKEN` | Shared secret for Host Collector (`:20000`) | Secure 32-char hex |
-| `PALANTIR_WEBHOOK_SECRET` | Secret for alert webhook integration | Secure 32-char hex |
+| `AGENT_AUTH_TOKEN` | Shared collector key, only for hosts that have no key of their own | Secure 32-char hex |
 | `PALANTIR_LAN_BIND_IP` | Reverse proxy LAN bind address | `127.0.0.1` |
 | `PALANTIR_HTTP_PORT` | Caddy HTTP host/container port | `8080` (rootless Docker default) |
 | `PALANTIR_HTTPS_PORT` | Caddy HTTPS host/container port | `8443` (rootless Docker default) |
@@ -419,7 +420,7 @@ PALANTIR integrates automated, alert-triggered packet capture forensics across d
                  │                                                │
                  │  Ingestion → Celery Worker                     │
                  │  Pipeline  → 8-Stage Forensic Pipeline         │
-                 │  Storage   → PostgreSQL + Local / MinIO        │
+                 │  Storage   → PostgreSQL + local disk           │
                  │  UI        → Network Forensic Inspector        │
                  └────────────────────────────────────────────────┘
 ```

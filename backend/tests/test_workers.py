@@ -163,7 +163,7 @@ async def test_collect_batch_limits_parallel_node_sessions(monkeypatch):
     current = 0
     peak = 0
 
-    async def fake_collect_one(*_item):
+    async def fake_collect_one(*_item, **_kwargs):
         nonlocal current, peak
         current += 1
         peak = max(peak, current)
@@ -173,7 +173,7 @@ async def test_collect_batch_limits_parallel_node_sessions(monkeypatch):
 
     monkeypatch.setattr(metrics_tasks, "_collect_one", fake_collect_one)
     failures = await metrics_tasks._collect_batch(
-        [(node_id, f"node-{node_id}", None) for node_id in range(25)]
+        [(node_id, f"node-{node_id}", None, None) for node_id in range(25)]
     )
 
     assert failures == 0
@@ -204,7 +204,7 @@ def test_hosts_that_answer_are_polled_apart_from_hosts_that_do_not():
     from types import SimpleNamespace
 
     now = datetime.now(timezone.utc)
-    node = lambda ident, seen: SimpleNamespace(id=ident, hostname=f"h{ident}", collector_url=f"http://h{ident}", last_seen_at=seen)  # noqa: E731
+    node = lambda ident, seen: SimpleNamespace(id=ident, hostname=f"h{ident}", collector_url=f"http://h{ident}", agent_token=None, last_seen_at=seen)  # noqa: E731
     fast, slow = metrics_tasks._split_by_reachability(
         [node(1, now - timedelta(seconds=30)), node(2, now - timedelta(hours=1)), node(3, None)], now)
     assert [item[0] for item in fast] == [1]
