@@ -38,14 +38,15 @@ limiter = RateLimiter()
 
 
 def client_key(request: Request) -> str:
-    # Our own proxy (Caddy or Vite) appends the last X-Forwarded-For entry. Trust it only when the direct peer is
-    # a local or private address: a caller reaching the published port from outside could send any value.
+    # Our own proxies append the last X-Forwarded-For entry. Caddy runs inside the Docker network and the Vite
+    # proxy arrives from its gateway; any other peer, a private LAN address included, could send any value.
     peer = request.client.host if request.client else "unknown"
     try:
-        local = (address := ipaddress.ip_address(peer)).is_loopback or address.is_private
+        address = ipaddress.ip_address(peer)
+        ours = address.is_loopback or address in ipaddress.ip_network(settings.PALANTIR_SUBNET)
     except ValueError:
-        local = False
-    forwarded = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1].strip() if local else ""
+        ours = False
+    forwarded = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1].strip() if ours else ""
     return forwarded or peer
 
 

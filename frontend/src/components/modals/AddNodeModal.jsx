@@ -15,6 +15,7 @@ const formatUrl = (ip, defaultPort = 20000) => {
 export default function AddNodeModal({ onClose, onCreated }) {
   const [hostname, setHostname] = useState('');
   const [hostIp, setHostIp] = useState('');
+  const [hostKey, setHostKey] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -29,6 +30,7 @@ export default function AddNodeModal({ onClose, onCreated }) {
       hostname: hostname.trim(),
       collector_url: formatUrl(cleanIp, 20000),
       os_type: 'linux',
+      ...(hostKey.trim() && { agent_token: hostKey.trim() }),
     };
 
     setSubmitting(true);
@@ -102,6 +104,26 @@ export default function AddNodeModal({ onClose, onCreated }) {
             />
             <div style={{ fontSize: '12px', color: '#8B93A0', marginTop: '6px', lineHeight: '1.4' }}>
               Direct hosts use port <span style={{ color: '#4CC38A' }}>20000</span> by default. For NAT VMs (VirtualBox, VMware, WSL2, Hyper-V), append your forwarded port (e.g. <span style={{ color: '#E8EAED' }}>192.168.1.50:20001</span>).
+            </div>
+          </div>
+
+          <div>
+            <label className="lbl" htmlFor="n-key" style={{ fontSize: '14px', fontWeight: '600', color: '#8B93A0', marginBottom: '6px' }}>
+              Host key (optional)
+            </label>
+            <input
+              id="n-key"
+              type="password"
+              autoComplete="off"
+              className="in"
+              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#262B32', color: '#fff' }}
+              minLength={32}
+              pattern="[A-Za-z0-9._\-]+"
+              value={hostKey}
+              onChange={(e) => setHostKey(e.target.value)}
+            />
+            <div style={{ fontSize: '12px', color: '#8B93A0', marginTop: '6px', lineHeight: '1.4' }}>
+              Only if the host setup printed a command to show its key. Leave empty for hosts that use the master's shared key.
             </div>
           </div>
 

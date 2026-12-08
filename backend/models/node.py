@@ -12,6 +12,8 @@ class MonitoredNode(Base):
     machine_id = Column(String, nullable=True, unique=True, index=True)
     hostname = Column(String, nullable=False, index=True)
     collector_url = Column(String, nullable=True)
+    # The key this host's collector answers to; None means the shared AGENT_AUTH_TOKEN.
+    agent_token = Column(String, nullable=True)
     capabilities = Column(JSONB, nullable=True)
     # Packet history this host keeps, set in Settings; None means the default (15 minutes, 300 MB).
     pcap_history_minutes = Column(Integer, nullable=True)

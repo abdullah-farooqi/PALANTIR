@@ -9,10 +9,6 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     
     # Security
-    PALANTIR_WEBHOOK_SECRET: str = Field(
-        default="",
-        description="Shared secret for /internal/alert webhook validation",
-    )
     PALANTIR_API_READ_TOKEN: str = Field(
         default="",
         description="Bearer token for read-only API access; inject through the trusted proxy",
@@ -29,15 +25,6 @@ class Settings(BaseSettings):
         default="",
         description="Comma-separated explicit browser origins allowed to call the API",
     )
-
-    @field_validator("PALANTIR_WEBHOOK_SECRET")
-    @classmethod
-    def validate_webhook_secret_strength(cls, value: str) -> str:
-        if value and (len(value) < 32 or any(char.isspace() for char in value)):
-            raise ValueError(
-                "Configured webhook secrets must be at least 32 characters and contain no whitespace"
-            )
-        return value
 
     @field_validator(
         "PALANTIR_API_READ_TOKEN",
@@ -58,7 +45,6 @@ class Settings(BaseSettings):
         configured = [
             token
             for token in (
-                self.PALANTIR_WEBHOOK_SECRET,
                 self.PALANTIR_API_READ_TOKEN,
                 self.PALANTIR_API_ADMIN_TOKEN,
                 self.PALANTIR_API_ENROLL_TOKEN,
@@ -67,7 +53,7 @@ class Settings(BaseSettings):
             if token
         ]
         if len(configured) != len(set(configured)):
-            raise ValueError("Configured webhook, API, and collector tokens must be distinct")
+            raise ValueError("Configured API and collector tokens must be distinct")
         if self.NODE_STALE_SECONDS < self.NODE_REACHABLE_SECONDS:
             raise ValueError("NODE_STALE_SECONDS must be greater than or equal to NODE_REACHABLE_SECONDS")
         return self
@@ -100,6 +86,11 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [origin for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin]
+
+    PALANTIR_SUBNET: str = Field(
+        default="10.213.77.0/24",
+        description="The master's Docker network; proxies inside it may name the real caller",
+    )
 
     API_RATE_LIMIT_PER_MINUTE: int = Field(
         default=1200, ge=0, le=100000,
@@ -149,7 +140,6 @@ class Settings(BaseSettings):
     PCAP_FOLLOWUP_SECONDS: int = Field(default=180, ge=0, le=1800)
     PCAP_EVIDENCE_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
     PCAP_EVIDENCE_STORAGE_LIMIT_GB: int = Field(default=50, ge=1, le=4096)
-    PCAP_STORAGE_BACKEND: str = Field(default="local", pattern="^(local|minio)$")
     PCAP_MAX_TASKS_PER_CHILD: int = Field(default=8, ge=1, le=100)
     PCAP_TASK_SOFT_TIME_LIMIT: int = Field(default=600, ge=60, le=3600)
     PCAP_TASK_TIME_LIMIT: int = Field(default=900, ge=120, le=7200)

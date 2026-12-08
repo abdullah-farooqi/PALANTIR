@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # CODE is read inside the eval of check()
+# Registering on a master gives the host a key of its own, and a closed port is reported.
+# Docker, curl, sudo and systemctl are stand-ins, so nothing on this machine is touched.
+set -u
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+FAILED=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; FAILED=1; sed 's/^/     | /' "$WORK/out"; fi; }
+
+mkdir -p "$WORK/bin" "$WORK/state" "$WORK/home" "$WORK/repo"
+export STATE="$WORK/state"
+cat > "$WORK/bin/curl" <<'STUB'
+#!/bin/sh
+# registration: keep the body (read from stdin) and answer 201
+case "$*" in
+  *"/api/v1/nodes"*) cat > "$STATE/body"; printf 201 ;;
+esac
+exit 0
+STUB
+cat > "$WORK/bin/systemctl" <<'STUB'
+#!/bin/sh
+case "$*" in *"is-active"*palantir-firewall*) [ -f "$STATE/old-firewall" ] && exit 0 ;; esac
+exit 1
+STUB
+for tool in docker sysctl iptables; do printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$tool"; done
+for tool in sudo ss pgrep; do printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/$tool"; done
+printf '#!/bin/sh\necho "ERROR: You need to be root to run this script" >&2\nexit 1\n' > "$WORK/bin/ufw"
+chmod +x "$WORK/bin/"*
+# a master's .env in the current folder: its shared key must never be sent to another master
+FLEET=fleet-key-0123456789abcdef0123456789abcdef
+echo "AGENT_AUTH_TOKEN=$FLEET" > "$WORK/repo/.env"
+echo "ENABLED=no" > "$WORK/ufw.conf"
+cd "$WORK/repo" || exit 1
+
+run_host() {  # $1 = enroll token, further arguments are VAR=value
+  local enroll=$1; shift
+  rm -f "$STATE/body"
+  env -u PALANTIR_AGENT_TOKEN -u AGENT_AUTH_TOKEN HOME="$WORK/home" PATH="$WORK/bin:$PATH" UFW_CONF="$WORK/ufw.conf" \
+    PALANTIR_MASTER_URL=http://192.0.2.10:8000 PALANTIR_ENROLL_TOKEN="$enroll" "$@" \
+    timeout 90 bash "$ROOT/scripts/Automatic-Host-Setup.sh" < /dev/null > "$WORK/out" 2>&1
+}
+sent_key() { sed -n 's/.*"agent_token":"\([^"]*\)".*/\1/p' "$STATE/body"; }
+
+run_host enroll-A; CODE=$?
+FIRST=$(sent_key)
+check "the host makes its own key and registers it" '[ "$CODE" -eq 0 ] && [[ "$FIRST" == palantir-host-* ]] && grep -q "Registered on the master" "$WORK/out"'
+check "the shared key from a nearby .env is not used" '! grep -q "$FLEET" "$STATE/body" "$WORK/out"'
+check "the key is not printed" '! grep -q "$FIRST" "$WORK/out"'
+check "the key file is private" '[ "$(stat -c %a "$WORK"/home/.config/palantir/host-key-*)" = 600 ]'
+run_host enroll-A
+check "running setup again keeps the key" '[ "$(sent_key)" = "$FIRST" ]'
+run_host enroll-B
+check "another master gets another key" '[[ "$(sent_key)" == palantir-host-* ]] && [ "$(sent_key)" != "$FIRST" ]'
+run_host enroll-A PALANTIR_AGENT_TOKEN="$FLEET"
+check "a command from an older master still works, and sends no key" '[ -f "$STATE/body" ] && ! grep -q agent_token "$STATE/body"'
+
+check "a firewall that is off is not mentioned" '! grep -qiE "ufw|need to be root" "$WORK/out"'
+echo "ENABLED=yes" > "$WORK/ufw.conf"; run_host enroll-A
+check "an active firewall that could not be opened is reported with the command" \
+  'grep -q "sudo ufw allow 20000/tcp" "$WORK/out" && ! grep -q "need to be root" "$WORK/out"'
+echo "ENABLED=no" > "$WORK/ufw.conf"; touch "$STATE/old-firewall"; run_host enroll-A
+check "the old PALANTIR firewall service is reported with how to remove it" \
+  'grep -q "nft delete table inet palantir" "$WORK/out"'
+
+exit "$FAILED"

@@ -48,13 +48,15 @@ class AgentCollectorClient:
     seconds on a busy host, so the default is deliberately more generous than a health probe.
     """
 
-    def __init__(self, base_url: str, timeout: float = 15.0):
+    def __init__(self, base_url: str, timeout: float = 15.0, *, token: str | None):
         self.base_url = base_url.rstrip("/")
+        self.token = token  # the host's own key, None for the shared one
         self.timeout = timeout
 
     def _headers(self) -> dict[str, str]:
-        if settings.AGENT_AUTH_TOKEN:
-            return {"X-PALANTIR-Agent-Token": settings.AGENT_AUTH_TOKEN}
+        token = self.token or settings.AGENT_AUTH_TOKEN
+        if token:
+            return {"X-PALANTIR-Agent-Token": token}
         return {}
 
     @staticmethod
