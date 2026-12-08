@@ -58,6 +58,14 @@ sudo systemctl enable --now docker.service palantir-master.service
 ```
 If the checkout is elsewhere, edit `WorkingDirectory` first. To include the SSO gateway, set `PALANTIR_SERVICES="postgres redis backend celery_worker celery_beat ui caddy authentik-postgres authentik-server authentik-worker"` in `/etc/palantir/master.env`.
 
+**Nightly backup.** The database holds hosts, alert history, investigations and evidence rows. Install the timer, which keeps 7 daily dumps in `/var/backups/palantir`:
+```bash
+sudo cp deploy/systemd/palantir-backup.service deploy/systemd/palantir-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now palantir-backup.timer
+sudo systemctl start palantir-backup.service && ls -l /var/backups/palantir   # run once to prove it works
+```
+Restore into an empty database: `docker compose exec -T postgres pg_restore -U palantir -d palantir --clean --if-exists < /var/backups/palantir/palantir-YYYY-MM-DD.dump`. The dumps live on the same machine, so copy them off the host too. Your `.env` is not included.
+
 Caddy proxies the API, not the web UI. To reach the UI from another computer, use an SSH tunnel: `ssh -L 3000:127.0.0.1:3000 you@master`.
 
 **After every upgrade apply the migrations** (the systemd unit does not; the setup script does). Back up first: `20261130_remove_synthetic_forensic_values.sql` deletes old placeholder values.

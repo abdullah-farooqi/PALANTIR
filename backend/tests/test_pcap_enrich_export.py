@@ -185,7 +185,7 @@ def test_build_investigation_pdf_returns_pdf_bytes():
     assert len(pdf) > 200
 
 
-def _run_with_iocs(tmp_path, monkeypatch, values, ioc_type="ipv4"):
+def _run_with_iocs(tmp_path, monkeypatch, values, ioc_type="sha256"):
     ev_id, inv_id, node_id = _seed_evidence(tmp_path, monkeypatch)
     run_id = uuid4().hex
     with get_sync_session() as session:
@@ -204,9 +204,8 @@ def _otx_only(monkeypatch):
     monkeypatch.setattr(settings, "PCAP_THREAT_FEEDS_ENABLED", False)
 
 
-def _ips(n):
-    base = uuid4().int
-    return [f"45.{(base >> 8) % 256}.{(base >> 16) % 256}.{i + 1}" for i in range(n)]
+def _hashes(n):
+    return [uuid4().hex * 2 for _ in range(n)]
 
 
 @pytest.mark.parametrize("address", ["100.64.0.1", "198.51.100.7", "::ffff:10.0.0.1"])
@@ -223,7 +222,7 @@ def test_domain_allowlist_wildcard_does_not_match_lookalike_suffix():
 def test_otx_lookup_keeps_a_hostile_domain_inside_its_path_segment():
     with respx.mock as mock:
         route = mock.get(url__startswith="https://otx.alienvault.com/").respond(200, json={})
-        detections._lookup_otx("domain", "a/../../pulses/x?y=1#z", "k")
+        detections._lookup_otx("a/../../pulses/x?y=1#z", "k")
     request = route.calls[0].request
     assert request.url.raw_path.count(b"/") == 6 and b"?" not in request.url.raw_path
 
@@ -237,7 +236,7 @@ def test_enrichment_stops_calling_out_before_the_task_time_limit(tmp_path, monke
         "sleep": staticmethod(lambda s: clock.__setitem__(0, clock[0] + s))}))
     calls = []
     monkeypatch.setattr(detections, "_lookup_otx", lambda *a: calls.append(a) or {"provider": "otx", "score": 0})
-    run_id = _run_with_iocs(tmp_path, monkeypatch, _ips(30))
+    run_id = _run_with_iocs(tmp_path, monkeypatch, _hashes(30))
     result = pcap_analysis_enrich_iocs({"evidence_id": 1, "run_id": run_id}, run_id=run_id)
     assert result["status"] == "complete" and 0 < len(calls) < 30
     assert clock[0] - 1000.0 < 60
@@ -245,17 +244,17 @@ def test_enrichment_stops_calling_out_before_the_task_time_limit(tmp_path, monke
 
 def test_enrichment_commits_its_cache_so_other_runs_are_not_blocked(tmp_path, monkeypatch):
     _otx_only(monkeypatch)
-    ips = _ips(3)
+    hashes = _hashes(3)
     monkeypatch.setattr(detections.time, "sleep", lambda s: None)
     visible = []
 
-    def lookup(ioc_type, value, key):
+    def lookup(value, key):
         with get_sync_session() as other:
-            visible.append(other.query(PcapThreatIntelCache).filter(PcapThreatIntelCache.ioc_value.in_(ips)).count())
+            visible.append(other.query(PcapThreatIntelCache).filter(PcapThreatIntelCache.ioc_value.in_(hashes)).count())
         return {"provider": "otx", "score": 6, "description": "OTX pulses 6"}
 
     monkeypatch.setattr(detections, "_lookup_otx", lookup)
-    run_id = _run_with_iocs(tmp_path, monkeypatch, ips)
+    run_id = _run_with_iocs(tmp_path, monkeypatch, hashes)
     pcap_analysis_enrich_iocs({"evidence_id": 1, "run_id": run_id}, run_id=run_id)
     assert visible == [0, 1, 2]
 
@@ -264,8 +263,8 @@ def test_rerunning_enrichment_does_not_duplicate_provider_hits(tmp_path, monkeyp
     _otx_only(monkeypatch)
     monkeypatch.setattr(detections, "_lookup_otx",
                         lambda *a: {"provider": "otx", "score": 7, "description": "OTX pulses 7"})
-    ip = _ips(1)[0]
-    run_id = _run_with_iocs(tmp_path, monkeypatch, [ip])
+    digest = _hashes(1)[0]
+    run_id = _run_with_iocs(tmp_path, monkeypatch, [digest])
     for _ in range(2):
         pcap_analysis_enrich_iocs({"evidence_id": 1, "run_id": run_id}, run_id=run_id)
     with get_sync_session() as session:
@@ -379,7 +378,7 @@ def _sources(run_id):
 def test_a_service_that_refuses_us_is_asked_once_and_not_claimed_as_checked(tmp_path, monkeypatch, status):
     _otx_only(monkeypatch)
     monkeypatch.setattr(detections.time, "sleep", lambda s: None)
-    run_id = _run_with_iocs(tmp_path, monkeypatch, _ips(5))
+    run_id = _run_with_iocs(tmp_path, monkeypatch, _hashes(5))
     with respx.mock as mock:
         route = mock.get(url__startswith="https://otx.alienvault.com/").respond(status)
         result = pcap_analysis_enrich_iocs({"evidence_id": 1, "run_id": run_id}, run_id=run_id)
@@ -389,11 +388,11 @@ def test_a_service_that_refuses_us_is_asked_once_and_not_claimed_as_checked(tmp_
 
 def test_a_clean_answer_replaces_an_earlier_hit_from_the_same_service(tmp_path, monkeypatch):
     _otx_only(monkeypatch)
-    ip = _ips(1)[0]
-    run_id = _run_with_iocs(tmp_path, monkeypatch, [ip])
+    digest = _hashes(1)[0]
+    run_id = _run_with_iocs(tmp_path, monkeypatch, [digest])
     for score in (9, 0):
         with get_sync_session() as session:
-            session.query(PcapThreatIntelCache).filter(PcapThreatIntelCache.ioc_value == ip).delete()
+            session.query(PcapThreatIntelCache).filter(PcapThreatIntelCache.ioc_value == digest).delete()
             session.commit()
         monkeypatch.setattr(detections, "_lookup_otx",
                             lambda *a, score=score: {"provider": "otx", "score": score, "description": f"OTX pulses {score}"})
@@ -410,10 +409,10 @@ def test_when_time_runs_out_the_busiest_indicators_are_checked_first_and_the_res
         "monotonic": staticmethod(lambda: clock[0]),
         "sleep": staticmethod(lambda s: clock.__setitem__(0, clock[0] + s))}))
     asked = []
-    monkeypatch.setattr(detections, "_lookup_otx", lambda t, v, k: asked.append(v) or {"provider": "otx", "score": 0})
-    ips = _ips(20)
-    run_id = _run_with_iocs(tmp_path, monkeypatch, ips)
-    busy = set(ips[12:])  # stored last, so only an explicit ordering puts them first
+    monkeypatch.setattr(detections, "_lookup_otx", lambda v, k: asked.append(v) or {"provider": "otx", "score": 0})
+    hashes = _hashes(20)
+    run_id = _run_with_iocs(tmp_path, monkeypatch, hashes)
+    busy = set(hashes[12:])  # stored last, so only an explicit ordering puts them first
     with get_sync_session() as session:
         for ioc in session.execute(select(PcapIocs).where(PcapIocs.run_id == run_id, PcapIocs.ioc_value.in_(busy))).scalars():
             ioc.occurrence_count = 50
@@ -436,9 +435,9 @@ def test_the_body_of_a_web_page_is_not_looked_up_as_a_file_hash(tmp_path, monkey
                         for t, v, a in (("sha256", page, ids[page]), ("sha256", program, ids[program]), ("domain", domain, None)))
         session.commit()
     asked = []
-    monkeypatch.setattr(detections, "_lookup_otx", lambda t, v, k: asked.append(v) or {"provider": "otx", "score": 0})
+    monkeypatch.setattr(detections, "_lookup_otx", lambda v, k: asked.append(v) or {"provider": "otx", "score": 0})
     pcap_analysis_enrich_iocs({"evidence_id": ev_id, "run_id": run_id}, run_id=run_id)
-    assert sorted(asked) == sorted([program, domain])
+    assert asked == [program]
 
 
 def _big_payload():
@@ -509,9 +508,32 @@ def test_a_finding_seen_in_every_overlapping_capture_is_listed_once():
     assert abs(len(build_investigation_pdf(three)) - len(build_investigation_pdf(one))) < 300
 
 
+def test_community_noise_about_a_popular_service_is_not_a_threat_hit(tmp_path, monkeypatch):
+    # Seen live: GitHub's CDN had AbuseIPDB confidence 48 and 50 OTX pulses, and claude.ai 15 pulses.
+    monkeypatch.setattr(settings, "ABUSEIPDB_API_KEY", "k" * 80)
+    monkeypatch.setattr(settings, "OTX_API_KEY", "k" * 40)
+    monkeypatch.setattr(settings, "PCAP_THREAT_FEEDS_ENABLED", False)
+    monkeypatch.setattr(detections.time, "sleep", lambda s: None)
+    ip, domain = f"45.{uuid4().int % 256}.{uuid4().int % 256}.9", f"{uuid4().hex[:12]}.example.net"
+    run_id = _run_with_iocs(tmp_path, monkeypatch, [ip], "ipv4")
+    with get_sync_session() as session:
+        first = session.execute(select(PcapIocs).where(PcapIocs.run_id == run_id)).scalar_one()
+        session.add(PcapIocs(run_id=run_id, evidence_id=first.evidence_id, ioc_type="domain", ioc_value=domain,
+                             context={}, is_allowlisted=False))
+        session.commit()
+    with respx.mock(assert_all_called=False) as mock:
+        otx = mock.get(url__startswith="https://otx.alienvault.com/").respond(200, json={"pulse_info": {"count": 50}})
+        mock.get(url__startswith="https://api.abuseipdb.com/").respond(200, json={"data": {"abuseConfidenceScore": 48}})
+        pcap_analysis_enrich_iocs({"evidence_id": 1, "run_id": run_id}, run_id=run_id)
+    with get_sync_session() as session:
+        matches = session.execute(select(PcapIocs.threat_intel_match).where(PcapIocs.run_id == run_id)).scalars().all()
+    assert matches == [None, None] and not otx.calls
+    assert {s["name"]: s["covers"] for s in _sources(run_id)} == {"AbuseIPDB": "IP addresses", "AlienVault OTX": "files"}
+
+
 @pytest.mark.parametrize("match, adverse", [
     ({"provider": "otx", "score": 3}, False), ({"provider": "otx", "score": 5}, True), ({"provider": "otx", "score": 0}, False),
-    ({"provider": "abuseipdb", "score": 24}, False), ({"provider": "abuseipdb", "score": 25}, True),
+    ({"provider": "abuseipdb", "score": 74}, False), ({"provider": "abuseipdb", "score": 75}, True),
     ({"provider": "Built-in signatures", "score": 1}, True), ({"provider": "x", "score": None}, False)])
 def test_a_trace_of_community_reports_is_not_a_threat_hit(match, adverse):
     assert detections._is_adverse(match) is adverse

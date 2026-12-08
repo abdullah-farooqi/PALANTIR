@@ -5,7 +5,8 @@ from sqlalchemy import select
 from core.database import get_sync_session, AsyncSessionLocal
 from models.node import MonitoredNode
 from models.metric import MetricSnapshot
-from services.metrics import MetricsService
+from models.category_status import CategoryCollectionStatus
+from services.metrics import KNOWN_CATEGORIES, MetricsService
 from workers import metrics_tasks
 from workers.maintenance_tasks import prune_old_snapshots
 
@@ -48,6 +49,26 @@ async def test_metrics_service_without_collector(local_node_sync):
     with get_sync_session() as session:
         result = await svc.collect_and_persist(local_node_sync.id, session)
         assert result is False
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_stops_answering_marks_every_category_failed(local_node_sync, monkeypatch):
+    class Down:
+        async def get_metrics(self, _category):
+            raise ConnectionError("collector stopped")
+
+    async def skip(*_args):
+        return None
+
+    svc = MetricsService()
+    svc.collector = Down()
+    monkeypatch.setattr(svc, "_refresh_capabilities", skip)
+    monkeypatch.setattr(svc, "_collect_logs", skip)
+    with get_sync_session() as session:
+        assert await svc.collect_and_persist(local_node_sync.id, session) is False
+    with get_sync_session() as session:
+        rows = session.query(CategoryCollectionStatus).filter_by(node_id=local_node_sync.id).all()
+        assert {row.category: row.status for row in rows} == {name: "collection_error" for name in KNOWN_CATEGORIES}
 
 
 @pytest.mark.asyncio

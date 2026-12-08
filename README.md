@@ -93,7 +93,7 @@ bash scripts/Automatic-Master-Server-Setup.sh
 1. **System & Dependency Verification**: Checks Docker engine and Node.js / npm (v18+) requirements.
 2. **Automated Secret Generation**: Generates 32-character cryptographic hex secrets in `.env` with strict permissions (`chmod 600`).
 3. **Conflict Resolution**: Removes the previous PALANTIR containers. A port held by anything else is left alone and the next free port is used. See [Automatic conflict handling](#automatic-conflict-handling).
-4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker` (packet analysis), `palantir-celery-worker-core` (metrics and alerts), `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
+4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker` (packet analysis), `palantir-celery-worker-transfer` (capture downloads), `palantir-celery-worker-metrics` (fleet polling), `palantir-celery-worker-core` (investigations, hash lookups, maintenance), `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
 5. **Schema & Partition Migration**: Applies PostgreSQL initializations, B-tree indexes, GIN indexes, and range-partitioned tables (`sql/init.sql`).
 6. **Frontend Dashboard Launch**: Installs UI dependencies in `frontend/` and starts the React dashboard on `http://localhost:3000`.
 7. **Host command**: Prints one line to run on every host you want to monitor. It carries the tokens and the master's address, so each host registers itself and appears in the UI without typing its address. Remote hosts can only reach the master API when `PALANTIR_API_BIND_IP=0.0.0.0` is set in `.env` (every API call still needs a token).
@@ -445,7 +445,7 @@ The engine is the Palantir Native DPI & Deep Stream Reassembly Engine. It does n
    - `reconstruct_sessions`: bounded TCP reassembly with gap, retransmission and out-of-order metrics. Streams are never spliced across a gap.
    - `carve_artifacts`: every HTTP/1.x transaction on any port (keep-alive, pipelined, chunked, gzip/deflate), carved files with magic-byte type, SHA-256 and MD5, DNS over UDP and TCP, and TLS ClientHello / JA3.
 5. **Stage 5: Threat Surface & IOC Extraction**: Identifies external public IPs, suspicious C2 listener ports (e.g., `4444`, `1337`), host domains, URLs, and hashes against internal allowlists (`pcap_analysis_extract_iocs`).
-6. **Stage 6: Threat Intel Enrichment**: Enriches non-allowlisted indicators against AbuseIPDB and AlienVault OTX feeds with 24h caching and rate limiting (`pcap_analysis_enrich_iocs`).
+6. **Stage 6: Threat Intel Enrichment**: Checks public IP addresses against offline blocklists and AbuseIPDB (confidence of at least `PCAP_ABUSEIPDB_MIN_CONFIDENCE`), and file hashes against AlienVault OTX, with 24h caching and rate limiting. Domains are not checked (`pcap_analysis_enrich_iocs`).
 7. **Stage 7: Passive CVE Signature Matching**: Regex signature engine scanning HTTP headers, URIs, and payloads for known CVE exploits (Log4Shell `CVE-2021-44228`, Apache Path Traversal `CVE-2021-41773`, Shellshock `CVE-2014-6271`, Spring4Shell, Heartbleed) (`pcap_analysis_match_cve`).
 8. **Stage 8: Severity Scoring**: Computes multidimensional composite risk scores (CVSS base max + IOC score + network anomaly factors) (`pcap_analysis_score_severity`).
 

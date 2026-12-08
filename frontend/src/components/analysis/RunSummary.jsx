@@ -28,7 +28,8 @@ export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
   );
 }
 
-const BANDS = [['Low', 0, 25, '#4a515b'], ['Medium', 25, 50, '#F5A524'], ['High', 50, 75, '#E5484D'], ['Critical', 75, 100, '#B4232A']];
+// Same cut-offs as compute_severity in the backend.
+const BANDS = [['Low', 0, 40, '#4a515b'], ['Medium', 40, 70, '#F5A524'], ['High', 70, 90, '#E5484D'], ['Critical', 90, 100, '#B4232A']];
 
 // The verdict in one strip: the score, what it means, and where it sits on the scale.
 export function RiskSummary({ detail }) {

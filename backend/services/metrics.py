@@ -355,6 +355,7 @@ class MetricsService:
                     error_code="collector_request_failed",
                     error_message="The host collector category request failed.",
                 )
+                await _maybe_await(session.commit())  # or the next category's rollback discards it
                 logger.info("Host collector %s category unavailable for node %s: %s", category, node_id, exc)
 
         await self._refresh_capabilities(node_id, session)
