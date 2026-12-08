@@ -167,7 +167,6 @@ jobs:
       PUBLISH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
       POSTGRES_PASSWORD: ci-only-postgres-password-20261005
       REDIS_PASSWORD: ci-only-redis-password-20261005
-      PALANTIR_WEBHOOK_SECRET: ci-webhook-secret-0123456789abcdef0123456789abcdef
       PALANTIR_API_READ_TOKEN: ci-read-token-0123456789abcdef0123456789abcdef
       PALANTIR_API_ADMIN_TOKEN: ci-admin-token-0123456789abcdef0123456789abcdef
       PALANTIR_API_ENROLL_TOKEN: ci-enroll-token-0123456789abcdef0123456789abcdef
@@ -217,7 +216,7 @@ jobs:
         run: |
           docker run --rm \
             -e DATABASE_URL=postgresql+asyncpg://u:p@127.0.0.1/d -e SYNC_DATABASE_URL=postgresql+psycopg://u:p@127.0.0.1/d \
-            -e REDIS_URL=redis://127.0.0.1:6379/0 -e PALANTIR_WEBHOOK_SECRET -e PALANTIR_API_READ_TOKEN \
+            -e REDIS_URL=redis://127.0.0.1:6379/0 -e PALANTIR_API_READ_TOKEN \
             -e PALANTIR_API_ADMIN_TOKEN -e PALANTIR_API_ENROLL_TOKEN -e AGENT_AUTH_TOKEN \
             abdullahahmadfarooqi/palantir-backend:latest \
             python -c "import main, shutil, workers.celery_app, workers.pcap_tasks, workers.reconcile; assert shutil.which('tshark'), 'tshark is missing from the image'"
@@ -237,17 +236,14 @@ jobs:
           timeout 60s bash -c 'until curl -sf http://localhost:8000/healthz; do sleep 2; done'
           echo ""
 
-      - name: Verify Webhook Authentication
+      - name: Verify API Authentication
         run: |
-          STATUS_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8000/internal/alert \
-            -H "Content-Type: application/json" \
-            -H "X-PALANTIR-Secret: invalid-key" \
-            -d '{"node":"test","alert":"test","status":"CRITICAL"}')
-          if [ "$STATUS_CODE" -ne 403 ]; then
-            echo "Expected HTTP 403 but got $STATUS_CODE"
+          STATUS_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/api/v1/nodes)
+          if [ "$STATUS_CODE" -ne 401 ]; then
+            echo "Expected HTTP 401 but got $STATUS_CODE"
             exit 1
           fi
-          echo "Webhook authentication rejection verified (HTTP 403)."
+          echo "Request without a token refused (HTTP 401)."
 
       - name: Run Full Pytest Suite in Live Stack
         run: |

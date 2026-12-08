@@ -13,7 +13,7 @@ from integrations.agent.pcap_contract import validate_pcap_file_list
 from models.node import MonitoredNode
 from models.category_status import CategoryCollectionStatus
 from integrations.agent.client import AgentCollectorClient
-from services.nodes import CollectorUnavailable, NodeService
+from services.nodes import CollectorUnavailable, EnrollmentDenied, NodeService
 from services.collection_status import summarize_category_statuses
 from core.config import settings
 from core.cursors import decode_cursor, encode_cursor
@@ -35,6 +35,13 @@ class NodeRegisterRequest(BaseModel):
         min_length=7,
         max_length=2048,
         description="Base URL of the PALANTIR Linux host collector",
+    )
+    agent_token: Optional[str] = Field(
+        default=None,
+        min_length=32,
+        max_length=256,
+        pattern=r"^[A-Za-z0-9._-]+$",
+        description="This host's own collector key; leave out for a host that uses the shared AGENT_AUTH_TOKEN",
     )
     os_type: str = Field(
         default="linux",
@@ -251,29 +258,18 @@ async def register_monitored_node(
     session: AsyncSession = Depends(get_session),
     api_role: str = Depends(require_node_enrollment),
 ):
-    if api_role == "enroll":
-        stmt = select(MonitoredNode).where(MonitoredNode.hostname == req.hostname)
-        existing = (await session.execute(stmt)).scalar_one_or_none()
-        if existing:
-            if (
-                existing.active
-                and existing.collector_url == req.collector_url
-                and existing.os_type == req.os_type
-            ):
-                return existing
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Enrollment token cannot modify an existing node",
-            )
-
     try:
         node = await NodeService.register_node(
             hostname=req.hostname,
             os_type=req.os_type,
             session=session,
             collector_url=req.collector_url,
+            agent_token=req.agent_token,
+            enroll_only=api_role == "enroll",
         )
         return node
+    except EnrollmentDenied as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -283,7 +279,7 @@ async def register_monitored_node(
         logger.warning(f"Host collector unreachable during registration of {req.hostname}: {e}")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Host collector unreachable or returned an invalid response",
+            detail=f"Host collector unreachable or returned an invalid response: {e}",
         )
     except Exception as e:
         logger.exception(f"Unexpected failure registering node {req.hostname}")
@@ -398,7 +394,7 @@ async def kill_node_process(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.kill_process(pid, signal_type=signal_type, tree=tree)
         return res
@@ -420,7 +416,7 @@ async def get_node_capture_status(
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
-        result = await AgentCollectorClient(node.collector_url).get_pcap_status()
+        result = await AgentCollectorClient(node.collector_url, token=node.agent_token).get_pcap_status()
         if isinstance(result, dict) and result.get("last_error") is not None:
             result["last_error"] = redact_sensitive_message(str(result["last_error"]))
         return result
@@ -444,7 +440,7 @@ async def get_node_capture_files(
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
-        payload = await AgentCollectorClient(node.collector_url).get_pcap_files(snapshot_id)
+        payload = await AgentCollectorClient(node.collector_url, token=node.agent_token).get_pcap_files(snapshot_id)
         validated_files = [item.model_dump(mode="json") for item in validate_pcap_file_list(payload)]
         return {"schema_version": payload.get("schema_version", 1), "files": validated_files}
     except Exception as exc:
@@ -468,7 +464,7 @@ async def start_node_capture(
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
-        return await AgentCollectorClient(node.collector_url).start_pcap_capture()
+        return await AgentCollectorClient(node.collector_url, token=node.agent_token).start_pcap_capture()
     except Exception as exc:
         detail = redact_sensitive_message(f"Failed to start packet capture: {exc}")
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail) from exc
@@ -496,7 +492,7 @@ async def set_node_capture_settings(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     applied, error = True, None
     try:
-        await AgentCollectorClient(node.collector_url).set_pcap_history(req.history_minutes * 60, req.max_size_mb)
+        await AgentCollectorClient(node.collector_url, token=node.agent_token).set_pcap_history(req.history_minutes * 60, req.max_size_mb)
     except Exception as exc:
         message = redact_sensitive_message(str(exc))
         if "HTTP 422" in message:  # the host refused these values (for example, more than its disk allows)
@@ -522,7 +518,7 @@ async def stop_node_capture(
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     try:
-        return await AgentCollectorClient(node.collector_url).stop_pcap_capture()
+        return await AgentCollectorClient(node.collector_url, token=node.agent_token).stop_pcap_capture()
     except Exception as exc:
         detail = redact_sensitive_message(f"Failed to stop packet capture: {exc}")
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail) from exc
@@ -543,7 +539,7 @@ async def stop_node_container(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.stop_container(container_id, timeout_seconds=timeout_seconds)
         return res
@@ -566,7 +562,7 @@ async def stop_node_vm(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.stop_vm(vm_id, force=force)
         return res
@@ -588,7 +584,7 @@ async def start_node_container(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.start_container(container_id)
         return res
@@ -611,7 +607,7 @@ async def restart_node_container(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.restart_container(container_id, timeout_seconds=timeout_seconds)
         return res
@@ -634,7 +630,7 @@ async def get_node_container_logs(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.get_container_logs(container_id, tail=tail)
         return res
@@ -656,7 +652,7 @@ async def start_node_vm(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.start_vm(vm_id)
         return res
@@ -679,7 +675,7 @@ async def restart_node_vm(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
     if not node.active:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
-    collector = AgentCollectorClient(node.collector_url)
+    collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
         res = await collector.restart_vm(vm_id, force=force)
         return res

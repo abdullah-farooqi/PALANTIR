@@ -312,7 +312,7 @@ async def _snapshot_evidence(
         await _maybe_await(session.commit())
         return 0, None
 
-    client = AgentCollectorClient(node.collector_url, timeout=min(settings.PCAP_TRANSFER_TIMEOUT_SECONDS, 30.0))
+    client = AgentCollectorClient(node.collector_url, timeout=min(settings.PCAP_TRANSFER_TIMEOUT_SECONDS, 30.0), token=node.agent_token)
     try:
         snapshot = await client.create_pcap_snapshot(trigger_type=trigger_type, window_seconds=window_seconds)
     except Exception as exc:

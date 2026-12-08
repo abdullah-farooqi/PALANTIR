@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS monitored_nodes (
     machine_id      TEXT,
     hostname        TEXT        NOT NULL,
     collector_url   TEXT        NOT NULL,
+    agent_token     TEXT,
     capabilities    JSONB,
     pcap_history_minutes INT,
     pcap_max_size_mb INT,
@@ -53,6 +54,7 @@ ALTER TABLE metric_snapshots ADD COLUMN IF NOT EXISTS top_processes JSONB;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS machine_id TEXT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS collector_url TEXT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS capabilities JSONB;
+ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS agent_token TEXT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS pcap_history_minutes INT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS pcap_max_size_mb INT;
 ALTER TABLE monitored_nodes ADD COLUMN IF NOT EXISTS last_collection_at TIMESTAMPTZ;

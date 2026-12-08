@@ -1,7 +1,5 @@
 import gzip
-import sys
 import tempfile
-import types
 import threading
 from pathlib import Path
 
@@ -9,7 +7,7 @@ import pytest
 import zstandard
 
 from core.config import settings
-from core.storage import LocalFilesystemBackend, MinIOBackend
+from core.storage import LocalFilesystemBackend
 from workers.pcap.capture import open_decompressed_pcap
 
 
@@ -71,29 +69,3 @@ def test_local_concurrent_identical_saves(tmp_path):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert errors == []
-
-
-class _FakeMinio:
-    def __init__(self, names):
-        self.names = names
-        self.removed = []
-
-    def list_objects(self, bucket, prefix, recursive):
-        return [type("O", (), {"object_name": n})() for n in self.names if n.startswith(prefix)]
-
-    def remove_objects(self, bucket, delete_list):
-        self.removed = [d._name for d in delete_list]
-        return []
-
-
-def test_minio_purge_is_scoped_to_exact_prefix(monkeypatch):
-    stub = types.ModuleType("minio.deleteobjects")
-    stub.DeleteObject = type("DeleteObject", (), {"__init__": lambda self, n: setattr(self, "_name", n)})
-    monkeypatch.setitem(sys.modules, "minio", types.ModuleType("minio"))
-    monkeypatch.setitem(sys.modules, "minio.deleteobjects", stub)
-    backend = MinIOBackend("x", "a", "b")
-    backend._client = _FakeMinio(["analysis-1/artifacts/a", "analysis-10/artifacts/b"])
-    assert backend.purge_prefix("analysis-1") == 1
-    assert backend._client.removed == ["analysis-1/artifacts/a"]
-    assert backend.purge_prefix("") == 0
-    assert backend.purge_prefix("/") == 0

@@ -155,13 +155,14 @@ def _release_snapshot_if_done(snapshot_id: str | None, node_id: int) -> None:
                 select(MonitoredNode).where(MonitoredNode.id == node_id)
             ).scalar_one_or_none()
             collector_url = node.collector_url if node else None
+            token = node.agent_token if node else None
     except Exception:
         logger.warning("Could not check remaining PCAP transfers for snapshot %s", snapshot_id, exc_info=True)
         return
     if pending or not collector_url:
         return
     try:
-        asyncio.run(AgentCollectorClient(collector_url).release_pcap_snapshot(snapshot_id))
+        asyncio.run(AgentCollectorClient(collector_url, token=token).release_pcap_snapshot(snapshot_id))
     except Exception:
         logger.warning("Could not release transferred PCAP snapshot %s", snapshot_id, exc_info=True)
 
@@ -205,6 +206,7 @@ def transfer_pcap_artifact(self, evidence_id: int):
         node_id = row.node_id
         investigation_id = row.investigation_id
         collector_url = node.collector_url
+        token = node.agent_token
         file_id = row.collector_file_id
         snapshot_id = row.capture_snapshot_id
         # Reserve estimated bytes under a transaction advisory lock so concurrent
@@ -239,7 +241,7 @@ def transfer_pcap_artifact(self, evidence_id: int):
     destination: Path | None = None
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        client = AgentCollectorClient(collector_url)
+        client = AgentCollectorClient(collector_url, token=token)
         manifest_item = asyncio.run(_get_source_manifest(client, file_id, snapshot_id))
         if manifest_item.size_bytes > settings.PCAP_MAX_UPLOAD_MB * 1024 * 1024:
             raise RuntimeError("PCAP file exceeds the configured upload limit")

@@ -2,21 +2,8 @@ import pytest
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from core.api_auth import get_api_role
-from core.security import verify_webhook_secret, validate_collector_url
+from core.security import validate_collector_url
 from core.config import settings
-
-
-def test_verify_webhook_secret(monkeypatch):
-    test_secret = "test-webhook-secret-" + "x" * 40
-    monkeypatch.setattr(settings, "PALANTIR_WEBHOOK_SECRET", test_secret)
-    # Valid matching secret
-    assert verify_webhook_secret(test_secret) is True
-
-    # Incorrect secrets
-    assert verify_webhook_secret("wrong-secret") is False
-    assert verify_webhook_secret("") is False
-    assert verify_webhook_secret(None) is False
-    assert verify_webhook_secret(12345) is False  # Non-string
 
 
 @pytest.mark.asyncio
