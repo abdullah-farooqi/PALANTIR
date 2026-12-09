@@ -13,11 +13,20 @@ ENV_FILE=/etc/palantir/collector.env
 UNIT=/etc/systemd/system/palantir-collector.service
 PORT="${PALANTIR_COLLECTOR_PORT:-20000}"
 TOKEN="${PALANTIR_AGENT_TOKEN:-}"
+MASTER_URL="${PALANTIR_MASTER_URL:-}"
+ADVERTISE_URL="${PALANTIR_ADVERTISE_URL:-}"
+MASTER_CA="${PALANTIR_MASTER_CA:-}"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 run() { if [ "$DRY_RUN" = 1 ]; then printf '+ %s\n' "$*"; else "$@"; fi; }
 
 [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || fail "PALANTIR_COLLECTOR_PORT must be 1-65535"
+# These go into a file that systemd reads as root: one line each, and the token in the form the master accepts.
+[ -z "$TOKEN" ] || [[ "$TOKEN" =~ ^[A-Za-z0-9._-]{32,}$ ]] || fail "PALANTIR_AGENT_TOKEN must be at least 32 characters (letters, digits, . _ -)"
+for url in "$MASTER_URL" "$ADVERTISE_URL"; do
+  [ -z "$url" ] || [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || fail "a master or advertise address must be one line starting with http:// or https://"
+done
+[[ "$MASTER_CA" =~ ^[^[:space:]]*$ ]] || fail "PALANTIR_MASTER_CA must be one path without spaces"
 command -v python3 >/dev/null || fail "python3 is required"
 command -v systemctl >/dev/null || fail "systemd is required"
 command -v tcpdump >/dev/null || echo "WARNING: tcpdump is not installed; packet capture will be unavailable."
@@ -42,22 +51,26 @@ run python3 -m venv "$PREFIX/venv"
 run "$PREFIX/venv/bin/pip" install --quiet -r "$PREFIX/requirements.txt"
 run install -d -m 0700 /etc/palantir
 
+env_lines() {
+  echo "PALANTIR_AGENT_TOKEN=$TOKEN"
+  echo "PALANTIR_COLLECTOR_PORT=$PORT"
+  echo "PCAP_ENABLED=${PCAP_ENABLED:-1}"
+  echo "PCAP_SNAPLEN=${PCAP_SNAPLEN:-262144}"
+  echo "PCAP_FILTER_EXCLUDE=\"${PCAP_FILTER_EXCLUDE:-port $PORT or port 8000}\""
+  # Optional: report address changes to the master (see docs/resilience.md).
+  echo "PALANTIR_MASTER_URL=$MASTER_URL"
+  echo "PALANTIR_MASTER_CA=$MASTER_CA"
+  # The address the master should use, when it is not the one this host's route to the master shows (NAT, VPN).
+  echo "PALANTIR_ADVERTISE_URL=$ADVERTISE_URL"
+}
+
 if [ "$DRY_RUN" = 1 ]; then
-  echo "+ write $ENV_FILE (mode 0600) unless it already exists"
+  echo "+ write $ENV_FILE (mode 0600) unless it already exists:"
+  env_lines | sed -e 's/^PALANTIR_AGENT_TOKEN=.*/PALANTIR_AGENT_TOKEN=<hidden>/' -e 's/^/+ /'
 elif [ ! -f "$ENV_FILE" ]; then
-  ( umask 077
-    {
-      echo "PALANTIR_AGENT_TOKEN=$TOKEN"
-      echo "PALANTIR_COLLECTOR_PORT=$PORT"
-      echo "PCAP_ENABLED=${PCAP_ENABLED:-1}"
-      echo "PCAP_SNAPLEN=${PCAP_SNAPLEN:-262144}"
-      echo "PCAP_FILTER_EXCLUDE=\"${PCAP_FILTER_EXCLUDE:-port $PORT or port 8000}\""
-      # Optional: report address changes to the master (see docs/resilience.md).
-      echo "PALANTIR_MASTER_URL=${PALANTIR_MASTER_URL:-}"
-      echo "PALANTIR_MASTER_CA=${PALANTIR_MASTER_CA:-}"
-    } > "$ENV_FILE" )
+  ( umask 077; env_lines > "$ENV_FILE" )
 else
-  echo "Keeping existing $ENV_FILE"
+  echo "Keeping existing $ENV_FILE: the token and addresses above were NOT applied. Edit it, then: systemctl restart palantir-collector"
 fi
 
 run install -m 0644 "$REPO_ROOT/deploy/systemd/palantir-collector.service" "$UNIT"

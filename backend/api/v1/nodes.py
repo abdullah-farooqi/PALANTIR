@@ -290,7 +290,8 @@ async def register_monitored_node(
 
 
 class HeartbeatRequest(BaseModel):
-    machine_id: str = Field(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9-]+$")
+    # "." and "_" and short names: the collector falls back to host-<hostname> when it has no machine-id file
+    machine_id: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")
     collector_url: str = Field(..., min_length=8, max_length=512)
     timestamp: int = Field(..., ge=0)
     signature: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]+$")

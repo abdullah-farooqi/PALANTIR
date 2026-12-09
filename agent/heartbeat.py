@@ -60,17 +60,32 @@ def build_report(token: str, machine_id: str, collector_url: str, now: float | N
     }
 
 
+def _problem(response: httpx.Response) -> str | None:
+    """Why the master did not take this report, in its own words; None when it did."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    if response.status_code != 200:
+        detail = body.get("detail")
+        return f"master answered HTTP {response.status_code}" + (f": {str(detail)[:200]}" if detail else "")
+    if body.get("status") == "ignored":
+        return "master ignores this host: it is deactivated there. An admin must register it again"
+    return None
+
+
 def run(stop: threading.Event, *, master_url: str, token: str, machine_id: Callable[[], str], port: int,
         override: str = "", ca_file: str = "", log: Callable[[str], None] = print) -> None:
     endpoint = f"{master_url.rstrip('/')}/api/v1/nodes/heartbeat"
-    last_problem = None
+    last_problem: object = object()  # nothing logged yet, so the first outcome is always shown
     while not stop.is_set():
         try:
             report = build_report(token, machine_id(), advertised_url(master_url, port, override))
             response = httpx.post(endpoint, json=report, timeout=10.0, verify=ca_file or True)
-            problem = None if response.status_code == 200 else f"master answered HTTP {response.status_code}"
+            problem = _problem(response)
         except Exception as exc:  # no network, DNS failure, master asleep: try again later
-            problem = f"{type(exc).__name__}"
+            problem = f"{type(exc).__name__} reaching {master_url}"
         if problem != last_problem:  # log changes only, not every minute
             log(f"[palantir-collector] heartbeat: {problem or 'delivered'}")
             last_problem = problem

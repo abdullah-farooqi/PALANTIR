@@ -24,7 +24,16 @@ cat > "$WORK/bin/systemctl" <<'STUB'
 case "$*" in *"is-active"*palantir-firewall*) [ -f "$STATE/old-firewall" ] && exit 0 ;; esac
 exit 1
 STUB
-for tool in docker sysctl iptables; do printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$tool"; done
+for tool in sysctl iptables; do printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$tool"; done
+# docker keeps what "run" was given: the command line, and whether the key reached it through the environment
+cat > "$WORK/bin/docker" <<'STUB'
+#!/bin/sh
+if [ "$1" = run ]; then
+  printf '%s\n' "$*" > "$STATE/docker-run"
+  env | grep -c '^PALANTIR_AGENT_TOKEN=' > "$STATE/docker-env"
+fi
+exit 0
+STUB
 for tool in sudo ss pgrep; do printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/$tool"; done
 printf '#!/bin/sh\necho "ERROR: You need to be root to run this script" >&2\nexit 1\n' > "$WORK/bin/ufw"
 chmod +x "$WORK/bin/"*
@@ -63,5 +72,15 @@ check "an active firewall that could not be opened is reported with the command"
 echo "ENABLED=no" > "$WORK/ufw.conf"; touch "$STATE/old-firewall"; run_host enroll-A
 check "the old PALANTIR firewall service is reported with how to remove it" \
   'grep -q "nft delete table inet palantir" "$WORK/out"'
+
+run_host enroll-A
+check "the host key is not on the docker command line, and still reaches the container" \
+  '! grep -q "PALANTIR_AGENT_TOKEN=" "$STATE/docker-run" && grep -q -- "-e PALANTIR_AGENT_TOKEN " "$STATE/docker-run" && [ "$(cat "$STATE/docker-env")" = 1 ]'
+run_host enroll-A PALANTIR_AGENT_TOKEN="$FLEET"
+check "a key given on the command line is not on the docker command line either" '! grep -q "$FLEET" "$STATE/docker-run"'
+run_host enroll-A PALANTIR_AGENT_TOKEN="$FLEET" DRY_RUN=1
+check "a dry run does not print the key" '! grep -q "$FLEET" "$WORK/out"'
+run_host enroll-C HOME=/proc/none; CODE=$?
+check "a key that cannot be saved stops setup instead of enrolling a key that will be lost" '[ "$CODE" -ne 0 ] && grep -q "cannot save" "$WORK/out"'
 
 exit "$FAILED"

@@ -66,10 +66,13 @@ async def apply_heartbeat(
     if not hmac.compare_digest(
         expected_signature(token, machine_id, collector_url, timestamp).encode(), signature.encode()
     ):
-        raise HeartbeatRejected(401, "Invalid heartbeat signature")
-    age = (now if now is not None else time.time()) - timestamp
+        raise HeartbeatRejected(
+            401, "Invalid heartbeat signature: the master holds a different key for this host. An admin must register the host again"
+        )
+    age = int(now if now is not None else time.time()) - timestamp
     if age > MAX_CLOCK_SKEW_SECONDS or -age > MAX_FUTURE_SKEW_SECONDS:
-        raise HeartbeatRejected(401, "Heartbeat timestamp is outside the accepted window; check the host clock")
+        side = f"{age} s behind the master" if age > 0 else f"{-age} s ahead of the master"
+        raise HeartbeatRejected(401, f"Heartbeat timestamp is {side}; check the host clock")
     url = _require_remote_address(collector_url)
 
     node = (await session.execute(
