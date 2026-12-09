@@ -224,7 +224,11 @@ use_own_key() {
   AGENT_TOKEN=$(cat "$file" 2>/dev/null || true)
   if ! valid_token "$AGENT_TOKEN"; then
     AGENT_TOKEN="palantir-host-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
-    [ "$DRY_RUN" = "1" ] || (umask 077 && mkdir -p "$dir" && printf '%s\n' "$AGENT_TOKEN" > "$file")
+    if [ "$DRY_RUN" != "1" ]; then
+      # A key that is enrolled but not saved is lost: the next run makes another one and the master refuses it.
+      (umask 077 && mkdir -p "$dir" && printf '%s\n' "$AGENT_TOKEN" > "$file") \
+        || { echo -e "${RED}ERROR: cannot save this host's key to ${file}. Fix the folder's permissions, then run setup again.${NC}"; exit 1; }
+    fi
   fi
   HOST_OWN_KEY=1
 }
@@ -503,7 +507,8 @@ elif pgrep -f 'kubelet|k3s|microk8s|minikube' &>/dev/null; then
   SOURCES_FOUND+=("Kubernetes (kubelet active)")
 fi
 
-[ -z "$AGENT_TOKEN" ] || EXTRA_ENV+=(-e "PALANTIR_AGENT_TOKEN=${AGENT_TOKEN}")
+# Passed by name: docker reads the value from this script's environment, so it is never on a command line (ps, dry run).
+[ -z "$AGENT_TOKEN" ] || { export PALANTIR_AGENT_TOKEN="$AGENT_TOKEN"; EXTRA_ENV+=(-e PALANTIR_AGENT_TOKEN); }
 [ "$ACCESS_MODE" != "anyone" ] || EXTRA_ENV+=(-e PALANTIR_ALLOW_ANON_KILL=1)
 for var in PCAP_ENABLED PCAP_INTERFACE PCAP_SNAPLEN PCAP_ROTATION_SECONDS PCAP_HISTORY_SECONDS PCAP_FULL_SECONDS PCAP_TRIM_ENABLED PCAP_MAX_SIZE_MB PCAP_FILTER_EXCLUDE PCAP_STORAGE_DIR PCAP_COMPRESSION PCAP_SNAPSHOT_TTL_SECONDS PCAP_MAX_ACTIVE_SNAPSHOTS PCAP_ALERT_SNAPLEN PCAP_ALERT_WINDOW_SECONDS PCAP_MAX_TOTAL_SIZE_MB PCAP_MAX_PINNED_SIZE_MB CATEGORY_REFRESH_SECONDS CATEGORY_TIMEOUT_SECONDS PROCESS_LIMIT SOCKET_LIMIT ACTIONS_ENABLED UNREDACTED_LOGS PALANTIR_COLLECTOR_PORT PALANTIR_MASTER_URL PALANTIR_MASTER_CA PALANTIR_ADVERTISE_URL; do
   EXTRA_ENV+=(-e "$var=${!var}")

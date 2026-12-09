@@ -102,6 +102,10 @@ def validate_collector_url(url: str) -> str:
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
 
+        # 0.0.0.0 connects to this machine, so it would slip past the loopback port list below
+        if ip.is_unspecified:
+            raise ValueError("The unspecified address 0.0.0.0 is not a collector")
+
         # Block cloud metadata / link-local addresses
         if ip.is_link_local:
             raise ValueError("Access to link-local / cloud metadata IP addresses is forbidden")
