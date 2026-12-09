@@ -522,9 +522,11 @@ PALANTIR/
 
 | Push | Image tags |
 |---|---|
-| `main` | `main`, `sha-<commit>`, `latest` |
+| `main` | `main`, `sha-<commit>` (`latest` does not move) |
 | Tag `vX.Y.Z` | `X.Y.Z`, `sha-<commit>`, `latest`, plus a GitHub release |
 | Tag with a suffix, such as `v1.3.0-rc1` | `1.3.0-rc1`, `sha-<commit>`, plus a pre-release |
+
+`latest` is what every host installs by default, so only a full release tag moves it: tag `vX.Y.Z` when a build should reach hosts.
 
 Images go to GHCR, and also to Docker Hub when the `DOCKERHUB_TOKEN` repository secret is set. To publish again, re-run the CI run in GitHub Actions.
 

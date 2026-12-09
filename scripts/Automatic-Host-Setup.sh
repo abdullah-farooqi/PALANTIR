@@ -215,15 +215,21 @@ ACCESS_MODE=""
 valid_token() { [[ "$1" =~ ^[A-Za-z0-9._-]{32,}$ ]]; }
 
 HOST_OWN_KEY=0
+KEY_FILE=""
 
 # Registering on a master: this host answers to a key of its own, so it never holds one that opens other hosts.
 # Kept per master (named after its enroll token), so running setup again does not change it.
 use_own_key() {
   local dir="${HOME:-/root}/.config/palantir" file
   file="${dir}/host-key-$(printf '%s' "$PALANTIR_ENROLL_TOKEN" | sha256sum | cut -c1-16)"
+  KEY_FILE=$file
   AGENT_TOKEN=$(cat "$file" 2>/dev/null || true)
   if ! valid_token "$AGENT_TOKEN"; then
-    AGENT_TOKEN="palantir-host-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+    # A reinstall: the collector that is running still holds this host's key, and the master knows that key.
+    # Only a key of its own is taken; a shared key is never adopted.
+    AGENT_TOKEN=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' palantir-collector 2>/dev/null | sed -n 's/^PALANTIR_AGENT_TOKEN=//p')
+    case "$AGENT_TOKEN" in palantir-host-*) valid_token "$AGENT_TOKEN" || AGENT_TOKEN="" ;; *) AGENT_TOKEN="" ;; esac
+    [ -n "$AGENT_TOKEN" ] || AGENT_TOKEN="palantir-host-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
     if [ "$DRY_RUN" != "1" ]; then
       # A key that is enrolled but not saved is lost: the next run makes another one and the master refuses it.
       (umask 077 && mkdir -p "$dir" && printf '%s\n' "$AGENT_TOKEN" > "$file") \
@@ -640,7 +646,7 @@ if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENRO
       "${PALANTIR_MASTER_URL%/}/api/v1/nodes" 2>/dev/null) || ENROLL_CODE="000"
     case "$ENROLL_CODE" in
       200|201) ENROLL_RESULT="registered" ;;
-      409) ENROLL_RESULT="exists" ;;
+      409) ENROLL_RESULT="exists: $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
       000) ENROLL_RESULT="failed: the master at ${PALANTIR_MASTER_URL} did not answer. 127.0.0.1 means this machine only. For another master: check this computer can reach it, and that its setup was told other machines will connect" ;;
       *) ENROLL_RESULT="failed (HTTP ${ENROLL_CODE}): $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
     esac
@@ -700,23 +706,30 @@ case "$ACCESS_MODE" in
 esac
 echo ""
 
+# The native installer must get this host's own key: from its key file when it has one, so the key is not typed on a sudo line.
+NATIVE_INSTALL_ENV="PALANTIR_AGENT_TOKEN=<token>"
+[ "$HOST_OWN_KEY" != "1" ] || NATIVE_INSTALL_ENV="PALANTIR_AGENT_TOKEN_FILE=${KEY_FILE}"
+[ -z "$PALANTIR_MASTER_URL" ] || NATIVE_INSTALL_ENV="${NATIVE_INSTALL_ENV} PALANTIR_MASTER_URL=${PALANTIR_MASTER_URL}"
+[ -z "$PALANTIR_ADVERTISE_URL" ] || NATIVE_INSTALL_ENV="${NATIVE_INSTALL_ENV} PALANTIR_ADVERTISE_URL=${PALANTIR_ADVERTISE_URL}"
+
 if [ -n "$CAPTURE_PROBLEM" ]; then
   echo -e "${YELLOW}Packet capture is NOT working: ${CAPTURE_PROBLEM}${NC}"
   if [ "$ENGINE_ROOTLESS" = 1 ]; then
     echo -e "${YELLOW}  Rootless Docker cannot capture host traffic. Use rootful Docker, or the native service:${NC}"
-    echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
+    echo -e "  ${CYAN}sudo ${NATIVE_INSTALL_ENV} bash scripts/Install-Collector-Service.sh${NC}"
   fi
   echo -e "  Metrics, logs and controls still work."
 fi
 if [ "$ENGINE_ROOTLESS" = 1 ]; then
   echo -e "${YELLOW}Rootless Docker: the Network sockets view cannot show which process owns a socket (PID / Process).${NC}"
   echo -e "  The kernel only lets real root read other processes' open files. For full detail use rootful Docker or:"
-  echo -e "  ${CYAN}sudo PALANTIR_AGENT_TOKEN=<token> bash scripts/Install-Collector-Service.sh${NC}"
+  echo -e "  ${CYAN}sudo ${NATIVE_INSTALL_ENV} bash scripts/Install-Collector-Service.sh${NC}"
 fi
 [ -z "$PORT_MOVED_FROM" ] || echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was busy, so the collector listens on ${PALANTIR_COLLECTOR_PORT}.${NC}"
 case "$ENROLL_RESULT" in
   registered) echo -e "${GREEN}✓ Registered on the master as '${NODE_NAME}' (${COLLECTOR_URL}). It appears in the UI within a minute.${NC}" ;;
-  exists) echo -e "${YELLOW}The master already knows this machine (removed there, or with another address or key), so '${NODE_NAME}' was NOT updated.${NC}"
+  exists*) echo -e "${YELLOW}The master already knows this machine (removed there, or with another address or key), so '${NODE_NAME}' was NOT updated.${NC}"
+      [ "$ENROLL_RESULT" = "exists: " ] || [ "$ENROLL_RESULT" = exists ] || echo -e "  The master said: ${ENROLL_RESULT#exists: }"
       echo -e "  Fix it once as admin: Hosts → Register host, address ${CYAN}${COLLECTOR_URL}${NC}. After that the heartbeat keeps the address current." ;;
   "") echo -e "Register this host on the master (Hosts → Register host) with the address: ${CYAN}${COLLECTOR_URL}${NC}"
       echo -e "  To skip this step next time, run with PALANTIR_MASTER_URL and PALANTIR_ENROLL_TOKEN (the master setup prints the full line)." ;;

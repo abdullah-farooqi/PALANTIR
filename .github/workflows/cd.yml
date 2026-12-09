@@ -54,14 +54,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          # "latest" is what hosts install by default, so only main and full releases move it.
+          # "latest" is what hosts install by default, so only a full release tag moves it. A merge to main
+          # publishes "main" and the commit tag, and reaches hosts only when someone tags a release.
           sha="sha-${GITHUB_SHA:0:7}"
           if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
             suffixes=("${BASH_REMATCH[1]}" "$sha" latest)
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             suffixes=("${GITHUB_REF_NAME#v}" "$sha")
           elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            suffixes=(main "$sha" latest)
+            suffixes=(main "$sha")
           else
             suffixes=("${GITHUB_REF_NAME//\//-}" "$sha")
           fi

@@ -9,6 +9,7 @@ from api.v1.nodes import HeartbeatRequest
 from core.config import settings
 from core.security import validate_collector_url
 from services.heartbeat import HeartbeatRejected, apply_heartbeat, expected_signature
+from services.nodes import _enroll_refusal
 
 OWN_KEY, OTHER_KEY = "A" * 40, "B" * 40
 MACHINE, URL = "9a65a591af93abcdef0123456789abcd", "http://10.8.0.5:20000"
@@ -80,3 +81,23 @@ def test_a_machine_id_with_a_line_break_is_still_refused():
 def test_the_unspecified_address_is_not_a_collector(url):
     with pytest.raises(ValueError):
         validate_collector_url(url)
+
+
+def _row(active=True, key=None, url=URL):
+    return SimpleNamespace(active=active, agent_token=key, collector_url=url)
+
+
+@pytest.mark.parametrize("row,asked_url,asked_key,words", [
+    (_row(active=False), URL, OWN_KEY, "deactivated"),
+    (_row(key=OWN_KEY), URL, OTHER_KEY, "different key"),
+    (_row(key=OWN_KEY), URL, None, "different key"),
+    (_row(key=None), "http://10.9.9.9:20000", None, "another address"),
+])
+def test_an_enrollment_refusal_names_its_reason_and_the_way_out(row, asked_url, asked_key, words):
+    reason = _enroll_refusal(row, asked_url, asked_key)
+    assert words in reason and "admin" in reason
+
+
+@pytest.mark.parametrize("row,asked_url,asked_key", [(_row(key=OWN_KEY), URL, OWN_KEY), (_row(key=None), URL, None)])
+def test_the_hosts_own_record_is_not_refused(row, asked_url, asked_key):
+    assert _enroll_refusal(row, asked_url, asked_key) is None

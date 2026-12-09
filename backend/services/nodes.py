@@ -36,13 +36,18 @@ def _why_unreachable(exc: Exception) -> str:
     return "the address did not answer like a PALANTIR collector"
 
 
-def _may_enroll(node: MonitoredNode, collector_url: str, agent_token: Optional[str]) -> bool:
-    """The enroll token is on every host, so by itself it may not change a record that is not the caller's."""
+def _enroll_refusal(node: MonitoredNode, collector_url: str, agent_token: Optional[str]) -> Optional[str]:
+    """Why the enroll token may not change this record (None: it may). The enroll token is on every host,
+    so by itself it may not change a record that is not the caller's."""
     if not node.active:
-        return False
+        return "This host is deactivated on the master. An admin must register it again."
     if node.agent_token:
-        return bool(agent_token) and hmac.compare_digest(node.agent_token.encode(), agent_token.encode())
-    return node.collector_url == collector_url
+        if agent_token and hmac.compare_digest(node.agent_token.encode(), agent_token.encode()):
+            return None
+        return "The master holds a different key for this host. An admin must register it again with this host's key."
+    if node.collector_url != collector_url:
+        return "The master knows this host at another address. An admin must register it again at this address."
+    return None
 
 
 class NodeService:
@@ -100,8 +105,9 @@ class NodeService:
             existing = (await session.execute(stmt.order_by(MonitoredNode.id).limit(1))).scalar_one_or_none()
 
         if existing:
-            if enroll_only and not _may_enroll(existing, collector_url, agent_token):
-                raise EnrollmentDenied("Enrollment token cannot modify an existing node")
+            refusal = _enroll_refusal(existing, collector_url, agent_token) if enroll_only else None
+            if refusal:
+                raise EnrollmentDenied(refusal)
             existing.agent_token = agent_token  # the key that just worked
 
             if machine_id and not existing.machine_id:
