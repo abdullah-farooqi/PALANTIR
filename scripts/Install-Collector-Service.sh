@@ -21,6 +21,11 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 run() { if [ "$DRY_RUN" = 1 ]; then printf '+ %s\n' "$*"; else "$@"; fi; }
 
 [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || fail "PALANTIR_COLLECTOR_PORT must be 1-65535"
+# The host's own key can be given as a file (setup keeps it in ~/.config/palantir), so it is not typed on a sudo command line.
+if [ -z "$TOKEN" ] && [ -n "${PALANTIR_AGENT_TOKEN_FILE:-}" ]; then
+  TOKEN=$(head -n1 "$PALANTIR_AGENT_TOKEN_FILE" 2>/dev/null) || true
+  [ -n "$TOKEN" ] || fail "cannot read a key from PALANTIR_AGENT_TOKEN_FILE"
+fi
 # These go into a file that systemd reads as root: one line each, and the token in the form the master accepts.
 [ -z "$TOKEN" ] || [[ "$TOKEN" =~ ^[A-Za-z0-9._-]{32,}$ ]] || fail "PALANTIR_AGENT_TOKEN must be at least 32 characters (letters, digits, . _ -)"
 for url in "$MASTER_URL" "$ADVERTISE_URL"; do
@@ -66,7 +71,7 @@ env_lines() {
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ write $ENV_FILE (mode 0600) unless it already exists:"
-  env_lines | sed -e 's/^PALANTIR_AGENT_TOKEN=.*/PALANTIR_AGENT_TOKEN=<hidden>/' -e 's/^/+ /'
+  env_lines | sed -e 's/^PALANTIR_AGENT_TOKEN=..*/PALANTIR_AGENT_TOKEN=<hidden>/' -e 's/^/+ /'
 elif [ ! -f "$ENV_FILE" ]; then
   ( umask 077; env_lines > "$ENV_FILE" )
 else
@@ -75,5 +80,7 @@ fi
 
 run install -m 0644 "$REPO_ROOT/deploy/systemd/palantir-collector.service" "$UNIT"
 run systemctl daemon-reload
-run systemctl enable --now palantir-collector
+run systemctl enable palantir-collector
+# "enable --now" leaves a running service alone, so an upgrade would keep running the old code.
+run systemctl restart palantir-collector
 echo "Done. Check with: systemctl status palantir-collector"

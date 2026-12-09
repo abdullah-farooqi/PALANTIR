@@ -30,4 +30,15 @@ check "the address the master should use is written to the environment file" \
   '[ "$CODE" -eq 0 ] && grep -q "^+ PALANTIR_ADVERTISE_URL=http://192.0.2.77:20000" "$WORK/out"'
 check "the token is not printed" '! grep -q "$GOOD" "$WORK/out"'
 
+check "an upgrade restarts a running collector, so the new code is what runs" \
+  'grep -q "^+ systemctl restart palantir-collector" "$WORK/out" && ! grep -q "enable --now" "$WORK/out"'
+
+TOKEN_FILE="$WORK/host-key"
+printf '%s\n' "$GOOD" > "$TOKEN_FILE"
+install_dry PALANTIR_AGENT_TOKEN_FILE="$TOKEN_FILE" PALANTIR_MASTER_URL=http://192.0.2.10:8000; CODE=$?
+check "the key can come from the host's key file, so it never sits on a sudo command line" \
+  '[ "$CODE" -eq 0 ] && grep -q "^+ PALANTIR_AGENT_TOKEN=<hidden>" "$WORK/out" && ! grep -q "$GOOD" "$WORK/out"'
+install_dry PALANTIR_AGENT_TOKEN_FILE="$WORK/missing"; CODE=$?
+check "a key file that cannot be read stops the install" '[ "$CODE" -ne 0 ] && grep -q "ERROR" "$WORK/out"'
+
 exit "$FAILED"

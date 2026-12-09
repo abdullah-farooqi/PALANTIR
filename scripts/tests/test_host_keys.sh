@@ -13,9 +13,14 @@ mkdir -p "$WORK/bin" "$WORK/state" "$WORK/home" "$WORK/repo"
 export STATE="$WORK/state"
 cat > "$WORK/bin/curl" <<'STUB'
 #!/bin/sh
-# registration: keep the body (read from stdin) and answer 201
+# registration: keep the body (read from stdin); answer 201, or what is in $STATE/reply (first line the
+# status, the rest the response body, which goes to the file given with -o)
+out=/dev/null; prev=""
+for arg in "$@"; do [ "$prev" = -o ] && out=$arg; prev=$arg; done
 case "$*" in
-  *"/api/v1/nodes"*) cat > "$STATE/body"; printf 201 ;;
+  *"/api/v1/nodes"*)
+    cat > "$STATE/body"
+    if [ -f "$STATE/reply" ]; then sed -n '2,$p' "$STATE/reply" > "$out"; sed -n 1p "$STATE/reply" | tr -d '\n'; else printf 201; fi ;;
 esac
 exit 0
 STUB
@@ -28,6 +33,8 @@ for tool in sysctl iptables; do printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$tool"
 # docker keeps what "run" was given: the command line, and whether the key reached it through the environment
 cat > "$WORK/bin/docker" <<'STUB'
 #!/bin/sh
+# the environment of a collector that is already running here (empty when there is none)
+if [ "$1" = inspect ]; then cat "$STATE/container-env" 2>/dev/null; exit 0; fi
 if [ "$1" = run ]; then
   printf '%s\n' "$*" > "$STATE/docker-run"
   env | grep -c '^PALANTIR_AGENT_TOKEN=' > "$STATE/docker-env"
@@ -82,5 +89,23 @@ run_host enroll-A PALANTIR_AGENT_TOKEN="$FLEET" DRY_RUN=1
 check "a dry run does not print the key" '! grep -q "$FLEET" "$WORK/out"'
 run_host enroll-C HOME=/proc/none; CODE=$?
 check "a key that cannot be saved stops setup instead of enrolling a key that will be lost" '[ "$CODE" -ne 0 ] && grep -q "cannot save" "$WORK/out"'
+
+# a reinstall must not lose the key: the running collector still holds it
+rm -f "$STATE/body"
+KEPT=palantir-host-0123456789abcdef0123456789abcdef0123456789abcdef
+printf 'PATH=/usr/bin\nPALANTIR_AGENT_TOKEN=%s\n' "$KEPT" > "$STATE/container-env"
+run_host enroll-D HOME="$WORK/home2"
+check "a reinstall reuses the key of the collector that is already running" '[ "$(sent_key)" = "$KEPT" ]'
+check "and saves it again, privately" '[ "$(stat -c %a "$WORK"/home2/.config/palantir/host-key-*)" = 600 ] && [ "$(cat "$WORK"/home2/.config/palantir/host-key-*)" = "$KEPT" ]'
+printf 'PALANTIR_AGENT_TOKEN=%s\n' "$FLEET" > "$STATE/container-env"
+run_host enroll-E HOME="$WORK/home3"
+check "a shared key found in the running collector is never taken as the host's own" '[[ "$(sent_key)" == palantir-host-* ]] && [ "$(sent_key)" != "$FLEET" ]'
+rm -f "$STATE/container-env"
+
+# the master refuses a known host: the person must see why and what to do
+printf '409\n{"detail":"The master holds a different key for this host. An admin must register it again."}' > "$STATE/reply"
+run_host enroll-F HOME="$WORK/home4"
+check "a refusal from the master is shown with its reason" 'grep -q "holds a different key" "$WORK/out" && grep -q "NOT updated" "$WORK/out"'
+rm -f "$STATE/reply"
 
 exit "$FAILED"
