@@ -74,8 +74,7 @@ async def connections(
     if not include_internal:
         filters.append(not_(own_traffic))
     if q:
-        pattern = f"%{q}%"
-        filters.append(or_(*(cast(column, String).ilike(pattern) for column in keys)))
+        filters.append(or_(*(cast(column, String).icontains(q, autoescape=True) for column in keys)))
     unanswered = func.count(PcapFlows.id).filter(unanswered_tcp())
     resets = func.count(PcapFlows.id).filter(_reset_count())
     grouped = select(

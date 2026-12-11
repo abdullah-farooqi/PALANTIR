@@ -983,7 +983,9 @@ class PCapManager:
                     return
                 if not segment["trimmed"]:
                     self._rewrite(segment, trim=True)
-        for segment in self._ordered_segments():
+        # The newest segment stays even when it alone is over the limit: during a flood it is the evidence.
+        # It can exceed the limit by at most one segment (tcpdump splits files at max_size_mb).
+        for segment in self._ordered_segments()[:-1]:
             if used() <= self.max_total_bytes:
                 return
             self._delete_segment(segment)

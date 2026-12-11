@@ -27,7 +27,7 @@ from models.pcap_analysis import (
     PcapIocs,
     PcapThreatIntelCache,
 )
-from services.threat_feeds import load_feeds, match_address, match_file, source_records
+from services.threat_feeds import load_feeds, load_indicators, match_address, match_domain, match_file, source_records
 from workers.celery_app import celery_app
 from workers.pcap.artifacts import _clean
 from workers.pcap.common import _heartbeat, _select_run, _task_ids, _tracked_step
@@ -318,7 +318,7 @@ def pcap_analysis_extract_iocs(
 
 # An OTX pulse count says how many community uploads mention a value, not that it is bad: GitHub, Google and
 # claude.ai all have many. It is only specific enough for a file hash, so OTX is asked about nothing else.
-# shortcut: domains have no intel source now; add a curated domain blocklist if domain matching is needed.
+# Domains are checked offline against the ThreatFox list (needs the abuse.ch key) and the operator's own file; no service is asked about them.
 _MIN_OTX_PULSES = 5
 
 
@@ -328,18 +328,24 @@ def _is_adverse(match: dict[str, Any]) -> bool:
     return (match.get("score") or 0) >= minimum.get(match.get("provider"), 1)
 
 
-def _match_blocklists(run_id: str, feeds: list[Any]) -> int:
+def _match_blocklists(run_id: str, feeds: list[Any], indicators: Any = None) -> int:
+    indicators = indicators if indicators is not None else load_indicators()
     with get_sync_session() as session:
         rows = session.execute(
-            select(PcapIocs).where(
+            select(PcapIocs, PcapArtifacts.size_bytes).outerjoin(PcapArtifacts, PcapArtifacts.id == PcapIocs.artifact_id).where(
                 PcapIocs.run_id == run_id,
                 PcapIocs.is_allowlisted.is_(False),
-                PcapIocs.ioc_type.in_(("ipv4", "ipv6", "sha256")),
+                PcapIocs.ioc_type.in_(("ipv4", "ipv6", "sha256", "domain")),
             )
-        ).scalars().all()
+        ).all()
         listed = 0
-        for ioc in rows:
-            matches = match_file(ioc.ioc_value) if ioc.ioc_type == "sha256" else match_address(ioc.ioc_value, feeds)
+        for ioc, size in rows:
+            if ioc.ioc_type == "sha256":
+                matches = match_file(ioc.ioc_value, indicators, size)
+            elif ioc.ioc_type == "domain":
+                matches = match_domain(ioc.ioc_value, indicators)
+            else:
+                matches = match_address(ioc.ioc_value, feeds)
             if matches:
                 ioc.threat_intel_match = {
                     "providers": matches,
@@ -457,8 +463,9 @@ def pcap_analysis_enrich_iocs(
     abuse_key = (settings.ABUSEIPDB_API_KEY or "").strip()
     otx_key = (settings.OTX_API_KEY or "").strip()
     feeds = load_feeds()
-    listed = _match_blocklists(run_id, feeds)
-    sources = source_records(feeds) + [
+    indicators = load_indicators()
+    listed = _match_blocklists(run_id, feeds, indicators)
+    sources = source_records(feeds, indicators) + [
         {"name": _PROVIDER_NAMES[name], "covers": _PROVIDER_COVERS[name]} for name, key in (("abuseipdb", abuse_key), ("otx", otx_key)) if key
     ]
     _record_intel_sources(run_id, sources)
@@ -611,6 +618,36 @@ CVE_SIGNATURES = [
         "match_type": "payload_signature",
         "confidence": "high",
         "description": "Spring4Shell classLoader manipulation parameter detected.",
+    },
+    {
+        "cve_id": "CVE-2017-9841",
+        "title": "PHPUnit eval-stdin.php Remote Code Execution",
+        "cvss": 9.8,
+        "severity": "critical",
+        "pattern": re.compile(r"/phpunit/(?:[\w./-]*/)?eval-stdin\.php", re.IGNORECASE),
+        "match_type": "payload_signature",
+        "confidence": "high",
+        "description": "Request for PHPUnit's eval-stdin.php, which runs PHP sent in the request body.",
+    },
+    {
+        "cve_id": "WEB-SQLI",  # not a CVE: a class of attack, so no CVSS score is claimed
+        "title": "SQL injection",
+        "cvss": None,
+        "severity": "high",
+        "pattern": re.compile(r"(?:\bunion\b(?:\s|\+|/\*.*?\*/)+(?:all(?:\s|\+)+)?select\b|['\"]\s*or\s*['\"]?\w+['\"]?\s*=\s*['\"]?\w+|\binformation_schema\b)", re.IGNORECASE),
+        "match_type": "payload_signature",
+        "confidence": "high",
+        "description": "SQL injection syntax (UNION SELECT, a tautology, or information_schema) in a request.",
+    },
+    {
+        "cve_id": "WEB-TRAVERSAL",
+        "title": "Directory traversal to a system file",
+        "cvss": None,
+        "severity": "high",
+        "pattern": re.compile(r"(?:\.\./){2,20}(?:etc/(?:passwd|shadow)|windows/win\.ini|boot\.ini)", re.IGNORECASE),
+        "match_type": "payload_signature",
+        "confidence": "high",
+        "description": "Repeated ../ climbing to a system file (passwd, shadow, win.ini) in a request.",
     },
     {
         "cve_id": "CVE-2014-0160",

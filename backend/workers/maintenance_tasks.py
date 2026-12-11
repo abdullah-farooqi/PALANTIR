@@ -198,7 +198,17 @@ def _prune_pcap_evidence(session, now: datetime) -> tuple[int, int]:
         total += size
 
     evicted: dict[int, str] = {}
+    # A row that says "complete" for a file that is gone is a lie the screen and the API keep repeating. Only when some file is still
+    # found: if none is, the volume is more likely unmounted or empty than every capture lost, and the history must not be rewritten for that.
+    lost = [row for row in rows if not ((path := _evidence_file(root, row.storage_key)) and path.is_file())]
+    if len(lost) < len(rows):
+        for row in lost:
+            evicted[row.id] = "The stored PCAP file is missing from storage, so this capture can no longer be analysed or downloaded."
+        if lost:
+            logger.warning("%d evidence row(s) point at stored files that are missing; marking them unavailable (ids %s)", len(lost), [r.id for r in lost[:10]])
     for row in rows:
+        if row.id in evicted:
+            continue
         if row.uploaded_at and row.uploaded_at < cutoff:
             evicted[row.id] = "PCAP evidence expired under the configured retention period."
             total -= sizes[row.id]

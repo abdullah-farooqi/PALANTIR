@@ -589,7 +589,7 @@ CREATE TABLE IF NOT EXISTS pcap_artifacts (
     run_id              VARCHAR(64) NOT NULL REFERENCES pcap_analysis_runs(run_id) ON DELETE CASCADE,
     evidence_id         INT NOT NULL REFERENCES investigation_evidence(id) ON DELETE CASCADE,
     artifact_type       VARCHAR(32) NOT NULL
-                        CHECK (artifact_type IN ('http_request', 'http_response', 'http_file', 'dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_certificate', 'tls_ja3', 'tls_ja3s', 'ftp_file', 'smb_file', 'smtp_attachment')),
+                        CHECK (artifact_type IN ('http_request', 'http_response', 'http_file', 'dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_certificate', 'tls_ja3', 'tls_ja3s', 'ftp_file', 'smb_file', 'smtp_attachment', 'tls_ja4', 'ssh_hassh', 'cleartext_login', 'arp_binding', 'dhcp_server', 'ntlm_auth', 'smb_session', 'kerberos_activity')),
     session_id          BIGINT REFERENCES tcp_sessions(id) ON DELETE SET NULL,
     flow_id             BIGINT REFERENCES pcap_flows(id) ON DELETE SET NULL,
     filename            VARCHAR(512),

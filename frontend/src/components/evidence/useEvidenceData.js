@@ -65,7 +65,7 @@ export function useRunCollection({ investigationId, run, name, refreshMs, active
       if (filter === 'threats') next.is_allowlisted = false;
       if (filter.startsWith('type:')) next.ioc_type = filter.slice(5);
     }
-    if (name === 'cve_matches' && filter) next.severity = filter;
+    if ((name === 'cve_matches' || name === 'detections') && filter) next.severity = filter;
     return next;
   }, [name, query, filter]);
 

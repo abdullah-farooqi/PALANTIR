@@ -33,12 +33,22 @@ NETSET = "# firehol\n10.0.0.0/8\n192.168.0.0/16\n0.0.0.0/0\n" + "".join(f"46.{n}
 def enabled(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "PCAP_STORAGE_DIR", tmp_path)
     monkeypatch.setattr(settings, "PCAP_THREAT_FEEDS_ENABLED", True)
+    monkeypatch.setattr(settings, "MALWAREBAZAAR_API_KEY", "")  # these tests are about the free lists; the keyed ones are in test_threat_indicators
+    threat_feeds._parsed.cache_clear()
+
+
+def _free(outcome):
+    """The outcomes of the lists that need no key."""
+    return {value for name, value in outcome.items() if name not in ("threatfox", "urlhaus")}
 
 
 def _mock_feeds(mock, spamhaus=SPAMHAUS, netset=NETSET):
     mock.get(FEEDS[0].urls[0]).respond(200, text=spamhaus)
     mock.get(FEEDS[0].urls[1]).respond(200, text="")
     mock.get(FEEDS[1].urls[0]).respond(200, text=netset)
+    mock.get(FEEDS[2].urls[0]).respond(200, text="b386946a5a44d1ddcc843bc75336dfce,2017-07-14 18:08:15,2019-07-27 20:42:54,Dridex\n")
+    mock.get(FEEDS[3].urls[0]).respond(200, text="2026-12-02 10:33:06,50651a66977ae38a8f2c99440d2d80d11f691eb4,PureRAT C&C\n")
+    # the keyed lists are not requested without a key
 
 
 def test_private_ranges_and_match_everything_entries_never_hit():
@@ -54,9 +64,9 @@ def test_download_is_daily_atomic_and_keeps_the_last_good_copy(enabled):
     now = datetime.now(timezone.utc)
     with respx.mock as mock:
         _mock_feeds(mock)
-        assert set(refresh_feeds(now).values()) == {"updated"}
+        assert _free(refresh_feeds(now)) == {"updated"}
         calls = len(mock.calls)
-        assert set(refresh_feeds(now + timedelta(hours=23)).values()) == {"current"}
+        assert _free(refresh_feeds(now + timedelta(hours=23))) == {"current"}
         assert len(mock.calls) == calls  # Spamhaus asks for at most one download a day
     sizes = {feed.key: index.size for feed, _state, index in load_feeds()}
     for broken in (httpx.ConnectError("offline"), httpx.Response(503), httpx.Response(200, text="<html>nope</html>")):
@@ -70,7 +80,7 @@ def test_download_is_daily_atomic_and_keeps_the_last_good_copy(enabled):
                         route.mock(side_effect=broken)
                     else:
                         route.mock(return_value=broken)
-            assert set(refresh_feeds(later).values()) == {"failed"}
+            assert _free(refresh_feeds(later)) == {"failed"}
         assert {feed.key: index.size for feed, _state, index in load_feeds()} == sizes
 
 
@@ -110,12 +120,13 @@ def test_a_listed_address_scores_with_no_api_keys(enabled, tmp_path, monkeypatch
     assert float(score.overall_score) > 0
     assert "threat list" in score.top_risk_factors[0]["title"]
     assert sum(f["points"] for f in score.top_risk_factors) == round(float(score.overall_score) * 10)
-    assert {s["name"] for s in sources} == {"Spamhaus DROP", "FireHOL level1"}
+    assert {s["name"] for s in sources if not s.get("unavailable")} == {"Spamhaus DROP", "FireHOL level1", "abuse.ch SSLBL JA3", "abuse.ch SSLBL certificates"}
+    assert {s["name"] for s in sources if s.get("unavailable")} == {"abuse.ch ThreatFox", "abuse.ch URLhaus"}  # said, not silently skipped
 
 
 def test_with_no_feed_copy_the_run_completes_and_says_nothing_was_checked(enabled, tmp_path, monkeypatch):
     match, score, sources = _analyse(tmp_path, monkeypatch)
-    assert match is None and sources == [] and float(score.overall_score) == 0
+    assert match is None and [s for s in sources if not s.get("unavailable")] == [] and float(score.overall_score) == 0
 
 
 @pytest.mark.parametrize("reply,hit", [

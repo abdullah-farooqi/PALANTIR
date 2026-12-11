@@ -44,6 +44,28 @@ export function artifactLabel(artifact) {
   if (artifact.artifact_type === 'http_response') return `${meta.status_code || ''} ${artifact.source_uri || '(request not captured)'}`.trim();
   if (artifact.artifact_type?.startsWith('dns_')) return meta.query_name || '—';
   if (artifact.artifact_type === 'tls_client_hello') return meta.sni || '(no SNI)';
+  if (artifact.artifact_type === 'tls_certificate') {
+    if (!meta.subject) return meta.dns_names?.[0] ? `${meta.dns_names[0]} (details not readable)` : '(certificate not readable)';
+    const issuer = meta.self_signed ? 'self-signed' : `issued by ${meta.issuer}`;
+    return `${meta.subject}, ${issuer}, valid until ${String(meta.not_after || '').slice(0, 10) || 'unknown'}${meta.sni && meta.sni !== meta.subject ? ` (asked for ${meta.sni})` : ''}`;
+  }
+  if (artifact.artifact_type === 'cleartext_login') return `${meta.protocol} login: ${meta.username}`;
+  if (artifact.artifact_type === 'ntlm_auth') {
+    const outcome = meta.ok || meta.failed ? `: ${meta.ok || 0} ok, ${meta.failed || 0} failed` : '';
+    return `${meta.domain ? `${meta.domain}\\` : ''}${meta.username} to ${meta.server} (${meta.protocol})${outcome}`;
+  }
+  if (artifact.artifact_type === 'smb_session') {
+    const shares = meta.admin_shares?.length ? `, opened ${meta.admin_shares.join(' ')}` : '';
+    return `${meta.client} to ${meta.server}: ${meta.ok || 0} logged on, ${meta.failed || 0} failed${shares}`;
+  }
+  if (artifact.artifact_type === 'kerberos_activity') {
+    const failures = Object.values(meta.errors || {}).reduce((sum, n) => sum + n, 0);
+    return `${meta.client} to KDC ${meta.kdc}: ${meta.tgs_requests || 0} service tickets, ${meta.rc4_only_services?.length || 0} RC4-only, ${failures} errors`;
+  }
+  if (artifact.artifact_type === 'arp_binding') return `${meta.ip} is at ${meta.mac}`;
+  if (artifact.artifact_type === 'dhcp_server') return `DHCP server ${meta.server_id}${meta.offered?.length ? ` offering ${meta.offered.join(', ')}` : ''}`;
+  if (artifact.artifact_type === 'ssh_hassh') return `ssh ${meta.role} ${meta.banner || `hassh ${meta.hassh}`}`;
+  if (artifact.artifact_type === 'tls_ja4') return meta.alpn?.length ? `${meta.ja4} (${meta.alpn.join(', ')})` : meta.ja4;
   return meta.ja3_hash || artifact.source_uri || `artifact #${artifact.id}`;
 }
 
@@ -58,6 +80,8 @@ export function resultLimitMessages(limits) {
     limits?.artifacts_dropped && `${limits.artifacts_dropped} artifact record(s) were not stored (per-run ceiling)`,
     limits?.packets_over_connection_cap && `${limits.packets_over_connection_cap} packet(s) from connections beyond the per-run connection ceiling were not inspected`,
     limits?.capped_streams && `${limits.capped_streams} TCP stream(s) hit the memory ceiling and were only partly inspected`,
+    limits?.tshark_pass_skipped && 'The second analysis pass (TLS server details, QUIC) did not run, so those findings are missing from this result',
+    limits?.certificates_unreadable && 'Server certificates could not be read because the cryptography library is missing on the analysis worker, so certificate checks did not run',
     limits?.ooo_dropped_bytes && `${formatBytes(limits.ooo_dropped_bytes)} of data that came after a gap in a connection could not be placed and was left out`,
   ].filter(Boolean);
 }
@@ -124,23 +148,27 @@ export function captureFindings(detail) {
 
 // What the intelligence step actually compared indicators against.
 export function intelStatus(detail) {
-  const sources = detail?.intel_sources || [];
+  const all = detail?.intel_sources || [];
+  const sources = all.filter((s) => !s.unavailable);
+  // A list that needs a key nobody gave is named, so "no matches" is not read as "checked and clean".
+  const waiting = all.filter((s) => s.unavailable);
+  const waitingNote = waiting.length ? ` Not available: ${waiting.map((s) => `${s.name} (${s.unavailable})`).join('; ')}.` : '';
   if (!sources.length) {
-    const text = 'No threat list or intelligence service was available to this run.';
+    const text = `No threat list or intelligence service was available to this run.${waitingNote}`;
     return { checked: false, value: 'Not checked', short: `Not checked. ${text}`, text };
   }
   const names = sources.map((s) => (s.updated ? `${s.name} (updated ${s.updated.slice(0, 10)})` : s.name));
   const hits = detail?.metrics_summary?.iocs?.threats || 0;
   const onlyAddresses = sources.every((s) => s.covers === 'IP addresses');
   // Runs analysed before sources recorded what they cover may have checked domains.
-  const noDomains = !onlyAddresses && sources.every((s) => s.covers);
+  const noDomains = !onlyAddresses && sources.every((s) => s.covers) && !sources.some((s) => /domain/i.test(s.covers));
   const credits = [...new Set(sources.map((s) => s.credit).filter(Boolean))];
   const skipped = sources.reduce((total, s) => total + (s.unchecked || 0), 0);
   return {
     checked: true,
     value: hits ? `${hits} match${hits === 1 ? '' : 'es'}` : skipped ? 'No matches so far' : 'No matches',
     short: `${sources.map((s) => s.name).join(', ')}${onlyAddresses ? ' (IP addresses only)' : ''}`,
-    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only. Domains and files are not checked, apart from the harmless EICAR test file' : ''}${noDomains ? '. Domains are not checked' : ''}.${skipped ? ` ${plural(skipped, 'lookup')} did not fit in the time limit, so some indicators were not checked.` : ''}${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
+    text: `Checked against ${names.join(', ')}${onlyAddresses ? '; IP addresses only. Domains and files are not checked, apart from the harmless EICAR test file' : ''}${noDomains ? '. Domains are not checked' : ''}.${waitingNote}${skipped ? ` ${plural(skipped, 'lookup')} did not fit in the time limit, so some indicators were not checked.` : ''}${credits.length ? ` Data: ${credits.join('; ')}.` : ''}`,
   };
 }
 
@@ -317,3 +345,43 @@ export function evidenceHash({ host, evidence, stage } = {}) {
   return ['#/evidence', host, evidence, stage].filter(Boolean).join('/');
 }
 
+// Each rule's plain-language name, so the table says what was found instead of a code word.
+export const DETECTION_LABELS = {
+  syn_flood: 'SYN flood', datagram_flood: 'UDP/ICMP flood', port_scan: 'Port scan', stealth_scan: 'Stealth scan (NULL/XMAS/FIN)',
+  dns_tunnelling: 'DNS tunnelling', icmp_tunnelling: 'ICMP tunnelling', beaconing: 'Beaconing',
+  disguised_executable: 'Disguised executable', exploit_attempt: 'Exploit attempt', known_malware: 'Known malware',
+  threat_list_contact: 'Threat-list contact', cleartext_credentials: 'Cleartext login', arp_spoofing: 'ARP spoofing', rogue_dhcp: 'Rogue DHCP server',
+  smb_auth_failures: 'Repeated failed logons', lateral_movement: 'Lateral movement (SMB)', admin_share_access: 'Admin share access',
+  kerberoasting: 'Kerberoasting', kerberos_failures: 'Kerberos failures',
+  expired_certificate: 'Certificate out of date', self_signed_certificate: 'Self-signed certificate',
+  certificate_name_mismatch: 'Certificate for another name', weak_certificate: 'Weak certificate',
+  known_bad_tls_fingerprint: 'TLS fingerprint on a threat list', known_bad_certificate: 'Certificate of a known malware server',
+  known_bad_domain: 'Domain on a threat list',
+};
+
+export function detectionLabel(category) {
+  return DETECTION_LABELS[category] || String(category || '').replace(/_/g, ' ');
+}
+
+// Packets the connection parser skips. ARP is still recorded, as address bindings, by the tshark pass.
+export function notDecodedLabel(kind, count) {
+  const name = String(kind).replace('_', ' ');
+  return kind === 'arp' ? `${name} ${count}, kept as address records` : `${name} ${count}`;
+}
+
+const FILTER_HINTS = {
+  tls_certificate: 'No server certificates seen. They are only readable in TLS 1.2 and older handshakes; TLS 1.3 encrypts them.',
+  cleartext_login: 'No cleartext logins seen. PALANTIR looks for FTP, SMTP, POP3, IMAP and telnet logins on their standard ports; encrypted logins are not visible.',
+  ssh_hassh: 'No SSH handshakes seen. They are read from the first packets of a connection, so a capture that starts mid-session may miss them.',
+  tls_ja4: 'No TLS client fingerprints seen. They need the start of a TLS handshake with full packets.',
+  arp_binding: 'No ARP traffic seen. ARP only appears when the capture includes the local network segment.',
+  dhcp_server: 'No DHCP server replies seen in this capture.',
+  ntlm_auth: 'No NTLM logons seen. They appear in SMB (port 445 or 139) and plain HTTP; encrypted traffic hides them.',
+  smb_session: 'No SMB logons seen on port 445 or 139.',
+  kerberos_activity: 'No Kerberos traffic seen (port 88).',
+};
+
+// The empty-list message for the chosen artifact filter; the general carving hint fits only HTTP, DNS and TLS.
+export function artifactEmptyHint(filter, general) {
+  return FILTER_HINTS[filter] || general;
+}

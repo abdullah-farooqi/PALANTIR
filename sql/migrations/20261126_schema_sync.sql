@@ -80,7 +80,7 @@ ALTER TABLE tcp_sessions ADD CONSTRAINT ck_tcp_sessions_state CHECK (state IN ('
 
 -- PcapArtifacts artifact_type
 ALTER TABLE pcap_artifacts DROP CONSTRAINT IF EXISTS ck_pcap_artifacts_type;
-ALTER TABLE pcap_artifacts ADD CONSTRAINT ck_pcap_artifacts_type CHECK (artifact_type IN ('http_request', 'http_response', 'http_file', 'dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_certificate', 'tls_ja3', 'tls_ja3s', 'ftp_file', 'smb_file', 'smtp_attachment'));
+ALTER TABLE pcap_artifacts ADD CONSTRAINT ck_pcap_artifacts_type CHECK (artifact_type IN ('http_request', 'http_response', 'http_file', 'dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_certificate', 'tls_ja3', 'tls_ja3s', 'ftp_file', 'smb_file', 'smtp_attachment', 'tls_ja4', 'ssh_hassh', 'cleartext_login', 'arp_binding', 'dhcp_server', 'ntlm_auth', 'smb_session', 'kerberos_activity'));
 
 -- PcapIocs ioc_type
 ALTER TABLE pcap_iocs DROP CONSTRAINT IF EXISTS ck_pcap_iocs_type;

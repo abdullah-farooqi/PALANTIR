@@ -18,6 +18,7 @@ export const VIEWS = [
   { key: 'settings', label: 'Settings' },
   { key: 'overview', label: 'Host Overview', sub: true },
   { key: 'inventory', label: 'Host Inventory', sub: true },
+  { key: 'system', label: 'Host System', sub: true },
   { key: 'pcap', label: 'Network Evidence', sub: true },
 ];
 
@@ -43,6 +44,7 @@ const OWN_HEADING = ['fleet-overview', 'fleet', 'pcap', 'agent'];
 function getPage(view) {
   if (view === 'overview') return 'Host Overview';
   if (view === 'inventory') return 'Host Inventory';
+  if (view === 'system') return 'Host System';
   if (view === 'pcap') return 'Network Evidence';
   return VIEWS.find((item) => item.key === view)?.label || 'Fleet Overview';
 }
@@ -68,9 +70,9 @@ export function TopBar({
   const healthTone = connection ? 'warn' : !healthComponents.length ? 'unknown' : opsHealth?.status === 'degraded' || unhealthyComponents ? 'warn' : 'ok';
   const healthDetail = connection ? 'cannot reach the server; health is unknown' : healthTone === 'unknown' ? 'health state unavailable' : healthTone === 'ok' ? 'dependency checks healthy' : unhealthyComponents ? `${unhealthyComponents} health check(s) need attention` : 'the pipeline reports a degraded state';
   const fleetCount = summary?.nodes?.enabled ?? fleet?.data?.nodes?.length ?? 0;
-  const hostViews = ['overview', 'inventory'];
+  const hostViews = ['overview', 'inventory', 'system'];
   // Screens that reload from the interval. Query Console has nothing live, and Settings has its own control.
-  const showRefresh = ['fleet-overview', 'fleet', 'events', 'logs', 'investigations', 'pcap', 'overview', 'inventory'].includes(view);
+  const showRefresh = ['fleet-overview', 'fleet', 'events', 'logs', 'investigations', 'pcap', 'overview', 'inventory', 'system'].includes(view);
   const selectedHostView = hostViews.includes(view);
   const navActive = (key) => key === 'fleet'
     ? view === 'fleet' || selectedHostView

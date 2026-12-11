@@ -4,6 +4,7 @@ import { formatAgo } from '../../lib/format';
 const TABS = [
   { key: 'overview', label: 'Overview' },
   { key: 'inventory', label: 'Inventory' },
+  { key: 'system', label: 'System' },
   { key: 'events', label: 'Alerts & events' },
   { key: 'logs', label: 'Logs' },
   { key: 'investigations', label: 'Investigations' },

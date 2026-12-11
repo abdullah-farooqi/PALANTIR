@@ -16,6 +16,7 @@ const SECTION_CATEGORY = { services: 'services', containers: 'containers', vms: 
  */
 function plan(view, section) {
   if (view === 'overview') return { agent: ['system', 'storage', 'processes', 'network'], cpu: true, net: true };
+  if (view === 'system') return { agent: ['system', 'storage', 'network'], cpu: false, net: false };
   if (view === 'inventory') return { agent: SECTION_CATEGORY[section] ? [SECTION_CATEGORY[section]] : [], cpu: false, net: false };
   return { agent: [], cpu: false, net: false };
 }
@@ -57,7 +58,7 @@ export function useNodeData(nodeId, range, refreshMs, view = 'overview', section
     async () => {
       const p = plan(view, section);
       const tasks = [];
-      if (['overview', 'settings'].includes(view)) {
+      if (['overview', 'settings', 'system'].includes(view)) {
         tasks.push({ name: 'status', run: () => api.getCollectionStatus(nodeId) });
       }
       if (view === 'events') {

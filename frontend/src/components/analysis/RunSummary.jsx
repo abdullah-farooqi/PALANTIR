@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { ArrowRight, Check, Copy } from 'lucide-react';
 import { formatDuration, formatNumber } from '../../lib/format';
-import { fileCheckStatus, fileResult, intelStatus, riskReason, sessionBreakdown } from '../../lib/analysis';
+import { fileCheckStatus, fileResult, intelStatus, notDecodedLabel, riskReason, sessionBreakdown } from '../../lib/analysis';
 
 export const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
@@ -211,11 +211,11 @@ export function DataCounts({ detail, onOpen }) {
       <Stat label="Flows" value={count(metrics.flows?.total)} note={`${metrics.flows?.tcp ?? 0} TCP · ${metrics.flows?.udp ?? 0} UDP · ${metrics.flows?.icmp ?? 0} ICMP`} onClick={() => onOpen('connections')} />
       <Stat label="Packets analysed" value={count(capture?.packets_analysed)} note={[
         capture?.truncated_packets ? `${count(capture.truncated_packets)} cut short by the snap length` : 'Whole packets',
-        capture?.packets_not_decoded ? `${count(capture.packets_not_decoded)} of other kinds not read (ARP, IPsec, GRE…)` : '',
+        capture?.packets_not_decoded ? `${count(capture.packets_not_decoded)} of other kinds not read as connections (${Object.entries(capture.not_decoded_by_kind || {}).map(([kind, n]) => notDecodedLabel(kind, count(n))).join(', ') || 'ARP, IPsec, GRE…'})` : '',
         capture?.host_dropped_packets ? `${count(capture.host_dropped_packets)} more were dropped by the host before capture` : '',
       ].filter(Boolean).join(' · ')} />
       <Stat label="TCP sessions" value={count(metrics.sessions?.total)} note={sessionBreakdown(metrics.sessions)} onClick={() => onOpen('sessions')} />
-      <Stat label="Artifacts" value={count(metrics.artifacts?.total)} note={`${metrics.artifacts?.http_requests ?? 0} HTTP requests · ${metrics.artifacts?.http_responses ?? 0} responses · ${metrics.artifacts?.dns ?? 0} DNS · ${metrics.artifacts?.tls_records ?? 0} TLS handshake records`} onClick={() => onOpen('artifacts')} />
+      <Stat label="Artifacts" value={count(metrics.artifacts?.total)} note={`${metrics.artifacts?.http_requests ?? 0} HTTP requests · ${metrics.artifacts?.http_responses ?? 0} responses · ${metrics.artifacts?.dns ?? 0} DNS · ${metrics.artifacts?.tls_records ?? 0} TLS handshake records${metrics.artifacts?.cleartext_logins ? ` · ${metrics.artifacts.cleartext_logins} cleartext logins` : ''}${metrics.artifacts?.local_network_records ? ` · ${metrics.artifacts.local_network_records} ARP/DHCP records` : ''}${metrics.artifacts?.windows_auth_records ? ` · ${metrics.artifacts.windows_auth_records} Windows logon records` : ''}`} onClick={() => onOpen('artifacts')} />
       <Stat label="Indicators" value={count(metrics.iocs?.total)} note={`Addresses, domains, URLs and hashes · ${metrics.iocs?.allowlisted ?? 0} allowlisted`} onClick={() => onOpen('iocs')} />
     </div>
   );

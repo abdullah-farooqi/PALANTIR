@@ -109,6 +109,9 @@ class AgentCollectorClient:
     async def info(self) -> dict[str, Any]:
         return await self._get("/api/v1/info", timeout=min(self.timeout, 8.0))
 
+    async def get_diagnostics(self) -> dict[str, Any]:
+        return await self._get("/api/v1/diagnostics", timeout=min(self.timeout, 8.0))
+
     async def capabilities(self) -> dict[str, Any]:
         try:
             payload = await self._get("/v1/capabilities")

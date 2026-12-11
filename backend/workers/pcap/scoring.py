@@ -156,6 +156,8 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
         ).scalar_one()
         intel_hits = [i for i in iocs if not i.is_allowlisted and (i.threat_intel_match or {}).get("providers")]
         detections = find_detections(session, run_id, evidence_id, own_traffic, intel_hits)
+        # A hash match on a tiny file is shown as a note and never counted: it must not add points through the back door.
+        intel_hits = [i for i in intel_hits if not all(m.get("small") for m in i.threat_intel_match["providers"])]
 
     # 1. CVSS Base Max
     cvss_scores = [float(c.cvss_score) for c in cve_matches if c.cvss_score is not None]

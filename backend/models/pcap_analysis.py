@@ -425,7 +425,7 @@ class PcapArtifacts(Base):
         CheckConstraint(
             "artifact_type IN ('http_request', 'http_response', 'http_file', 'dns_query', 'dns_response', "
             "'tls_client_hello', 'tls_server_hello', 'tls_certificate', 'tls_ja3', 'tls_ja3s', "
-            "'ftp_file', 'smb_file', 'smtp_attachment')",
+            "'ftp_file', 'smb_file', 'smtp_attachment', 'tls_ja4', 'ssh_hassh', 'cleartext_login', 'arp_binding', 'dhcp_server', 'ntlm_auth', 'smb_session', 'kerberos_activity')",
             name="ck_pcap_artifacts_type",
         ),
         CheckConstraint(

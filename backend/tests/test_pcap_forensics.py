@@ -432,6 +432,31 @@ def test_reaper_rolls_back_only_runs_without_a_recent_heartbeat(tmp_path, monkey
         pcap_analysis_parse_capture(0, run_id=dead)  # a redelivered task cannot revive it
 
 
+@pytest.mark.parametrize("case", ["dead", "worker_still_has_it", "fresh_heartbeat", "queued_not_started"])
+def test_a_forced_rerun_replaces_only_a_run_that_is_really_dead(tmp_path, monkeypatch, case):
+    from workers.pcap_pipeline import start_pcap_analysis
+
+    ten_minutes_ago = datetime.now(timezone.utc) - timedelta(minutes=10)
+    status = "pending" if case == "queued_not_started" else "running"
+    progress = {"heartbeat_at": datetime.now(timezone.utc).isoformat()} if case == "fresh_heartbeat" else None
+    ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, b"", status=status, started_at=ten_minutes_ago, progress=progress)
+    monkeypatch.setattr(maintenance_tasks, "active_task_text", lambda: f"parse|[]|{{'run_id': '{run_id}'}}|" if case == "worker_still_has_it" else "")
+    with get_sync_session() as session:
+        evidence = session.get(InvestigationEvidence, ev_id)
+        evidence.sha256 = None
+        session.commit()
+
+    result = start_pcap_analysis(ev_id, force=True)
+
+    with get_sync_session() as session:
+        old = session.execute(select(PcapAnalysisRuns).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+    if case == "dead":
+        assert result["reused"] is False and result["run_id"] != run_id
+        assert old.status == "rolled_back" and old.exit_code == "SUPERSEDED"
+    else:
+        assert result["reused"] is True and result["run_id"] == run_id and old.status == status
+
+
 def test_prune_expires_capture_carved_files_and_empty_directories(tmp_path, monkeypatch):
     ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, b"capture", status="complete")
     key, digest = get_storage_backend().save_artifact(f"analysis-{run_id}", b"carved", "bin")
@@ -479,6 +504,32 @@ def test_prune_marks_rows_before_deleting_files(tmp_path, monkeypatch):
     with get_sync_session() as session:  # a fresh session: only committed state counts
         assert session.get(InvestigationEvidence, ev_id).status == "unavailable"
     assert capture_path.exists()  # an orphan the daily sweep removes, not a row pointing at a missing file
+
+
+def test_prune_marks_a_capture_whose_file_has_vanished_as_unavailable(tmp_path, monkeypatch):
+    # Found live: 335 rows said "complete" for files that were gone, so the screen and the API kept offering captures that were not there.
+    kept, _inv, _run = _seed_run(tmp_path, monkeypatch, b"capture-one", status="complete")
+    lost, _inv2, _run2 = _seed_run(tmp_path, monkeypatch, b"capture-two", status="complete")
+    with get_sync_session() as session:
+        (tmp_path / session.get(InvestigationEvidence, lost).storage_key).unlink()
+    with get_sync_session() as session:
+        _prune_pcap_evidence(session, datetime.now(timezone.utc))
+    with get_sync_session() as session:
+        gone, still = session.get(InvestigationEvidence, lost), session.get(InvestigationEvidence, kept)
+        assert (gone.status, gone.storage_key) == ("unavailable", None) and "missing" in gone.error_message
+        assert still.status == "complete" and still.storage_key
+
+
+def test_prune_leaves_every_row_alone_when_no_file_at_all_can_be_found(tmp_path, monkeypatch):
+    # An unmounted or empty storage volume must not turn the whole history into "unavailable".
+    ids = [_seed_run(tmp_path, monkeypatch, f"capture-{n}".encode(), status="complete")[0] for n in range(2)]
+    with get_sync_session() as session:
+        for ev_id in ids:
+            (tmp_path / session.get(InvestigationEvidence, ev_id).storage_key).unlink()
+    with get_sync_session() as session:
+        _prune_pcap_evidence(session, datetime.now(timezone.utc))
+    with get_sync_session() as session:
+        assert {session.get(InvestigationEvidence, ev_id).status for ev_id in ids} == {"complete"}
 
 
 def test_rate_limit_ignores_forwarded_for_from_public_peers_and_bounds_memory():
@@ -664,6 +715,45 @@ async def test_a_malformed_allowlist_entry_is_refused_not_a_server_error(ioc_typ
 
 
 @pytest.mark.asyncio
+async def test_values_the_database_cannot_hold_are_a_client_error_not_a_server_error(tmp_path, monkeypatch):
+    from core.api_auth import get_api_role as role
+
+    _ev, inv, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="running")
+    app.dependency_overrides[role] = lambda: "admin"
+    base = f"/api/v1/investigations/{inv}/analysis/{run_id}"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as client:
+            nul = await client.get(f"{base}/collections/flows", params={"q": "a\x00b"})
+            huge = await client.get(f"{base}/artifacts/99999999999999999999/download")
+    finally:
+        app.dependency_overrides.pop(role, None)
+
+    assert nul.status_code == 422 and huge.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_search_treats_percent_and_underscore_as_the_characters_they_are(tmp_path, monkeypatch):
+    from core.api_auth import get_api_role as role
+    from models.pcap_analysis import PcapIocs
+
+    ev_id, inv, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="running")
+    with get_sync_session() as session:
+        session.add_all(PcapIocs(run_id=run_id, evidence_id=ev_id, ioc_type="domain", ioc_value=value, context={})
+                        for value in ("my_host.example", "myXhost.example", "100%.example", "1000.example"))
+        session.commit()
+    app.dependency_overrides[role] = lambda: "admin"
+    try:
+        async with _client() as client:
+            async def count(term):
+                response = await client.get(f"/api/v1/investigations/{inv}/analysis/{run_id}/collections/iocs", params={"q": term})
+                return response.json()["total_count"]
+
+            assert (await count("my_host"), await count("100%"), await count("_"), await count("%")) == (1, 1, 1, 1)
+    finally:
+        app.dependency_overrides.pop(role, None)
+
+
+@pytest.mark.asyncio
 async def test_a_pivot_verdict_comes_from_the_exact_indicator_and_the_chosen_run(tmp_path, monkeypatch):
     from models.pcap_analysis import PcapIocs
 
@@ -690,3 +780,19 @@ async def test_a_pivot_verdict_comes_from_the_exact_indicator_and_the_chosen_run
         assert exact["threat_level"] == "WARNING" and len(exact["iocs"]) == 1
         other_run = (await pivot(query=f"{tag}-bad.example.net", run_id=run_b)).json()
         assert other_run["threat_level"] == "INFO"  # run B saw the name but nothing listed it there
+
+
+@pytest.mark.asyncio
+async def test_the_overview_counts_cleartext_logins_and_arp_dhcp_records(tmp_path, monkeypatch):
+    ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    with get_sync_session() as session:
+        for kind, meta in (("cleartext_login", {"protocol": "ftp", "username": "a"}), ("cleartext_login", {"protocol": "ftp", "username": "b"}),
+                           ("arp_binding", {"ip": "10.0.0.1", "mac": "aa:aa:aa:aa:aa:01"}), ("dhcp_server", {"server_id": "10.0.0.1"}),
+                           ("ssh_hassh", {"role": "client"}), ("ntlm_auth", {"username": "a"}), ("smb_session", {"client": "c"}), ("kerberos_activity", {"client": "c"})):
+            session.add(PcapArtifacts(run_id=run_id, evidence_id=ev_id, artifact_type=kind, metadata_json=meta, is_complete=True))
+        session.commit()
+    async with _client(**_read_auth(monkeypatch)) as client:
+        response = await client.get(f"/api/v1/investigations/{inv_id}/analysis/{run_id}", params={"include_records": False})
+
+    artifacts = response.json()["metrics_summary"]["artifacts"]
+    assert (artifacts["total"], artifacts["cleartext_logins"], artifacts["local_network_records"], artifacts["windows_auth_records"]) == (8, 2, 2, 3)
