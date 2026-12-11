@@ -86,6 +86,8 @@ export const api = {
   deleteNode: (id) => request(`/nodes/${id}`, { method: 'DELETE' }),
   getCollectionStatus: (id) => request(`/nodes/${id}/collection-status`),
   getCapabilities: (id) => request(`/nodes/${id}/capabilities`),
+  // What the host's collector can and cannot read right now (samplers, readable sources, sockets, tools).
+  getNodeDiagnostics: (id) => request(`/nodes/${id}/diagnostics`),
 
   // ---- telemetry ---------------------------------------------------------
   // Heavy: newest snapshot + up to 200 recent rows for all 8 categories. Not used for polling.

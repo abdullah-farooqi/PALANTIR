@@ -175,6 +175,30 @@ def test_dns_answer_name_ending_in_a_pointer_is_skipped_correctly():
     assert parse_dns_packet(packet)["answers"][0]["rdata"] == "1.2.3.4"
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"G" * 4000,  # label length 0x47 is not a legal DNS length
+        b"\x00" * 12 + b"\x40" + b"a" * 64 + b"\x00\x00\x01\x00\x01",  # 64-byte label
+        struct.pack("!HHHHHH", 1, 0x0100, 1, 0, 0, 0) + (b"\x3f" + b"a" * 63) * 5 + b"\x00\x00\x01\x00\x01",  # name over 253
+        struct.pack("!HHHHHH", 1, 0x0100, 0, 0, 0, 0) + b"\x03abc\x00\x00\x01\x00\x01",  # no question
+    ],
+    ids=["non-dns-bytes", "label-too-long", "name-too-long", "no-question"],
+)
+def test_bytes_on_port_53_that_are_not_dns_are_not_a_domain(payload):
+    from workers.pcap.artifacts import parse_dns_packet
+
+    assert parse_dns_packet(payload) is None
+
+
+def test_a_well_formed_dns_query_is_still_parsed():
+    from workers.pcap.artifacts import parse_dns_packet
+
+    packet = struct.pack("!HHHHHH", 9, 0x0100, 1, 0, 0, 0) + b"\x07example\x03com\x00\x00\x1c\x00\x01"
+    info = parse_dns_packet(packet)
+    assert info["query_name"] == "example.com" and info["query_type"] == 28
+
+
 def test_cut_supported_groups_keep_the_sni_and_ja3():
     from workers.pcap.artifacts import parse_tls_client_hello
 

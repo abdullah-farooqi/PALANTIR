@@ -9,6 +9,7 @@ import ErrorBoundary from './components/ui/ErrorBoundary';
 import { REFRESH_OPTIONS, TopBar, VIEWS } from './components/layout/Layout';
 import OverviewTab from './components/node/OverviewTab';
 import InventoryTab, { INVENTORY_SECTIONS } from './components/node/InventoryTab';
+import SystemTab from './components/node/SystemTab';
 import AlertsTab from './components/node/AlertsTab';
 import LogsTab from './components/node/LogsTab';
 import InvestigationsTab from './components/investigations/InvestigationsTab';
@@ -55,7 +56,7 @@ function Dashboard() {
   const [query, setQuery] = useState('');
   const [hostFilter, setHostFilter] = useState('all');
   const [section, setSection] = useState('services');
-  const [scope, setScope] = useState(() => ['overview', 'inventory'].includes(read('palantir.view')) ? 'node' : 'fleet');
+  const [scope, setScope] = useState(() => ['overview', 'inventory', 'system'].includes(read('palantir.view')) ? 'node' : 'fleet');
   const [focusInv, setFocusInv] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
   const [pendingRemoveNode, setPendingRemoveNode] = useState(null);
@@ -153,7 +154,7 @@ function Dashboard() {
   useEffect(() => { if (selectedId) write('palantir.node', selectedId); }, [selectedId]);
 
   const node = nodes.find((n) => n.id === selectedId) || null;
-  const nodeDataEnabled = ['overview', 'inventory', 'settings'].includes(view) || (view === 'events' && scope === 'node');
+  const nodeDataEnabled = ['overview', 'inventory', 'system', 'settings'].includes(view) || (view === 'events' && scope === 'node');
   const nodeData = useNodeData(nodeDataEnabled && node ? node.id : null, range, refreshMs, view, section);
 
   const refreshAll = useCallback(() => {
@@ -324,6 +325,8 @@ function Dashboard() {
     body = <OverviewTab node={node} state={nodeData} range={range} setRange={setRange} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} onPivot={openPivot} />;
   } else if (view === 'inventory') {
     body = <InventoryTab node={node} state={nodeData} section={section} setSection={setSection} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} onPivot={openPivot} />;
+  } else if (view === 'system') {
+    body = <SystemTab node={node} state={nodeData} onBack={goBack} onChangeView={changeView} onRefresh={nodeData.refresh} />;
   } else {
     body = <OverviewTab node={node} state={nodeData} range={range} setRange={setRange} onBack={goBack} onChangeView={changeView} onToast={notify} onRefresh={nodeData.refresh} onPivot={openPivot} />;
   }
@@ -344,8 +347,8 @@ function Dashboard() {
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
       >
         {fleet.data && <ConnectionBanner />}
-        {nodeData.error && node && nodeData.data && ['overview', 'inventory', 'events'].includes(view) && <ErrorLine warn>{nodeData.error}</ErrorLine>}
-        {nodeData.error && node && !nodeData.data && ['overview', 'inventory', 'events'].includes(view) && <ErrorLine>{nodeData.error}</ErrorLine>}
+        {nodeData.error && node && nodeData.data && ['overview', 'inventory', 'system', 'events'].includes(view) && <ErrorLine warn>{nodeData.error}</ErrorLine>}
+        {nodeData.error && node && !nodeData.data && ['overview', 'inventory', 'system', 'events'].includes(view) && <ErrorLine>{nodeData.error}</ErrorLine>}
         {body}
       </TopBar>
       {showAdd && <AddNodeModal onClose={() => setShowAdd(false)} onCreated={(n) => { setShowAdd(false); setSelectedId(n.id); fleet.refresh(); notify(`registered ${n.hostname}`); }} />}

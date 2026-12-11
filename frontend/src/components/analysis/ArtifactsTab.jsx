@@ -1,5 +1,5 @@
 import { formatBytes } from '../../lib/format';
-import { artifactLabel, artifactStatus } from '../../lib/analysis';
+import { artifactEmptyHint, artifactLabel, artifactStatus } from '../../lib/analysis';
 import { Empty } from '../ui/ui';
 import { rowKeys } from '../../lib/a11y';
 import { defang, ARTIFACT_STATUS_COLORS } from './analysisShared';
@@ -19,6 +19,14 @@ export default function ArtifactsTab({ EMPTY_HINTS, collectionItems, defangActiv
                         { key: 'tls_client_hello', label: 'TLS / JA3' },
                         { key: 'tls_server_hello', label: 'TLS servers' },
                         { key: 'tls_certificate', label: 'Certificates' },
+                        { key: 'tls_ja4', label: 'JA4 / ALPN' },
+                        { key: 'ssh_hassh', label: 'SSH' },
+                        { key: 'cleartext_login', label: 'Cleartext logins' },
+                        { key: 'arp_binding', label: 'ARP' },
+                        { key: 'dhcp_server', label: 'DHCP servers' },
+                        { key: 'ntlm_auth', label: 'NTLM logons' },
+                        { key: 'smb_session', label: 'SMB sessions' },
+                        { key: 'kerberos_activity', label: 'Kerberos' },
                       ].map((protoItem) => {
                         const isActive = filter === protoItem.key;
                         return (
@@ -162,7 +170,7 @@ export default function ArtifactsTab({ EMPTY_HINTS, collectionItems, defangActiv
                       </tbody>
                     </table>
                   </div>
-                  {emptyCollection && <Empty>{EMPTY_HINTS.artifacts}</Empty>}
+                  {emptyCollection && <Empty>{artifactEmptyHint(filter, EMPTY_HINTS.artifacts)}</Empty>}
     
                   {hasMore && (
                     <button className="analysis-load-more" type="button" onClick={loadMore} disabled={loadingMore}>

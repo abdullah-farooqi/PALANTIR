@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 import time
@@ -37,7 +37,7 @@ from models.pcap_analysis import (
     TcpSessions,
 )
 from workers.celery_app import celery_app
-from workers.pcap import dissect, limits
+from workers.pcap import certs, dissect, limits
 from workers.pcap.artifacts import _ArtifactCollector, _HTTP_STARTS, _iter_dns_tcp_messages
 from workers.pcap.capture import ENGINE_NAME, _CopyFilter, _LINK_TYPES, iter_capture_packets, normalize_flow_key, open_decompressed_pcap, read_capture_header
 from workers.pcap.common import _evidence_path, _heartbeat, _pipeline_step, _select_run, _task_ids
@@ -242,6 +242,7 @@ def pcap_analysis_parse_capture(
             run.capture_summary = {
                 "packets_in_file": packet_count + skipped.get("not_decoded", 0),
                 "packets_not_decoded": skipped.get("not_decoded", 0),
+                "not_decoded_by_kind": {k[len("skipped_"):]: v for k, v in sorted(skipped.items()) if k.startswith("skipped_")},
                 # Lost on the host before the Master ever saw the file; None for captures from older collectors.
                 "host_dropped_packets": evidence.capture_dropped_packets if evidence else None,
                 "duplicate_copies_removed": copies.removed,
@@ -298,14 +299,14 @@ def pcap_analysis_parse_capture(
             r.client_stream, r.server_stream = bytearray(), bytearray()
 
         # What the hand-written parser cannot see (TLS server side, QUIC). An extra: the run finishes without it.
-        tshark_version = None
+        tshark_version, tshark_skipped = None, 0
         try:
             with open_decompressed_pcap(pcap_path) as capture:
                 extra = dissect.dissect(capture, _TSHARK_SECONDS)
             tshark_version = dissect.version()
         except Exception as exc:
             logger.warning("tshark pass skipped for run %s: %s", run_id, exc)
-            extra, tshark_version = [], f"unavailable: {exc}"[:200]
+            extra, tshark_version, tshark_skipped = [], f"unavailable: {exc}"[:200], 1
         by_key = {key: ids for key, _entry, ids in linked}
         for item in extra:
             key, _forward = normalize_flow_key(item["src"], item["dst"], item["sport"], item["dport"], item["proto"])
@@ -320,6 +321,8 @@ def pcap_analysis_parse_capture(
                 ("packets_over_connection_cap", packets_over_connection_cap),
                 ("capped_streams", sum(r.client_capped or r.server_capped for r in reassemblers)),
                 ("ooo_dropped_bytes", sum(r.ooo_dropped_bytes for r in reassemblers)),
+                ("tshark_pass_skipped", tshark_skipped),  # TLS server side, QUIC and other tshark findings are missing
+                ("certificates_unreadable", 0 if certs.AVAILABLE else 1),  # the cryptography library is not installed in this worker
             )
             if count
         }
@@ -434,9 +437,36 @@ def rollback_run(run_id: str, message: str, exit_code: str | None = None) -> Non
 # Dispatcher: Entry point for analysis chain
 # ─────────────────────────────────────────────────────────────────────────────
 
+_DEAD_AFTER = timedelta(minutes=5)
+
+
+def _replace_dead_active_run(evidence_id: int) -> None:
+    """A forced re-run must not hand back a run whose worker was killed; the reaper alone waits 30 minutes.
+
+    Only a run that is mid-step and has gone quiet counts: one waiting for a worker has no heartbeat yet.
+    """
+    from workers import maintenance_tasks
+
+    cutoff = datetime.now(timezone.utc) - _DEAD_AFTER
+    with get_sync_session() as session:
+        run = session.execute(
+            select(PcapAnalysisRuns)
+            .where(PcapAnalysisRuns.evidence_id == evidence_id, PcapAnalysisRuns.status == "running")
+            .order_by(PcapAnalysisRuns.started_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        if run is None or maintenance_tasks._is_waiting_for_worker(run) \
+                or maintenance_tasks._last_sign_of_life(run) >= cutoff:
+            return
+        run_id = run.run_id
+    if run_id not in maintenance_tasks.active_task_text():
+        rollback_run(run_id, "The worker stopped before this analysis finished; a forced re-run replaced it.", "SUPERSEDED")
+
+
 def start_pcap_analysis(evidence_id: int, run_id: str | None = None, force: bool = False,
                         countdown: int | None = None) -> dict[str, Any]:
     """Initialize analysis run and launch the Celery task chain through all phases."""
+    if force:
+        _replace_dead_active_run(evidence_id)
     with get_sync_session() as session:
         evidence = session.execute(
             select(InvestigationEvidence)

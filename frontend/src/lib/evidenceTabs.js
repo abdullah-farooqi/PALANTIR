@@ -22,6 +22,7 @@ export const TABS = [
   {
     key: 'threats', label: 'Threats',
     subs: [
+      { key: 'detections', label: 'Detections' },
       { key: 'iocs', label: 'Indicators', count: 'ioc_count' },
       { key: 'cve_matches', label: 'CVE matches', count: 'cve_match_count' },
     ],
@@ -30,7 +31,7 @@ export const TABS = [
 ];
 
 // Lists the server pages through. The others (HTTP, connections) load their own data.
-export const COLLECTION_SUBS = ['flows', 'sessions', 'artifacts', 'iocs', 'cve_matches'];
+export const COLLECTION_SUBS = ['flows', 'sessions', 'artifacts', 'iocs', 'cve_matches', 'detections'];
 
 // Tabs that read an analysis run, so they need one.
 export const NEEDS_RUN = ['overview', 'traffic', 'web', 'threats'];

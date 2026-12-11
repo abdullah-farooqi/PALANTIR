@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { artifactLabel, artifactStatus, captureFindings, formatSpan, intelStatus, riskReason, sessionBreakdown, formatStepSeconds, serviceName, filterInvestigations, resultLimitMessages, fileCheckStatus,
+import { artifactEmptyHint, notDecodedLabel, detectionLabel, artifactLabel, artifactStatus, captureFindings, formatSpan, intelStatus, riskReason, sessionBreakdown, formatStepSeconds, serviceName, filterInvestigations, resultLimitMessages, fileCheckStatus,
   trimNote, historySummary, offsetLabel, sampleGapNote, buildStages, defaultStage, stageForTab, parseEvidenceRoute, evidenceHash,
 } from '../src/lib/analysis.js';
 
@@ -155,4 +155,96 @@ test('a partly finished lookup is not reported as a clean result', () => {
   assert.equal(partial.value, 'No matches so far');
   assert.match(partial.text, /40 lookups did not fit in the time limit/);
   assert.equal(intelStatus({ intel_sources: [{ name: 'AlienVault OTX' }], metrics_summary: { iocs: { threats: 0 } } }).value, 'No matches');
+});
+
+test('a skipped tshark pass is reported as a partial result, with what is missing', async () => {
+  const { resultLimitMessages } = await import('../src/lib/analysis.js');
+  assert.deepEqual(resultLimitMessages({}), []);
+  const [message] = resultLimitMessages({ tshark_pass_skipped: 1 });
+  assert.match(message, /TLS server details|QUIC/);
+});
+
+test('missing certificate support is reported as a partial result, with how to fix it', async () => {
+  const { resultLimitMessages } = await import('../src/lib/analysis.js');
+  const [message] = resultLimitMessages({ certificates_unreadable: 1 });
+  assert.match(message, /certificate/i);
+  assert.match(message, /cryptography/);
+});
+
+test('the new fingerprint and login artifacts get readable labels, and never show a password field', () => {
+  assert.equal(artifactLabel({ artifact_type: 'cleartext_login', metadata: { protocol: 'ftp', username: 'alice', port: 21 } }), 'ftp login: alice');
+  assert.equal(artifactLabel({ artifact_type: 'tls_certificate', metadata: { subject: 'www.example.com', issuer: 'Example CA', not_after: '2030-01-01T00:00:00Z', sni: 'www.example.com' } }),
+    'www.example.com, issued by Example CA, valid until 2030-01-01');
+  assert.equal(artifactLabel({ artifact_type: 'tls_certificate', metadata: { subject: 'router.lan', self_signed: true, not_after: '2030-01-01T00:00:00Z', sni: 'bank.example.org' } }),
+    'router.lan, self-signed, valid until 2030-01-01 (asked for bank.example.org)');
+  assert.equal(artifactLabel({ artifact_type: 'tls_certificate', metadata: { dns_names: ['old.example.com'] } }), 'old.example.com (details not readable)');
+  assert.equal(artifactLabel({ artifact_type: 'tls_certificate', metadata: {} }), '(certificate not readable)');
+  assert.equal(artifactLabel({ artifact_type: 'ntlm_auth', metadata: { domain: 'CORP', username: 'alice', server: '10.0.0.20', protocol: 'smb' } }), 'CORP\\alice to 10.0.0.20 (smb)');
+  assert.equal(artifactLabel({ artifact_type: 'ntlm_auth', metadata: { username: 'bob', server: '10.0.0.20', protocol: 'http' } }), 'bob to 10.0.0.20 (http)');
+  assert.equal(artifactLabel({ artifact_type: 'ntlm_auth', metadata: { domain: 'CORP', username: 'mallory', server: '10.0.0.21', protocol: 'smb', ok: 0, failed: 2 } }), 'CORP\\mallory to 10.0.0.21 (smb): 0 ok, 2 failed');
+  assert.equal(artifactLabel({ artifact_type: 'smb_session', metadata: { client: '10.0.0.5', server: '10.0.0.20', ok: 1, failed: 2, admin_shares: ['ADMIN$', 'C$'] } }), '10.0.0.5 to 10.0.0.20: 1 logged on, 2 failed, opened ADMIN$ C$');
+  assert.equal(artifactLabel({ artifact_type: 'kerberos_activity', metadata: { client: '10.0.0.5', kdc: '10.0.0.10', tgs_requests: 7, rc4_only_services: ['a', 'b'], errors: { 6: 3, 24: 2 } } }), '10.0.0.5 to KDC 10.0.0.10: 7 service tickets, 2 RC4-only, 5 errors');
+  assert.equal(artifactLabel({ artifact_type: 'kerberos_activity', metadata: { client: 'c', kdc: 'k' } }), 'c to KDC k: 0 service tickets, 0 RC4-only, 0 errors');
+  assert.equal(artifactLabel({ artifact_type: 'arp_binding', metadata: { ip: '10.0.0.1', mac: 'aa:bb:cc:dd:ee:01' } }), '10.0.0.1 is at aa:bb:cc:dd:ee:01');
+  assert.equal(artifactLabel({ artifact_type: 'dhcp_server', metadata: { server_id: '10.0.0.1', offered: ['10.0.0.50', '10.0.0.51'] } }), 'DHCP server 10.0.0.1 offering 10.0.0.50, 10.0.0.51');
+  assert.equal(artifactLabel({ artifact_type: 'dhcp_server', metadata: { server_id: '10.0.0.1', offered: [] } }), 'DHCP server 10.0.0.1');
+  assert.equal(artifactLabel({ artifact_type: 'ssh_hassh', metadata: { role: 'client', banner: 'SSH-2.0-OpenSSH_9.2p1' } }), 'ssh client SSH-2.0-OpenSSH_9.2p1');
+  assert.equal(artifactLabel({ artifact_type: 'ssh_hassh', metadata: { role: 'server', hassh: 'b'.repeat(32) } }), `ssh server hassh ${'b'.repeat(32)}`);
+  assert.equal(artifactLabel({ artifact_type: 'tls_ja4', metadata: { ja4: 't13d1516h2_aaa_bbb', alpn: ['h2', 'http/1.1'] } }), 't13d1516h2_aaa_bbb (h2, http/1.1)');
+  assert.equal(artifactLabel({ artifact_type: 'tls_ja4', metadata: { ja4: 't13d1516h2_aaa_bbb', alpn: [] } }), 't13d1516h2_aaa_bbb');
+});
+
+test('the new network detections have plain names and unknown ones fall back to readable text', () => {
+  assert.equal(detectionLabel('arp_spoofing'), 'ARP spoofing');
+  assert.equal(detectionLabel('rogue_dhcp'), 'Rogue DHCP server');
+  assert.equal(detectionLabel('certificate_name_mismatch'), 'Certificate for another name');
+  assert.equal(detectionLabel('expired_certificate'), 'Certificate out of date');
+  assert.equal(detectionLabel('self_signed_certificate'), 'Self-signed certificate');
+  assert.equal(detectionLabel('weak_certificate'), 'Weak certificate');
+  assert.equal(detectionLabel('kerberoasting'), 'Kerberoasting');
+  assert.equal(detectionLabel('lateral_movement'), 'Lateral movement (SMB)');
+  assert.equal(detectionLabel('smb_auth_failures'), 'Repeated failed logons');
+  assert.equal(detectionLabel('some_new_rule'), 'some new rule');
+});
+
+test('skipped ARP packets are described as kept, other kinds as plain counts', () => {
+  assert.equal(notDecodedLabel('arp', '14'), 'arp 14, kept as address records');
+  assert.equal(notDecodedLabel('l2_control', '3'), 'l2 control 3');
+});
+
+test('an empty artifact filter explains itself, and falls back to the general hint', () => {
+  assert.match(artifactEmptyHint('cleartext_login', 'general'), /standard ports/);
+  assert.match(artifactEmptyHint('arp_binding', 'general'), /local network segment/);
+  assert.match(artifactEmptyHint('tls_certificate', 'general'), /TLS 1.3 encrypts/);
+  assert.match(artifactEmptyHint('ntlm_auth', 'general'), /port 445/);
+  assert.match(artifactEmptyHint('kerberos_activity', 'general'), /port 88/);
+  assert.equal(artifactEmptyHint('http_file', 'general'), 'general');
+  assert.equal(artifactEmptyHint('', 'general'), 'general');
+});
+
+test('the new threat-list findings have plain names', () => {
+  assert.equal(detectionLabel('known_bad_tls_fingerprint'), 'TLS fingerprint on a threat list');
+  assert.equal(detectionLabel('known_bad_certificate'), 'Certificate of a known malware server');
+  assert.equal(detectionLabel('known_bad_domain'), 'Domain on a threat list');
+});
+
+test('lists that are waiting for a key are said so and never counted as checked', () => {
+  const waiting = { name: 'abuse.ch ThreatFox', covers: 'IP addresses, domains and file hashes', unavailable: 'needs a free abuse.ch Auth-Key' };
+  const only = intelStatus({ intel_sources: [waiting] });
+  assert.equal(only.checked, false);
+  assert.equal(only.value, 'Not checked');
+  assert.match(only.text, /ThreatFox/);
+  assert.match(only.text, /Auth-Key/);
+  const mixed = intelStatus({ intel_sources: [{ name: 'abuse.ch SSLBL JA3', covers: 'TLS client fingerprints (JA3)', updated: '2026-12-10T00:00:00Z' }, waiting], metrics_summary: { iocs: { threats: 0 } } });
+  assert.equal(mixed.checked, true);
+  assert.equal(mixed.short, 'abuse.ch SSLBL JA3');
+  assert.match(mixed.text, /Checked against abuse\.ch SSLBL JA3 \(updated 2026-12-10\)/);
+  assert.match(mixed.text, /Not available: abuse\.ch ThreatFox \(needs a free abuse\.ch Auth-Key\)/);
+  assert.match(mixed.text, /Domains are not checked/); // the only list that covers them is waiting for its key
+});
+
+test('a list that covers domains removes the "domains are not checked" warning', () => {
+  const covered = intelStatus({ intel_sources: [{ name: 'abuse.ch ThreatFox', covers: 'IP addresses, domains and file hashes (recent)' }], metrics_summary: { iocs: { threats: 2 } } });
+  assert.equal(covered.value, '2 matches');
+  assert.doesNotMatch(covered.text, /Domains are not checked|IP addresses only/);
 });

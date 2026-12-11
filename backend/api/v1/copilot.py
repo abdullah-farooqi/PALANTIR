@@ -314,7 +314,7 @@ async def execute_copilot_query(
             iocs = (
                 await session.execute(
                     select(PcapIocs)
-                    .where(PcapIocs.run_id.in_(run_ids), PcapIocs.ioc_value.ilike(f"%{token}%"))
+                    .where(PcapIocs.run_id.in_(run_ids), PcapIocs.ioc_value.icontains(token, autoescape=True))
                     .limit(10)
                 )
             ).scalars().all()
@@ -324,8 +324,8 @@ async def execute_copilot_query(
                     .where(
                         PcapFlows.run_id.in_(run_ids),
                         or_(
-                            cast(PcapFlows.src_ip, String).ilike(f"%{token}%"),
-                            cast(PcapFlows.dst_ip, String).ilike(f"%{token}%"),
+                            cast(PcapFlows.src_ip, String).icontains(token, autoescape=True),
+                            cast(PcapFlows.dst_ip, String).icontains(token, autoescape=True),
                         ),
                     )
                     .limit(10)
@@ -337,8 +337,8 @@ async def execute_copilot_query(
                     .where(
                         PcapArtifacts.run_id.in_(run_ids),
                         or_(
-                            PcapArtifacts.sha256.ilike(f"%{token}%"),
-                            PcapArtifacts.source_uri.ilike(f"%{token}%"),
+                            PcapArtifacts.sha256.icontains(token, autoescape=True),
+                            PcapArtifacts.source_uri.icontains(token, autoescape=True),
                         ),
                     )
                     .limit(10)

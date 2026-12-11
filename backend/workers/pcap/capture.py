@@ -126,16 +126,37 @@ def _read_pure_python_packets(path: Path, stats: dict[str, int] | None = None) -
             ts = datetime.fromtimestamp(sec + (frac / fraction_scale), timezone.utc)
             parsed = _parse_packet_bytes(data, linktype & 0xFFFF, ts, origlen)
             if parsed is None:
-                _count_skipped(stats)
+                _count_skipped(stats, data, linktype & 0xFFFF)
                 continue
             parsed["snaplen"] = snaplen
             parsed["truncated"] = caplen < origlen
             yield parsed
 
 
-def _count_skipped(stats: dict[str, int] | None) -> None:
-    if stats is not None:
-        stats["not_decoded"] = stats.get("not_decoded", 0) + 1
+_SKIPPED_ETHERTYPES = {0x0806: "arp", 0x8847: "mpls", 0x8848: "mpls", 0x8863: "pppoe", 0x8864: "pppoe"}
+_SKIPPED_IP_PROTOCOLS = {47: "gre", 4: "ipip", 41: "ipip", 50: "ipsec", 51: "ipsec", 132: "sctp"}
+_LINK_HEADER = {1: (12, 14), 113: (14, 16), 276: (0, 20)}  # linktype: (where the EtherType sits, header length)
+
+
+def _skip_reason(data: bytes, linktype: int | None) -> str:
+    """Name what a packet the decoder dropped was, from its first bytes; never raises."""
+    where = _LINK_HEADER.get(linktype or -1)
+    if where is None or len(data) < where[1]:
+        return "other"
+    eth_type = struct.unpack("!H", data[where[0]:where[0] + 2])[0]
+    if eth_type <= 1500:  # an 802.3 length, not a type: spanning tree, LLDP-less LLC control frames
+        return "l2_control"
+    if eth_type == 0x0800 and len(data) >= where[1] + 10:
+        return _SKIPPED_IP_PROTOCOLS.get(data[where[1] + 9], "other")
+    return _SKIPPED_ETHERTYPES.get(eth_type, "other")
+
+
+def _count_skipped(stats: dict[str, int] | None, data: bytes = b"", linktype: int | None = None) -> None:
+    if stats is None:
+        return
+    stats["not_decoded"] = stats.get("not_decoded", 0) + 1
+    key = f"skipped_{_skip_reason(data, linktype)}"
+    stats[key] = stats.get(key, 0) + 1
 
 
 def iter_capture_packets(path: Path, stats: dict[str, int] | None = None) -> Iterator[dict[str, Any]]:
@@ -162,7 +183,7 @@ def iter_capture_packets(path: Path, stats: dict[str, int] | None = None) -> Ite
                 continue
             parsed = _parse_packet_bytes(data, meta.linktype, ts, meta.wirelen)
             if parsed is None:
-                _count_skipped(stats)
+                _count_skipped(stats, data, meta.linktype)
                 continue
             parsed["truncated"] = len(data) < meta.wirelen
             yield parsed

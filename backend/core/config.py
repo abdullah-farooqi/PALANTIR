@@ -152,7 +152,7 @@ class Settings(BaseSettings):
         default=75, ge=1, le=100, description="AbuseIPDB confidence at which an address counts as a threat"
     )
     MALWAREBAZAAR_API_KEY: str = Field(
-        default="", description="Optional abuse.ch key; sends SHA-256 hashes of rebuilt files to MalwareBazaar"
+        default="", description="Optional abuse.ch Auth-Key. Downloads the ThreatFox and URLhaus lists (nothing is sent) and sends SHA-256 hashes of rebuilt files to MalwareBazaar"
     )
     VIRUSTOTAL_API_KEY: str = Field(
         default="", description="Optional VirusTotal key; sends SHA-256 hashes of rebuilt files to VirusTotal"

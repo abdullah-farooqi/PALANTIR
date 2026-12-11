@@ -13,6 +13,7 @@ from integrations.agent.pcap_contract import validate_pcap_file_list
 from models.node import MonitoredNode
 from models.category_status import CategoryCollectionStatus
 from integrations.agent.client import AgentCollectorClient
+from services.node_diagnostics import diagnostics_view
 from services.nodes import CollectorUnavailable, EnrollmentDenied, NodeService
 from services.collection_status import summarize_category_statuses
 from core.config import settings
@@ -163,7 +164,7 @@ async def search_monitored_nodes(
     now = datetime.now(timezone.utc)
     statement = select(MonitoredNode)
     if q:
-        statement = statement.where(MonitoredNode.hostname.ilike(f"%{q}%"))
+        statement = statement.where(MonitoredNode.hostname.icontains(q, autoescape=True))
     if active is not None:
         statement = statement.where(MonitoredNode.active == active)
     if os_type:
@@ -401,6 +402,27 @@ async def kill_node_process(
         return res
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to terminate process: {exc}")
+
+
+@router.get("/{node_id}/diagnostics")
+async def get_node_diagnostics(
+    node_id: int = Path(..., ge=1),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+):
+    """What the host's collector can and cannot read right now (why a number is missing), without host paths or secrets."""
+    node = await NodeService.get_node(node_id, session)
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    if not node.collector_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
+    try:
+        return diagnostics_view(await AgentCollectorClient(node.collector_url, token=node.agent_token).get_diagnostics())
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=redact_sensitive_message(f"Failed to read host diagnostics: {exc}")) from exc
 
 
 @router.get("/{node_id}/capture/status")

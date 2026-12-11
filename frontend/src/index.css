@@ -1758,3 +1758,41 @@ select option:checked { background: #26301a; color: #C6FF00; }
 .tl-card .ev-table td { padding-top: 13px; padding-bottom: 13px; }
 .tl-card .ev-table tbody tr + tr td { border-top: 1px solid #2a3038; }
 .tl-card .ev-table tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+
+/* ---- System tab: machine, processor, memory, protocol health, storage hardware, collector health ---- */
+.sys-grid { margin-top: 4px; }
+.sys-card.wide { grid-column: 1 / -1; }
+.sys-note { margin-left: 8px; font: 400 12px 'Inter', sans-serif; }
+.sys-facts { display: grid; grid-template-columns: 1fr; margin: 10px 0 0; }
+.sys-fact { display: flex; justify-content: space-between; gap: 14px; padding: 7px 0; border-top: 1px solid #1B1F24; font-size: 13px; }
+.sys-fact dt { color: #8B93A0; }
+.sys-fact dd { margin: 0; color: #E8EAED; text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 12px; overflow-wrap: anywhere; }
+.sys-fact.warn dd { color: #F5A524; }
+.sys-fact.bad dd { color: #FFA4A7; }
+.sys-stack { display: flex; height: 14px; margin: 12px 0 8px; overflow: hidden; border-radius: 4px; background: #1B1F24; }
+.sys-stack i { display: block; height: 100%; min-width: 2px; }
+.sys-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 2px 14px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: #8B93A0; }
+.sys-legend li { display: flex; align-items: center; gap: 7px; padding: 3px 0; }
+.sys-legend li i { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.sys-legend li b { margin-left: auto; color: #E8EAED; font: 600 12px 'JetBrains Mono', monospace; }
+.sys-legend li.warn b { color: #F5A524; }
+.sys-cores { display: grid; gap: 4px; margin-top: 10px; }
+.sys-core { display: grid; grid-template-columns: 56px 1fr 44px; align-items: center; gap: 8px; font-size: 12px; color: #8B93A0; }
+.sys-core b { text-align: right; color: #E8EAED; font-family: 'JetBrains Mono', monospace; }
+.sys-mem { display: grid; gap: 5px; margin: 10px 0 0; padding: 0; list-style: none; }
+.sys-mem li { display: grid; grid-template-columns: 150px 1fr 150px; align-items: center; gap: 10px; font-size: 12px; color: #8B93A0; }
+.sys-mem li b { text-align: right; color: #E8EAED; font: 500 12px 'JetBrains Mono', monospace; }
+.sys-protocols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 6px 22px; }
+.sys-proto h4 { margin: 8px 0 0; color: #E8EAED; font: 600 12px 'Space Grotesk', sans-serif; letter-spacing: .04em; }
+.sys-table { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 12px; }
+.sys-table th { padding: 6px 10px 6px 0; border-bottom: 1px solid #262B32; color: #8B93A0; font-weight: 500; text-align: left; white-space: nowrap; }
+.sys-table td { padding: 7px 10px 7px 0; border-bottom: 1px solid #1B1F24; color: #E8EAED; vertical-align: top; }
+.sys-table tr.warn td:first-child, .sys-table tr.warn td { color: #F5A524; }
+.sys-table tr.bad td { color: #FFA4A7; }
+.sys-state { padding: 1px 8px; border: 1px solid #3D444F; border-radius: 10px; color: #8B93A0; font-size: 11px; white-space: nowrap; }
+.sys-state.ok { border-color: #2f6f50; color: #4CC38A; }
+.sys-state.warn { border-color: #8a6a1f; color: #F5A524; }
+.sys-state.bad { border-color: #E5484D; color: #FFA4A7; }
+.sys-raid { margin: 12px 0 0; color: #8B93A0; font-size: 13px; }
+.sys-raid b { margin-right: 8px; color: #E8EAED; }
+.sys-raid.bad { color: #FFA4A7; }

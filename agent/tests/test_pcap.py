@@ -248,6 +248,20 @@ def test_disk_limit_trims_before_it_deletes_and_deletes_the_oldest_first(tmp_pat
     assert manager.status()["history"]["removed_for_space"] == 2
 
 
+def test_the_newest_segment_survives_a_limit_smaller_than_itself(tmp_path):
+    # A flood makes one minute bigger than the whole limit: the freshest evidence must not be what is thrown away.
+    manager = manager_for(tmp_path, max_total_bytes=3 * 1024 * 1024)
+    manager._trimmer = Trimmer(plain_limit=100_000)
+    packets = [(NOW - 50, tcp(b"x" * 60000, seq=1 + n * 60000, sport=42000)) for n in range(40)]
+    names = [add_segment(manager, 100 - n * 10, packets, index=n) for n in range(2)]
+
+    manager.max_total_bytes = 1024  # far below even one segment
+    manager.maintain()
+
+    assert list(manager._segments) == [names[-1]]
+    assert manager.status()["history"]["segments"] == 1
+
+
 def test_a_clock_jump_during_recording_does_not_stretch_the_segment(tmp_path):
     manager = manager_for(tmp_path)
     prefix = manager.ring_dir / "capture_20261203T211720Z_000000000001.pcap"

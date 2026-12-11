@@ -1,8 +1,10 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 from core.config import settings
 from core.api_auth import require_read
 from core.database import AsyncSessionLocal
@@ -67,6 +69,13 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+@app.exception_handler(DataError)
+async def refuse_values_the_database_cannot_hold(_request: Request, exc: DataError) -> JSONResponse:
+    """A NUL byte or a number beyond the column's range is the caller's mistake, not a server fault."""
+    logger.info("Refused a request value the database cannot hold: %s", type(exc.orig).__name__)
+    return JSONResponse(status_code=422, content={"detail": "A value in the request is out of range or not valid."})
+
 
 # Registered before CORS so that CORS stays outermost and also decorates rejections.
 app.middleware("http")(guard_request)

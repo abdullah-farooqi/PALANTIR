@@ -371,6 +371,9 @@ def parse_dns_packet(payload: bytes) -> dict[str, Any] | None:
     tid, flags, qdcount, ancount, _nscount, _arcount = struct.unpack("!HHHHHH", payload[:12])
     is_response = bool(flags & 0x8000)
     offset = 12
+    # Port 53 also carries VPNs and scanners; without a question there is nothing to call a domain.
+    if qdcount == 0:
+        return None
 
     # Parse query name
     labels = []
@@ -382,6 +385,8 @@ def parse_dns_packet(payload: bytes) -> dict[str, Any] | None:
         if (length & 0xC0) == 0xC0:
             offset += 2
             break
+        if length > 63:  # 0x40/0x80 prefixes are reserved: these bytes are not DNS
+            return None
         offset += 1
         if offset + length > len(payload):
             break
@@ -389,6 +394,8 @@ def parse_dns_packet(payload: bytes) -> dict[str, Any] | None:
         offset += length
 
     qname = ".".join(labels)
+    if len(qname) > 253:
+        return None
     if offset + 4 <= len(payload):
         qtype, _qclass = struct.unpack("!HH", payload[offset:offset + 4])
         offset += 4

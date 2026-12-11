@@ -288,6 +288,10 @@ def test_recovery_finds_a_snapshot_that_was_never_merged(tmp_path, monkeypatch, 
     with get_sync_session() as session:  # the files arrived 20 minutes ago
         for row in session.execute(select(InvestigationEvidence).where(InvestigationEvidence.investigation_id == inv)).scalars():
             row.uploaded_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+        # Leftovers of earlier runs share this database and the function reports at most ten: age them out of its window.
+        for row in session.execute(select(InvestigationEvidence).where(
+                InvestigationEvidence.investigation_id != inv, InvestigationEvidence.capture_snapshot_id.is_not(None))).scalars():
+            row.uploaded_at = datetime.now(timezone.utc) - timedelta(days=3)
         session.commit()
     assert (inv, snap) in reconcile.stuck_snapshots(datetime.now(timezone.utc))
     merge_snapshot(inv, snap)

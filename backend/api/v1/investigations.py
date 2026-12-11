@@ -628,6 +628,9 @@ async def _analysis_aggregates(session: AsyncSession, run_id: str) -> Any:
         count(PcapArtifacts, PcapArtifacts.artifact_type == "http_request").label("all_http_requests"),
         count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("http_response", "http_file"))).label("all_http_responses"),
         count(PcapArtifacts, PcapArtifacts.artifact_type.like("dns%")).label("artifacts_dns"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type == "cleartext_login").label("cleartext_logins"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("arp_binding", "dhcp_server"))).label("local_network_records"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("ntlm_auth", "smb_session", "kerberos_activity"))).label("windows_auth_records"),
         count(TcpSessions, TcpSessions.state == "established").label("sessions_established"),
         count(TcpSessions, TcpSessions.state.in_(("open", "half_open"))).label("sessions_open"),
         count(TcpSessions, TcpSessions.state == "incomplete").label("sessions_incomplete"),
@@ -849,6 +852,9 @@ async def get_investigation_analysis_detail(
                 "http_responses": totals.all_http_responses,
                 "tls_records": totals.artifacts_tls,
                 "dns": totals.artifacts_dns,
+                "cleartext_logins": totals.cleartext_logins,
+                "local_network_records": totals.local_network_records,
+                "windows_auth_records": totals.windows_auth_records,
                 "other": max(0, counts["artifacts"] - totals.artifacts_http - totals.artifacts_tls),
                 "total_bytes_formatted": _format_bytes(int(totals.artifact_bytes or 0)),
             },
@@ -1078,7 +1084,6 @@ async def get_investigation_analysis_collection(
 
     needle = q.strip() if q else ""
     if needle:
-        pattern = f"%{needle}%"
         search_columns = {
             "flows": (
                 PcapFlows.src_ip, PcapFlows.dst_ip, PcapFlows.protocol,
@@ -1102,7 +1107,7 @@ async def get_investigation_analysis_collection(
                 PcapDetections.severity, PcapDetections.description,
             ),
         }[collection]
-        filters.append(or_(*(column.cast(String).ilike(pattern) for column in search_columns)))
+        filters.append(or_(*(column.cast(String).icontains(needle, autoescape=True) for column in search_columns)))
 
     try:
         position = decode_cursor(cursor, {"id"})
@@ -1826,7 +1831,7 @@ async def export_investigation_report(
         "analysis": {
             "engine": (scored_run.engine_versions or {}).get("display_string") if scored_run else None,
             "completed_at": scored_run.completed_at.isoformat() if scored_run and scored_run.completed_at else None,
-            "intel_sources": [s["name"] for s in (scored_run.engine_versions or {}).get("intel_sources") or []] if scored_run else [],
+            "intel_sources": [s["name"] for s in (scored_run.engine_versions or {}).get("intel_sources") or [] if not s.get("unavailable")] if scored_run else [],
             "limits": [f"Analysis limit reached: {name.replace('_', ' ')} ({value})"
                        for name, value in (scored_run.result_limits or {}).items() if value] if scored_run else [],
         },

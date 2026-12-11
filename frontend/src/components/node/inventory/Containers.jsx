@@ -3,6 +3,7 @@ import { Play, RotateCw, ScrollText, Square } from 'lucide-react';
 import { DataTable } from '../../ui/ui';
 import { containerSources, listOf } from '../../../lib/metrics';
 import { formatBytes, formatNumber } from '../../../lib/format';
+import { containerIo } from '../../../lib/systemDetails';
 import { ActionButton, SourceBadges, StatePill, emptyMsg, formatPorts, parseContainerStatus, splitImage } from './shared';
 
 const isRunning = (state) => /^(running|up|active|restarting)/i.test(String(state || ''));
@@ -30,6 +31,7 @@ export function Containers({ latest, filter, overrideOf, onActionContainer, onVi
       cpu: running && typeof m.cpu_percent === 'number' ? m.cpu_percent : null,
       mem: running && typeof m.memory_usage_bytes === 'number' ? m.memory_usage_bytes : null,
       memLimit: typeof m.memory_limit_bytes === 'number' ? m.memory_limit_bytes : null,
+      io: running ? containerIo(m, c.networks) : containerIo(null, null),
     };
   });
   const running = rows.filter((r) => r.running).length;
@@ -82,6 +84,9 @@ export function Containers({ latest, filter, overrideOf, onActionContainer, onVi
         </>
       ),
     },
+    { key: 'net', label: 'Network', value: (r) => r.io.net, render: (r) => <span className="cell-mono">{r.io.net}</span> },
+    { key: 'disk', label: 'Disk', value: (r) => r.io.disk, render: (r) => <span className="cell-mono">{r.io.disk}</span> },
+    { key: 'pids', label: 'Processes', num: true, value: (r) => Number(r.io.pids.replace(/,/g, '')) || 0, render: (r) => <span className="cell-mono">{r.io.pids}</span> },
     {
       key: 'actions', label: 'Actions', search: false, sortable: false,
       render: (r) => (

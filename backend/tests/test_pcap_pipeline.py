@@ -570,10 +570,11 @@ def test_artifact_extraction_dns(tmp_path, monkeypatch):
         assert art.metadata_json["query_name"] == "example.com"
 
 
-@pytest.mark.parametrize("tshark_fails", [False, True])
-def test_artifact_extraction_tls(tmp_path, monkeypatch, tshark_fails):
+@pytest.mark.parametrize("tshark_fails,no_certificate_library", [(False, False), (True, False), (False, True)])
+def test_artifact_extraction_tls(tmp_path, monkeypatch, tshark_fails, no_certificate_library):
     """Extract TLS ClientHello SNI and JA3 hash fingerprints; tshark adds the server side, or its failure is recorded."""
     monkeypatch.setattr(settings, "PCAP_STORAGE_DIR", tmp_path)
+    monkeypatch.setattr("workers.pcap.certs.AVAILABLE", not no_certificate_library)
     server = {"proto": "tcp", "src": "10.0.0.1", "dst": "192.168.1.100", "sport": 443, "dport": 45300, "protocol": "tls"}
 
     def fake_dissect(capture, timeout):
@@ -655,6 +656,11 @@ def test_artifact_extraction_tls(tmp_path, monkeypatch, tshark_fails):
         engines = session.execute(select(PcapAnalysisRuns.engine_versions).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
         if tshark_fails:
             assert ja3s == [] and engines["tshark"].startswith("unavailable: tshark is not installed")
+            limits_seen = session.execute(select(PcapAnalysisRuns.result_limits).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+            assert limits_seen == {"tshark_pass_skipped": 1}  # the screen says the results are partial, and why
+        elif no_certificate_library:
+            limits_seen = session.execute(select(PcapAnalysisRuns.result_limits).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+            assert limits_seen == {"certificates_unreadable": 1}
         else:
             assert [a.metadata_json["ja3s_hash"] for a in ja3s] == ["f" * 32] and ja3s[0].session_id is not None
             assert next(a for a in arts if a.artifact_type == "tls_server_hello").metadata_json["flow_key"]

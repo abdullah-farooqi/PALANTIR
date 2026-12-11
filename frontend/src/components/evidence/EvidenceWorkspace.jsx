@@ -19,6 +19,7 @@ import StreamReassemblyInspector from '../analysis/StreamReassemblyInspector';
 import InvestigationTimeline from '../analysis/InvestigationTimeline';
 import ArtifactsTab from '../analysis/ArtifactsTab';
 import CveMatchesTab from '../analysis/CveMatchesTab';
+import DetectionsTab from '../analysis/DetectionsTab';
 import FlowsTab from '../analysis/FlowsTab';
 import IocsTab from '../analysis/IocsTab';
 import AnalysisGate from './AnalysisGate';
@@ -30,6 +31,7 @@ const EMPTY_HINTS = {
   flows: 'No flows match. Clear the search or filter.',
   artifacts: 'No artifacts match. Carving needs unencrypted HTTP, DNS or a TLS ClientHello with full payloads; captures taken with a short snaplen hold headers only.',
   iocs: 'No indicators match this filter.',
+  detections: 'No behavioural detections in this capture. This does not prove the traffic is benign.',
   cve_matches: 'No built-in CVE signature matched this capture. This does not prove the traffic is benign.',
 };
 
@@ -190,6 +192,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
         {sub === 'http' && <HttpTransactions key={keyed} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialView={view || 'all'} onDownload={setQuarantine} onPivot={onPivot} />}
         {sub === 'artifacts' && <ArtifactsTab {...shared} defangActive={defang} setDefangActive={setDefang} setQuarantineModalArtifact={setQuarantine} />}
         {sub === 'iocs' && <IocsTab {...shared} defangActive={defang} setDefangActive={setDefang} selectedRun={run} />}
+        {sub === 'detections' && <DetectionsTab {...shared} />}
         {sub === 'cve_matches' && <CveMatchesTab {...shared} />}
       </>
     );
