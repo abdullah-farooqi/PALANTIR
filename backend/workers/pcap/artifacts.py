@@ -85,6 +85,7 @@ _HTTP_START = re.compile(
 )
 _CHUNK_SIZE = re.compile(rb"[0-9a-fA-F]{1,16}")
 _MAX_HEADER_BYTES = 64 * 1024
+_MAX_PART_HEADER_BYTES = 8 * 1024
 
 
 def _parse_headers(block: bytes) -> dict[str, str]:
@@ -330,7 +331,7 @@ def _disposition(headers: dict[str, str]) -> tuple[str | None, bool]:
     message["content-disposition"] = value
     try:
         name = message.get_filename()
-    except (ValueError, LookupError):
+    except (ValueError, LookupError, TypeError):  # TypeError: mixed "name*" and "name*0" forms
         name = None
     return _safe_filename(name), value.strip().lower().startswith("attachment")
 
@@ -341,6 +342,57 @@ def _is_carvable_file(content_type: str, detected: str | None, filename: str | N
     if not content_type or content_type.startswith("text/"):
         return False
     return not any(token in content_type for token in ("json", "xml", "javascript", "x-www-form-urlencoded"))
+
+
+def _form_files(content_type: str, body: bytes) -> Iterator[tuple[str, bytes, str, bool]]:
+    """(name, content, declared type, ended properly) of each file in a multipart/form-data body, byte for byte."""
+    header = Message()
+    header["content-type"] = content_type
+    try:
+        boundary = header.get_param("boundary")
+    except (ValueError, LookupError, TypeError):
+        return
+    if not isinstance(boundary, str) or not boundary:
+        return
+    # A boundary is only one when a new line or the closing "--" follows, so look-alikes inside a file stay in it.
+    delimiter = re.escape(b"\r\n--" + boundary.encode("latin-1", "replace")) + rb"(?=\r\n|--)"
+    pieces = re.split(delimiter, b"\r\n" + body)
+    found = 0
+    for index, piece in enumerate(pieces[1:], start=1):
+        if piece.startswith(b"--") or found >= limits._MAX_FILES_PER_FORM:
+            return
+        head, separator, content = piece[2:].partition(b"\r\n\r\n")
+        # A real part header is a few hundred bytes, and reading headers is quadratic in the number of lines.
+        if not separator or len(head) > _MAX_PART_HEADER_BYTES:
+            continue
+        headers = _parse_headers(head)
+        # Browsers send file names as UTF-8; the header reader decodes byte for byte.
+        disposition = headers.get("content-disposition", "").encode("latin-1").decode("utf-8", "replace")
+        name, _attachment = _disposition({"content-disposition": disposition})
+        if not name or not content:
+            continue
+        found += 1
+        declared = headers.get("content-type", "").split(";")[0].strip().lower()
+        yield name, content, declared, index < len(pieces) - 1
+
+
+def _uploaded_files(message: dict[str, Any], body: bytes) -> Iterator[tuple[str | None, bytes, str, bool]]:
+    """The files one HTTP request sent: a form's file parts, or a body that is itself a file."""
+    declared_type = message["headers"].get("content-type") or ""
+    content_type = declared_type.split(";")[0].strip().lower()
+    if content_type.startswith("multipart/"):
+        if content_type == "multipart/form-data":
+            yield from _form_files(declared_type, body)
+        return
+    name, attachment = _disposition(message["headers"])
+    is_put = message["method"] == "PUT"
+    if not name and is_put:
+        candidate = _safe_filename(urllib.parse.unquote(message["uri"].split("?", 1)[0]))
+        name = candidate if candidate and "." in candidate else None
+    detected = _detect_magic_type(body)
+    # An unnamed POST body is usually an API call, so only real file formats count for those.
+    if body and (name or detected in _BINARY_MAGIC or (is_put and _is_carvable_file(content_type, detected, None, attachment))):
+        yield name, body, content_type, True
 
 
 def _artifact_extension(detected: str | None, filename: str | None, content_type: str) -> str:
@@ -651,6 +703,22 @@ class _ArtifactCollector:
                 responses.append(message)
         self._emit_http(requests, responses, ids, flow_key)
 
+    def _emit_uploads(self, message: dict[str, Any], body: bytes, ids: tuple[int | None, int | None],
+                      url: str, where: dict[str, Any]) -> None:
+        """List each uploaded file as a file of its own, so it has a name and a hash that can be matched."""
+        for name, content, declared, ended in _uploaded_files(message, body):
+            detected = _detect_magic_type(content)
+            extension = _artifact_extension(detected, name, declared)
+            columns = self.store(content, extension)
+            self.add(
+                "http_file", ids,
+                {**where, "direction": "upload", "method": message["method"], "seen_at": message.get("seen_at")},
+                len(content), filename=name or f"carved-{columns['sha256'][:12]}.{extension}",
+                content_type=declared[:255] or None, detected_type=detected, source_uri=url[:1024],
+                source_protocol="http", is_complete=ended and message["complete"] and not message["truncated"],
+                max_size_exceeded=message["truncated"], **columns,
+            )
+
     def _emit_http(self, requests: list[dict[str, Any]], responses: list[dict[str, Any]],
                    ids: tuple[int | None, int | None], flow_key: str) -> None:
         exchanges: list[tuple[str, str]] = []  # (url, uri) per request, in pipeline order
@@ -677,6 +745,7 @@ class _ArtifactCollector:
                 is_complete=message["complete"] and not message["truncated"],
                 max_size_exceeded=message["truncated"], **columns,
             )
+            self._emit_uploads(message, body, ids, url, {"transaction_index": index, "flow_key": flow_key})
 
         index = 0
         for message in responses:

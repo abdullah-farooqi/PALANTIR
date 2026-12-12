@@ -46,7 +46,7 @@ from services.investigations import host_workspace, request_pcap_evidence_for_in
 from services.investigations import _enqueue_pcap_transfer
 from services.timeline import build_timeline, timeline_for
 from services.pcap_report_pdf import build_investigation_pdf
-from services import pcap_views
+from services import connection_names, pcap_views
 
 router = APIRouter(prefix="/investigations", tags=["Investigations"])
 logger = logging.getLogger(__name__)
@@ -633,7 +633,8 @@ async def _analysis_aggregates(session: AsyncSession, run_id: str) -> Any:
               not_(pcap_views.internal_traffic(PcapFlows, collectors))).label("unanswered_connections"),
         count(PcapFlows, pcap_views.internal_traffic(PcapFlows, collectors)).label("internal_flows"),
         count(PcapArtifacts, PcapArtifacts.artifact_type == "http_request").label("all_http_requests"),
-        count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("http_response", "http_file"))).label("all_http_responses"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("http_response", "http_file")),
+              ~pcap_views.is_upload_record()).label("all_http_responses"),
         count(PcapArtifacts, PcapArtifacts.artifact_type.like("dns%")).label("artifacts_dns"),
         count(PcapArtifacts, PcapArtifacts.artifact_type == "cleartext_login").label("cleartext_logins"),
         count(PcapArtifacts, PcapArtifacts.artifact_type == "ssh_hassh").label("ssh_handshakes"),
@@ -1011,10 +1012,11 @@ async def get_analysis_connections(
     _role: None = Depends(require_read),
 ) -> dict[str, Any]:
     await _require_run(session, investigation_id, run_id)
-    return await pcap_views.connections(
+    page = await pcap_views.connections(
         session, run_id, q=q.strip(), include_internal=include_internal, problems_only=problems_only,
         limit=limit, offset=offset,
     )
+    return {**page, "items": await connection_names.add_names(session, run_id, page["items"])}
 
 
 @router.get("/{investigation_id}/analysis/{run_id}/collections/{collection}")

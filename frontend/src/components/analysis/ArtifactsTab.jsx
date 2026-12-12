@@ -95,6 +95,7 @@ export default function ArtifactsTab({ group = 'artifacts', EMPTY_HINTS, collect
                               </td>
                               <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={rawName}>
                                 <span style={{ color: isFile ? '#2196F3' : '#FFFFFF', fontWeight: isFile ? 600 : 400 }}>{defangActive && !isFile ? defang(rawName) : rawName}</span>
+                                {art.metadata?.direction === 'upload' && <span style={{ color: '#B5B5B5', fontSize: 12, marginLeft: 6 }}>uploaded</span>}
                               </td>
                               <td>
                                 <div>{art.detected_type || '—'}</div>

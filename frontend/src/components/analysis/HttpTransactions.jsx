@@ -23,38 +23,51 @@ function statusTone(status) {
   return status >= 200 && status < 300 ? 'green' : 'dim';
 }
 
-// The request's uploaded body or the response's downloaded one, whichever holds a real file.
+const MAX_PARTS = 5; // a form can carry many files; the Files list has them all
+
+// What the exchange carried: the files the client uploaded and the file or body the server sent back.
 function carved(exchange) {
-  const { request, response } = exchange;
-  if (response?.artifact_type === 'http_file' && response.has_file) return response;
-  if (request?.has_file) return request;
-  return response?.has_file ? response : null;
+  const { request, response, uploads = [] } = exchange;
+  const received = response?.artifact_type === 'http_file' && response.has_file ? response : null;
+  if (uploads.length) return received ? [...uploads, received] : uploads;
+  if (received) return [received];
+  const body = request?.has_file ? request : response?.has_file ? response : null;
+  return body ? [body] : [];
+}
+
+function Part({ exchange, part, onDownload }) {
+  const uploaded = part === exchange.request || exchange.uploads?.includes(part);
+  return (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ color: part.artifact_type === 'http_file' ? '#2196F3' : '#FFFFFF', overflowWrap: 'anywhere' }}>
+          {part.filename || (uploaded ? 'Uploaded request body' : 'Response body')}
+        </div>
+        <div style={{ ...DIM, overflowWrap: 'anywhere' }}>
+          {uploaded ? 'Uploaded · ' : ''}{part.detected_type || part.content_type || 'type unknown'} · {formatBytes(part.size_bytes)}
+          {part.max_size_exceeded ? ' · cut at size limit' : part.is_complete === false ? ' · incomplete' : ''}
+        </div>
+      </div>
+      <button
+        type="button"
+        className="btn sm"
+        aria-label={`Download ${part.filename || `body ${part.artifact_id}`}`}
+        onClick={(e) => { e.stopPropagation(); onDownload({ ...part, id: part.artifact_id, source_uri: exchange.url }); }}
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 32, flexShrink: 0 }}
+      >
+        <Download size={12} /> {part.artifact_type === 'http_file' ? 'Download file' : 'Download body'}
+      </button>
+    </div>
+  );
 }
 
 function BodyCell({ exchange, onDownload }) {
-  const part = carved(exchange);
-  if (part) {
-    const upload = part === exchange.request;
+  const parts = carved(exchange);
+  if (parts.length) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ color: part.artifact_type === 'http_file' ? '#2196F3' : '#FFFFFF', overflowWrap: 'anywhere' }}>
-            {part.filename || (upload ? 'Uploaded request body' : 'Response body')}
-          </div>
-          <div style={{ ...DIM, overflowWrap: 'anywhere' }}>
-            {part.detected_type || part.content_type || 'type unknown'} · {formatBytes(part.size_bytes)}
-            {part.max_size_exceeded ? ' · cut at size limit' : part.is_complete === false ? ' · incomplete' : ''}
-          </div>
-        </div>
-        <button
-          type="button"
-          className="btn sm"
-          aria-label={`Download ${part.filename || `body ${part.artifact_id}`}`}
-          onClick={(e) => { e.stopPropagation(); onDownload({ ...part, id: part.artifact_id, source_uri: exchange.url }); }}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 32, flexShrink: 0 }}
-        >
-          <Download size={12} /> {part.artifact_type === 'http_file' ? 'Download file' : 'Download body'}
-        </button>
+      <div style={{ display: 'grid', gap: 8 }}>
+        {parts.slice(0, MAX_PARTS).map((part) => <Part key={part.artifact_id} exchange={exchange} part={part} onDownload={onDownload} />)}
+        {parts.length > MAX_PARTS && <span style={DIM}>and {parts.length - MAX_PARTS} more, listed under Files</span>}
       </div>
     );
   }

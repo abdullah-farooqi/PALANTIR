@@ -10,6 +10,12 @@ const LIMIT = 100;
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
 const DIM = { color: '#B5B5B5', fontSize: 12 };
 
+// Programs on the host that held the socket. Nothing is shown when the samples caught none.
+function Programs({ list }) {
+  if (!list?.length) return null;
+  return <div style={DIM}>Program: {list.map((p) => (p.pid == null ? p.name : `${p.name} (PID ${p.pid})`)).join(', ')}</div>;
+}
+
 export default function Connections({ investigationId, runId, refreshMs, initialProblemsOnly = false, onPivot }) {
   const [problemsOnly, setProblemsOnly] = useState(initialProblemsOnly);
   const [query, setQuery] = useState('');
@@ -38,7 +44,7 @@ export default function Connections({ investigationId, runId, refreshMs, initial
         <LocalTrafficToggle show={showLocal} hidden={data?.hidden_internal_flows} noun="flows" onChange={reset(setShowLocal)} />
         <span className="analysis-record-count">{formatNumber(data?.total, 0)} groups</span>
       </div>
-      <p style={{ ...DIM, fontSize: 12 }}>One row per client, server and port, however many times they connected. Largest transfers first.</p>
+      <p style={{ ...DIM, fontSize: 12 }}>One row per client, server and port, however many times they connected. Largest transfers first. Programs come from the host's periodic samples, so a short connection may show none.</p>
       {state.error && <ErrorLine>{state.error}</ErrorLine>}
       <div className="analysis-table-wrap">
         <table className="analysis-table">
@@ -51,10 +57,15 @@ export default function Connections({ investigationId, runId, refreshMs, initial
           <tbody>
             {items.map((row) => (
               <tr key={`${row.client_ip}-${row.server_ip}-${row.server_port}-${row.protocol}`}>
-                <td style={MONO}>{ip(row.client_ip)}</td>
                 <td style={MONO}>
+                  <div>{ip(row.client_ip)}</div>
+                  <Programs list={row.client_programs} />
+                </td>
+                <td style={MONO}>
+                  {row.server_names?.length > 0 && <div style={{ color: '#FFFFFF', overflowWrap: 'anywhere' }}>{row.server_names.join(', ')}</div>}
                   <div>{ip(row.server_ip)}{row.server_port != null ? `:${row.server_port}` : ''}</div>
                   <div style={DIM}>{row.protocol.toUpperCase()} {serviceName(row.server_port)}</div>
+                  <Programs list={row.server_programs} />
                 </td>
                 <td><strong style={{ color: '#FFFFFF' }}>{formatNumber(row.connections, 0)}</strong> <span style={DIM}>{formatNumber(row.packets, 0)} packets</span></td>
                 <td style={{ whiteSpace: 'nowrap' }}>↑ {formatBytes(row.bytes_sent)} <span style={{ color: '#B5B5B5' }}>↓ {formatBytes(row.bytes_received)}</span></td>

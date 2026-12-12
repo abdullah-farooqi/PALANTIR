@@ -418,7 +418,8 @@ def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: An
     for hits in list(disguised.values())[:PER_RULE]:  # one finding per file, however often it was fetched
         artifact = hits[0]
         reason = disguise(artifact.filename, artifact.detected_type)
-        times = f" (seen in {len(hits)} responses)" if len(hits) > 1 else ""
+        noun = "transfers" if any((h.metadata_json or {}).get("direction") == "upload" for h in hits) else "responses"
+        times = f" (seen in {len(hits)} {noun})" if len(hits) > 1 else ""
         add("disguised_executable", "high", f"Disguised executable: {artifact.filename} {reason}{times}",
             kind="signature_alert", mitre_technique="T1036", flow_id=artifact.flow_id,
             session_id=artifact.session_id, details={"sha256": artifact.sha256, "type": artifact.detected_type,

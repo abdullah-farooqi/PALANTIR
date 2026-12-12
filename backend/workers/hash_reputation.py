@@ -18,7 +18,7 @@ from core.config import settings
 from core.database import get_sync_session
 from models.node import MonitoredNode
 from models.pcap_analysis import PcapAnalysisRuns, PcapArtifacts, PcapIocs
-from services.pcap_views import collector_endpoints, internal_session_ids
+from services.pcap_views import collector_endpoints, internal_session_ids, sent_hashes
 from workers.celery_app import celery_app
 from workers.pcap_pipeline import _cache_get, _cache_put, compute_severity
 
@@ -132,6 +132,7 @@ def rebuilt_files(session: Any, run_id: str) -> list[Any]:
         select(PcapArtifacts).where(
             PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type == "http_file",
             PcapArtifacts.sha256.is_not(None), PcapArtifacts.size_bytes > 0,
+            PcapArtifacts.sha256.not_in(sent_hashes(run_id)),  # by value: the same file may also be a download
             # Same rule as the overview's file count: the UI's own images would only use up quota.
             or_(PcapArtifacts.session_id.is_(None),
                 PcapArtifacts.session_id.not_in(internal_session_ids(run_id, own))),
