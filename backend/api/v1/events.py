@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.cursors import decode_cursor, encode_cursor
 from core.database import get_session
-from core.api_auth import require_admin, require_read
+from core.api_auth import require_operator, require_read
 from models.alert import AlertEvent
 from models.anomaly import AnomalyEvent
 from models.node import MonitoredNode
@@ -207,7 +207,7 @@ class AcknowledgeRequest(BaseModel):
 async def acknowledge_events(
     req: AcknowledgeRequest,
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     found = (await session.execute(

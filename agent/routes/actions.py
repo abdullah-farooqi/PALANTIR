@@ -21,6 +21,50 @@ from common import _iso_z
 
 router = APIRouter()
 
+# Plumbing a remote click must not be able to stop: it would cut the host off, or take PALANTIR down with it.
+_PROTECTED_NAMES = {"dockerd", "containerd", "containerd-shim", "podman"}
+_PROTECTED_CONTAINER_PREFIX = "palantir-"
+
+
+def _own_ancestors() -> set[int]:
+    """Every process above the collector, from /proc (the collector is Linux-only); the parent alone elsewhere."""
+    found, current = set(), os.getpid()
+    try:
+        while current > 1 and len(found) < 64:
+            with open(f"/proc/{current}/status") as status:
+                current = int(next(line.split()[1] for line in status if line.startswith("PPid:")))
+            found.add(current)
+    except (OSError, StopIteration, ValueError):
+        found.add(os.getppid())
+    return found
+
+
+def _protected_process_reason(pid: int) -> str | None:
+    """Why this process may not be ended from here, or None. A process that has already gone is not protected."""
+    try:
+        if pid == os.getpid() or pid in _own_ancestors():
+            return "the collector or something it runs under"
+        target = psutil.Process(pid)
+        name = target.name()
+        if name in _PROTECTED_NAMES:
+            return f"{name}, which the host's containers depend on"
+        if name == "sshd" and target.ppid() == 1:
+            return "the SSH listener, which would lock everyone out"
+    except psutil.Error:
+        return None
+    return None
+
+
+def _refuse_protected_container(container_id: str) -> None:
+    """PALANTIR's own containers (collector, backend, database...) cannot be stopped from its own UI."""
+    try:
+        status, body = _unix_request(agent_config.DOCKER_SOCKET, f"/containers/{container_id}/json", timeout=3.0)
+        name = str(json.loads(body).get("Name", "")).lstrip("/") if status == 200 else ""
+    except Exception:
+        return  # cannot tell; Docker will answer for a container that does not exist
+    if name.startswith(_PROTECTED_CONTAINER_PREFIX):
+        raise HTTPException(status_code=400, detail=f"Refusing to stop {name}: it is part of PALANTIR itself. Use docker on the host if you mean to.")
+
 
 @router.post("/api/v1/processes/{pid}/kill")
 def kill_process(
@@ -36,6 +80,8 @@ def kill_process(
     # Prevent accidental suicide or killing PID 1
     if pid <= 1:
         raise HTTPException(status_code=400, detail="Cannot terminate PID <= 1")
+    if reason := _protected_process_reason(pid):
+        raise HTTPException(status_code=400, detail=f"Refusing to terminate a protected process: {reason}")
     try:
         os.kill(pid, sig)
         return {"success": True, "pid": pid, "signal": "SIGKILL" if sig == signal.SIGKILL else "SIGTERM"}
@@ -60,8 +106,9 @@ def stop_container(
         raise HTTPException(status_code=400, detail="Docker/Podman socket is not mounted or available")
 
     clean_id = container_id.strip()
-    if not clean_id or not re.match(r"^[a-zA-Z0-9_.-]+$", clean_id):
+    if not clean_id or not re.match(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$", clean_id):
         raise HTTPException(status_code=400, detail="Invalid container identifier")
+    _refuse_protected_container(clean_id)
 
     # Collect active container host PIDs before stopping it
     stopped_pids: list[int] = []
@@ -157,7 +204,7 @@ def _vm_action(vm_id: str, action: str, force: bool, token: str | None) -> dict[
     if not agent_config.AGENT_TOKEN and not agent_config.ALLOW_ANONYMOUS_KILL:
         raise HTTPException(status_code=403, detail="VM control is disabled: start the collector with PALANTIR_AGENT_TOKEN set")
     target = vm_id.strip()
-    if not target or not re.match(r"^[a-zA-Z0-9_.-]+$", target):
+    if not target or not re.match(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$", target):
         raise HTTPException(status_code=400, detail="Invalid VM identifier")
 
     found = _local_hypervisor_vm(target)
@@ -233,7 +280,7 @@ def start_container(
         raise HTTPException(status_code=400, detail="Docker/Podman socket is not mounted or available")
 
     clean_id = container_id.strip()
-    if not clean_id or not re.match(r"^[a-zA-Z0-9_.-]+$", clean_id):
+    if not clean_id or not re.match(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$", clean_id):
         raise HTTPException(status_code=400, detail="Invalid container identifier")
 
     try:
@@ -271,8 +318,9 @@ def restart_container(
         raise HTTPException(status_code=400, detail="Docker/Podman socket is not mounted or available")
 
     clean_id = container_id.strip()
-    if not clean_id or not re.match(r"^[a-zA-Z0-9_.-]+$", clean_id):
+    if not clean_id or not re.match(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$", clean_id):
         raise HTTPException(status_code=400, detail="Invalid container identifier")
+    _refuse_protected_container(clean_id)
 
     try:
         status, body = _unix_request(
@@ -309,7 +357,7 @@ def get_container_logs(
         raise HTTPException(status_code=400, detail="Docker/Podman socket is not mounted or available")
 
     clean_id = container_id.strip()
-    if not clean_id or not re.match(r"^[a-zA-Z0-9_.-]+$", clean_id):
+    if not clean_id or not re.match(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$", clean_id):
         raise HTTPException(status_code=400, detail="Invalid container identifier")
 
     try:
@@ -397,6 +445,8 @@ def canonical_terminate_process(
         command_line = process.cmdline()
         if not command_line:
             raise HTTPException(status_code=400, detail={"code": "protected_process", "message": "Refusing to terminate kernel threads or processes without a command line."})
+        if reason := _protected_process_reason(pid):
+            raise HTTPException(status_code=400, detail={"code": "protected_process", "message": f"Refusing to terminate a protected process: {reason}."})
         if expected_name is not None and str(expected_name) != current_name:
             raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process name no longer matches the requested identity."})
         if expected_start is not None:
@@ -410,8 +460,8 @@ def canonical_terminate_process(
             raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process identity changed before signaling."})
         # Terminate tree: every descendant as well, deepest first, so none is re-parented and missed.
         descendants = process.children(recursive=True) if request.get("tree") is True else []
-        if any(child.pid in {os.getpid(), os.getppid()} for child in descendants):
-            raise HTTPException(status_code=400, detail={"code": "protected_pid", "message": "Refusing to terminate a tree that contains the agent."})
+        if any(_protected_process_reason(child.pid) for child in descendants):
+            raise HTTPException(status_code=400, detail={"code": "protected_pid", "message": "Refusing to terminate a tree that contains a protected process."})
         _audit_action(f"terminate:{signal_name}", str(pid), x_palantir_agent_token, x_palantir_user,
                       {"tree": len(descendants)} if descendants else None)
         sig = signal.SIGKILL if signal_name == "SIGKILL" else signal.SIGTERM

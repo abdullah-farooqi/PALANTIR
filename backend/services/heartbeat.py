@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import settings
-from core.security import validate_collector_url
+from core.security import ensure_collector_host_allowed, validate_collector_url
 from models.node import MonitoredNode
 
 MAX_CLOCK_SKEW_SECONDS = 300
@@ -60,6 +60,8 @@ async def apply_heartbeat(
     own_key = (await session.execute(
         select(MonitoredNode.agent_token).where(MonitoredNode.machine_id == machine)
     )).scalar_one_or_none()
+    if not own_key and not settings.ALLOW_SHARED_AGENT_TOKEN:
+        raise HeartbeatRejected(401, "This host has no key of its own on the master, and the shared key is turned off. Run host setup again so it makes its own key")
     token = own_key or settings.AGENT_AUTH_TOKEN
     if not token:
         raise HeartbeatRejected(503, "Heartbeats need AGENT_AUTH_TOKEN on the master")
@@ -74,6 +76,10 @@ async def apply_heartbeat(
         side = f"{age} s behind the master" if age > 0 else f"{-age} s ahead of the master"
         raise HeartbeatRejected(401, f"Heartbeat timestamp is {side}; check the host clock")
     url = _require_remote_address(collector_url)
+    try:
+        await ensure_collector_host_allowed(url)
+    except ValueError as exc:
+        raise HeartbeatRejected(400, str(exc)) from exc
 
     node = (await session.execute(
         select(MonitoredNode).where(MonitoredNode.machine_id == machine).with_for_update()

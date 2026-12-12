@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 import hashlib
 import ipaddress
 import logging
@@ -7,14 +8,14 @@ from datetime import datetime, timezone
 from pathlib import Path as FilePath
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import String, and_, cast, false, func, not_, or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_session
 from core.config import settings
-from core.api_auth import require_admin, require_read
+from core.api_auth import require_admin, require_analyst, require_operator, require_read
 from core.security import redact_sensitive_message
 from core.cursors import decode_cursor, encode_cursor
 from urllib.parse import urlparse
@@ -35,6 +36,8 @@ from models.pcap_analysis import (
     PcapDetections,
 )
 from core.storage import compression_for_path, get_storage_backend, validate_pcap_magic
+from workers.pcap import stream_view
+from workers.pcap.capture import open_decompressed_pcap
 from workers.pcap.detections import is_ioc_allowlisted
 from workers.pcap_pipeline import start_pcap_analysis
 from services.nodes import NodeService
@@ -142,13 +145,17 @@ def _nullable_float(value: Any) -> float | None:
 
 
 def _format_bytes(num: int | float | None) -> str:
+    """Decimal units with the dashboard's precision, so one file reads the same size everywhere."""
     if num is None:
         return "—"
     n = float(num)
     for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if abs(n) < 1024.0:
-            return f"{n:.1f} {unit}"
-        n /= 1024.0
+        if abs(n) < 1000.0:
+            if unit == "B":
+                return f"{round(n)} B"
+            digits = 0 if abs(n) >= 100 else 1 if abs(n) >= 10 else 2
+            return f"{n:.{digits}f} {unit}"
+        n /= 1000.0
     return f"{n:.1f} PB"
 
 
@@ -454,7 +461,7 @@ async def combine_snapshot(
     investigation_id: int = Path(..., ge=1),
     snapshot_id: str = Path(..., pattern=r"^[0-9a-f]{32}$"),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ) -> dict[str, Any]:
     """Merge a snapshot's files into one capture and analyse it once (for snapshots taken before this existed)."""
     files = (await session.execute(
@@ -477,7 +484,7 @@ async def capture_investigation_evidence(
     investigation_id: int = Path(..., ge=1),
     history_minutes: Optional[int] = Query(None, ge=1, le=10080, description="Default: all the history the host kept"),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ) -> dict[str, Any]:
     investigation = (await session.execute(
         select(AgentInvestigation).where(AgentInvestigation.id == investigation_id)
@@ -503,7 +510,7 @@ async def retry_investigation_evidence_transfer(
     investigation_id: int = Path(..., ge=1),
     file_id: int = Path(..., ge=1),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ) -> dict[str, Any]:
     row = (await session.execute(
         select(InvestigationEvidence).where(
@@ -532,7 +539,7 @@ async def download_pcap_evidence(
     investigation_id: int = Path(..., ge=1),
     file_id: int = Path(..., ge=1),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_read),
+    _role: None = Depends(require_analyst),
 ) -> FileResponse:
     row = (await session.execute(
         select(InvestigationEvidence).where(
@@ -629,6 +636,7 @@ async def _analysis_aggregates(session: AsyncSession, run_id: str) -> Any:
         count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("http_response", "http_file"))).label("all_http_responses"),
         count(PcapArtifacts, PcapArtifacts.artifact_type.like("dns%")).label("artifacts_dns"),
         count(PcapArtifacts, PcapArtifacts.artifact_type == "cleartext_login").label("cleartext_logins"),
+        count(PcapArtifacts, PcapArtifacts.artifact_type == "ssh_hassh").label("ssh_handshakes"),
         count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("arp_binding", "dhcp_server"))).label("local_network_records"),
         count(PcapArtifacts, PcapArtifacts.artifact_type.in_(("ntlm_auth", "smb_session", "kerberos_activity"))).label("windows_auth_records"),
         count(TcpSessions, TcpSessions.state == "established").label("sessions_established"),
@@ -853,6 +861,7 @@ async def get_investigation_analysis_detail(
                 "tls_records": totals.artifacts_tls,
                 "dns": totals.artifacts_dns,
                 "cleartext_logins": totals.cleartext_logins,
+                "ssh_handshakes": totals.ssh_handshakes,
                 "local_network_records": totals.local_network_records,
                 "windows_auth_records": totals.windows_auth_records,
                 "other": max(0, counts["artifacts"] - totals.artifacts_http - totals.artifacts_tls),
@@ -1017,9 +1026,10 @@ async def get_investigation_analysis_collection(
     protocol: Optional[str] = Query(default=None, pattern="^(tcp|udp|icmp|icmpv6)$"),
     state: Optional[str] = Query(default=None, pattern="^(open|established|closed|reset|half_open|incomplete)$"),
     confidence: Optional[str] = Query(default=None, pattern="^(low|medium|high)$"),
-    artifact_type: Optional[str] = Query(default=None, max_length=32),
+    artifact_type: Optional[str] = Query(default=None, max_length=400, pattern=r"^[a-z0-9_]{1,32}(,[a-z0-9_]{1,32}){0,15}$"),
     ioc_type: Optional[str] = Query(default=None, max_length=32),
     is_allowlisted: Optional[bool] = None,
+    threat_match: Optional[bool] = Query(default=None, description="iocs only: true keeps indicators a threat list matched and that are not allowlisted"),
     severity: Optional[str] = Query(default=None, pattern="^(none|low|medium|high|critical)$"),
     limit: int = Query(default=50, ge=1, le=100),
     cursor: Optional[str] = None,
@@ -1046,12 +1056,12 @@ async def get_investigation_analysis_collection(
     }
     model = model_by_collection[collection]
     unsupported = {
-        "flows": any(value is not None for value in (state, confidence, artifact_type, ioc_type, is_allowlisted, severity)),
-        "sessions": any(value is not None for value in (protocol, artifact_type, ioc_type, is_allowlisted, severity)),
-        "artifacts": any(value is not None for value in (protocol, state, confidence, ioc_type, is_allowlisted, severity)),
+        "flows": any(value is not None for value in (state, confidence, artifact_type, ioc_type, is_allowlisted, severity, threat_match)),
+        "sessions": any(value is not None for value in (protocol, artifact_type, ioc_type, is_allowlisted, severity, threat_match)),
+        "artifacts": any(value is not None for value in (protocol, state, confidence, ioc_type, is_allowlisted, severity, threat_match)),
         "iocs": any(value is not None for value in (protocol, state, confidence, artifact_type, severity)),
-        "cve_matches": any(value is not None for value in (protocol, state, artifact_type, ioc_type, is_allowlisted)),
-        "detections": any(value is not None for value in (protocol, state, artifact_type, ioc_type, is_allowlisted)),
+        "cve_matches": any(value is not None for value in (protocol, state, artifact_type, ioc_type, is_allowlisted, threat_match)),
+        "detections": any(value is not None for value in (protocol, state, artifact_type, ioc_type, is_allowlisted, threat_match)),
     }
     if unsupported[collection]:
         raise HTTPException(status_code=400, detail=f"A filter is not supported for {collection}")
@@ -1065,12 +1075,15 @@ async def get_investigation_analysis_collection(
         if confidence:
             filters.append(TcpSessions.confidence == confidence)
     elif collection == "artifacts" and artifact_type:
-        filters.append(PcapArtifacts.artifact_type == artifact_type)
+        types = artifact_type.split(",")
+        filters.append(PcapArtifacts.artifact_type == types[0] if len(types) == 1 else PcapArtifacts.artifact_type.in_(types))
     elif collection == "iocs":
         if ioc_type:
             filters.append(PcapIocs.ioc_type == ioc_type)
         if is_allowlisted is not None:
             filters.append(PcapIocs.is_allowlisted.is_(is_allowlisted))
+        if threat_match:
+            filters.extend([PcapIocs.is_allowlisted.is_(False), PcapIocs.threat_intel_match.has_key("providers")])
     elif collection == "cve_matches":
         if severity:
             filters.append(PcapCveMatches.severity == severity)
@@ -1211,7 +1224,7 @@ async def trigger_pcap_analysis_endpoint(
     evidence_id: Optional[int] = Query(None, ge=1),
     force: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ) -> dict[str, Any]:
     inv = (await session.execute(
         select(AgentInvestigation.id).where(AgentInvestigation.id == investigation_id)
@@ -1275,13 +1288,49 @@ async def trigger_pcap_analysis_endpoint(
     }
 
 
+@router.get("/{investigation_id}/analysis/{run_id}/sessions/{session_id}/stream")
+async def get_session_stream(
+    investigation_id: int = Path(..., ge=1),
+    run_id: str = Path(..., min_length=1),
+    session_id: int = Path(..., ge=1),
+    max_bytes: int = Query(default=stream_view.DEFAULT_MAX_BYTES, ge=1, le=stream_view.DEFAULT_MAX_BYTES * 4),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_analyst),
+) -> JSONResponse:
+    """What each side of one TCP session sent, read from the stored capture. Text for reading, never rendered."""
+    row = (await session.execute(
+        select(TcpSessions, InvestigationEvidence.storage_key)
+        .join(PcapAnalysisRuns, PcapAnalysisRuns.run_id == TcpSessions.run_id)
+        .join(InvestigationEvidence, InvestigationEvidence.id == TcpSessions.evidence_id)
+        .where(TcpSessions.id == session_id, TcpSessions.run_id == run_id, PcapAnalysisRuns.investigation_id == investigation_id)
+    )).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found in this analysis")
+    tcp, storage_key = row
+    path = (settings.PCAP_STORAGE_DIR / storage_key).resolve() if storage_key else None
+    if path is None or not path.is_relative_to(settings.PCAP_STORAGE_DIR.resolve()) or not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The stored capture is no longer on the master, so the stream cannot be read again")
+
+    def read() -> dict[str, Any]:
+        with open_decompressed_pcap(path) as plain:
+            return stream_view.follow(plain, (str(tcp.src_ip), tcp.src_port), (str(tcp.dst_ip), tcp.dst_port), max_bytes=max_bytes)
+
+    try:
+        view = await asyncio.to_thread(read)
+    except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+        logger.warning("Could not read stream of session %s: %s", session_id, exc)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="The stream could not be read from the capture")
+    return JSONResponse({"session_id": session_id, "client": f"{tcp.src_ip}:{tcp.src_port}", "server": f"{tcp.dst_ip}:{tcp.dst_port}", **view},
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
 @router.get("/{investigation_id}/analysis/{run_id}/artifacts/{artifact_id}/download")
 async def download_pcap_artifact(
     investigation_id: int = Path(..., ge=1),
     run_id: str = Path(..., min_length=1),
     artifact_id: int = Path(..., ge=1),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_read),
+    _role: None = Depends(require_analyst),
 ) -> FileResponse:
     art = (await session.execute(
         select(PcapArtifacts)
@@ -1328,7 +1377,7 @@ async def download_pcap_artifact(
 async def trigger_investigation(
     req: InvestigationCreateRequest,
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ) -> Dict[str, Any]:
     node = await NodeService.get_node(req.node_id, session)
     if not node:
@@ -1698,7 +1747,7 @@ async def export_investigation_report(
     investigation_id: int = Path(..., ge=1),
     format_type: str = Query(default="json", alias="format", pattern="^(json|stix|pdf)$"),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_read),
+    _role: None = Depends(require_analyst),
 ):
     inv = (await session.execute(
         select(AgentInvestigation).options(selectinload(AgentInvestigation.node)).where(AgentInvestigation.id == investigation_id)
@@ -1897,7 +1946,7 @@ async def capture_host_evidence(
     node_id: int = Path(..., ge=1),
     history_minutes: Optional[int] = Query(None, ge=1, le=10080, description="Default: all the history the host kept"),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ) -> dict[str, Any]:
     """Take a snapshot of the host's recent packets. No investigation is needed."""
     await _host_or_404(session, node_id)

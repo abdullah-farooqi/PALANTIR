@@ -61,7 +61,6 @@ export default function FleetOverviewTab({ fleet, nodes = [], query = '', onSele
     <div className="fleet-overview">
       <section className="fleet-page-heading">
         <div>
-          <div className="fleet-eyebrow"><span>Operations</span><span className="fleet-heading-divider" /><span>Live fleet state</span></div>
           <h1>Fleet overview</h1>
           <p>Current host reachability, active alerts, and recent activity from the connected PALANTIR services.</p>
         </div>
@@ -82,7 +81,7 @@ export default function FleetOverviewTab({ fleet, nodes = [], query = '', onSele
       <section className="fleet-overview-grid">
         <div className="fleet-panel fleet-attention-panel">
           <div className="fleet-panel-header">
-            <div><div className="fleet-panel-kicker">Host health</div><h2>Needs attention</h2></div>
+            <h2>Needs attention</h2>
             <button className="fleet-text-link" onClick={() => onShowHosts('all')}>All hosts <ArrowRight size={14} /></button>
           </div>
           {fleet?.loading && !fleet?.data ? <div className="fleet-panel-empty">Loading host status…</div> : attention.length ? (
@@ -113,7 +112,7 @@ export default function FleetOverviewTab({ fleet, nodes = [], query = '', onSele
 
         <div className="fleet-panel fleet-events-panel">
           <div className="fleet-panel-header">
-            <div><div className="fleet-panel-kicker">Latest from event feed</div><h2>Recent events</h2></div>
+            <h2>Recent events</h2>
             <button className="fleet-text-link" onClick={() => onChangeView('events')}>Open feed <ArrowRight size={14} /></button>
           </div>
           {events.error && <div className="fleet-inline-error">{events.error}</div>}
@@ -143,7 +142,7 @@ export default function FleetOverviewTab({ fleet, nodes = [], query = '', onSele
 
         <div className="fleet-panel fleet-cpu-panel">
           <div className="fleet-panel-header">
-            <div><div className="fleet-panel-kicker">Latest full system snapshots</div><h2>Top CPU hosts</h2></div>
+            <h2>Top CPU hosts</h2>
             <button className="fleet-text-link" onClick={() => onShowHosts('all')}>All hosts <ArrowRight size={14} /></button>
           </div>
           {cpuTelemetry.error && <div className="fleet-inline-error">{cpuTelemetry.error}</div>}
@@ -168,7 +167,7 @@ export default function FleetOverviewTab({ fleet, nodes = [], query = '', onSele
 
         <div className="fleet-panel fleet-investigations-panel">
           <div className="fleet-panel-header">
-            <div><div className="fleet-panel-kicker">Investigation queue</div><h2>Recent investigations</h2></div>
+            <h2>Recent investigations</h2>
             <button className="fleet-text-link" onClick={() => onChangeView('investigations')}>View queue <ArrowRight size={14} /></button>
           </div>
           {investigations.error && <div className="fleet-inline-error">{investigations.error}</div>}

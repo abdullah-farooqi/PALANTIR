@@ -9,7 +9,7 @@ import { Empty, ErrorLine, Meter } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
 
 const DIAGNOSTICS_REFRESH_MS = 30_000;
-const CPU_COLORS = { user: '#38bdf8', system: '#a78bfa', softirq: '#F5A524', iowait: '#E5484D', nice: '#4CC38A', irq: '#fb7185', steal: '#f97316', idle: '#262B32' };
+const CPU_COLORS = { user: '#38bdf8', system: '#a78bfa', softirq: '#FB8C00', iowait: '#FF5252', nice: '#4CAF50', irq: '#EF5350', steal: '#FB8C00', idle: '#3C3C3C' };
 
 function Card({ title, note, wide, children }) {
   return (

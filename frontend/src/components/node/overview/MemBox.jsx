@@ -21,14 +21,14 @@ function MultiSegmentRamBar({ usedPct = 0, height = 10 }) {
         position: 'relative',
         height,
         width: '100%',
-        background: '#0D0E10',
+        background: '#12110D',
         borderRadius: 3,
         overflow: 'hidden',
         WebkitMaskImage: 'repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px)',
         maskImage: 'repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px)',
       }}
     >
-      <div style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: `${uPct}%`, background: '#4CC38A' }} />
+      <div style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: `${uPct}%`, background: '#4CAF50' }} />
     </div>
   );
 }
@@ -71,8 +71,8 @@ export function MemBox({ data }) {
   const maxAppRss = useMemo(() => Math.max(1, ...topRamApps.map((a) => a.rss || 0)), [topRamApps]);
 
   return (
-    <Box n={2} title="Memory" hot style={{ height: '100%' }}>
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', gap: 12 }}>
+    <Box title="Memory" hot>
+      <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
         {/* Upper Section: RAM & Swap */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, height: 110, justifyContent: 'center' }}>
           {!hasMem ? <Empty>No data available</Empty> : (
@@ -80,16 +80,16 @@ export function MemBox({ data }) {
           {/* RAM Header & Bar */}
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', marginBottom: 4 }}>
-              <span style={{ color: '#E8EAED' }}>
-                Total: <span style={{ color: '#fff' }}>{formatBytes(mem.total)}</span> &nbsp; Used: <span style={{ color: '#E8EAED' }}>{formatBytes(mem.used)}</span> ({memTotalPct}%)
+              <span style={{ color: '#FFFFFF' }}>
+                Total: <span style={{ color: '#fff' }}>{formatBytes(mem.total)}</span> &nbsp; Used: <span style={{ color: '#FFFFFF' }}>{formatBytes(mem.used)}</span> ({memTotalPct}%)
               </span>
-              <span style={{ color: '#8B93A0' }}>
-                Avail: <span style={{ color: '#E8EAED' }}>{formatBytes(mem.available)}</span>
+              <span style={{ color: '#B5B5B5' }}>
+                Avail: <span style={{ color: '#FFFFFF' }}>{formatBytes(mem.available)}</span>
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <MultiSegmentRamBar usedPct={memTotalPct ?? usedPct} height={10} />
-              <span style={{ color: '#4CC38A', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, fontSize: 12, minWidth: 32, textAlign: 'right' }}>
+              <span style={{ color: '#4CAF50', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, fontSize: 12, minWidth: 32, textAlign: 'right' }}>
                 {memTotalPct}%
               </span>
             </div>
@@ -97,16 +97,16 @@ export function MemBox({ data }) {
 
           {/* Swap Header & Bar */}
           {swap.total === null ? (
-            <div style={{ fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', color: '#8B93A0' }}>Swap: no data available</div>
+            <div style={{ fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', color: '#B5B5B5' }}>Swap: no data available</div>
           ) : swap.total === 0 ? (
-            <div style={{ fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', color: '#8B93A0' }}>Swap: not configured</div>
+            <div style={{ fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', color: '#B5B5B5' }}>Swap: not configured</div>
           ) : (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', marginBottom: 4 }}>
-              <span style={{ color: '#8B93A0' }}>
-                Swap: <span style={{ color: '#E8EAED' }}>{formatBytes(swap.used)} / {formatBytes(swap.total)}</span>
+              <span style={{ color: '#B5B5B5' }}>
+                Swap: <span style={{ color: '#FFFFFF' }}>{formatBytes(swap.used)} / {formatBytes(swap.total)}</span>
               </span>
-              <span style={{ color: swap.pct > 70 ? '#E5484D' : '#8B93A0' }}>
+              <span style={{ color: swap.pct > 70 ? '#FF5252' : '#B5B5B5' }}>
                 {swap.pct !== null ? `${Math.round(swap.pct)}%` : '—'}
               </span>
             </div>
@@ -118,8 +118,8 @@ export function MemBox({ data }) {
         </div>
 
         {/* Lower Section: TOP APPS BY RAM */}
-        <div style={{ borderTop: '1px solid #1D2126', paddingTop: 10 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 8 }}>
+        <div style={{ borderTop: '1px solid #2A2A2A', paddingTop: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', marginBottom: 8 }}>
             Top apps by RAM
           </div>
           {topRamApps.length === 0 ? (
@@ -130,13 +130,13 @@ export function MemBox({ data }) {
                 const pctVal = Math.min(100, Math.max(0, (a.rss / maxAppRss) * 100));
                 return (
                   <div key={`${a.name}-${idx}`} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, width: '100%' }}>
-                    <span style={{ color: '#E8EAED', fontWeight: 600, width: 140, flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={a.name}>
+                    <span style={{ color: '#FFFFFF', fontWeight: 600, flex: '0 1 120px', minWidth: 64, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={a.name}>
                       {a.name}
                     </span>
-                    <div style={{ flex: 1, minWidth: 40 }}>
+                    <div style={{ flex: 1, minWidth: 24 }}>
                       <SegmentedBar pct={pctVal} tone="cool" height={5} />
                     </div>
-                    <span style={{ color: '#E8EAED', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, fontSize: 12, width: 60, textAlign: 'right', flexShrink: 0 }}>
+                    <span style={{ color: '#FFFFFF', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, fontSize: 12, width: 60, textAlign: 'right', flexShrink: 0 }}>
                       {formatBytes(a.rss)}
                     </span>
                   </div>

@@ -116,3 +116,41 @@ export function runLabel(run, evidence) {
   }
   return `Capture ${range}`;
 }
+
+/** One row per snapshot for the Captures list: its newest analysis, risk, size and who it was for. Worst risk first, then newest. */
+export function snapshotRows(groups, runs) {
+  const rows = groups.map((group) => {
+    const ids = new Set([group.combined, ...group.parts].filter(Boolean).map((item) => item.file_id));
+    const own = runs.filter((run) => ids.has(run.evidence_id) && !(group.combined && run.evidence_id !== group.combined.file_id))
+      .sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)));
+    const run = own[0] || null;
+    const score = run?.severity_score?.overall_score;
+    const size = group.main?.size_bytes ?? group.parts.reduce((sum, part) => sum + (part.size_bytes || 0), 0);
+    return {
+      key: group.key, title: snapshotTitle(group), origin: originLabel(group), files: group.files, size: size || null,
+      state: snapshotStatus(group), groupState: group.state, from: group.from, createdAt: group.createdAt,
+      runId: run?.run_id ?? null, runStatus: run?.status ?? null,
+      risk: score == null ? null : Math.round(Number(score) * 10), severity: score == null ? null : run.severity_score.overall_severity,
+    };
+  });
+  const rank = (row) => (row.risk == null ? -1 : row.risk);
+  return rows.sort((a, b) => rank(b) - rank(a) || String(b.createdAt || b.from).localeCompare(String(a.createdAt || a.from)));
+}
+
+/** Hosts that have evidence first (worst risk, then newest snapshot), then the rest in the order given. */
+export function orderHosts(hosts, summary) {
+  const byNode = new Map(summary.map((row) => [row.node_id, row]));
+  const rank = (host) => { const row = byNode.get(host.id); return row ? (row.worst_score ?? -1) : -2; };
+  return hosts.map((host, index) => ({ host, index }))
+    .sort((a, b) => rank(b.host) - rank(a.host)
+      || String(byNode.get(b.host.id)?.last_captured_at || '').localeCompare(String(byNode.get(a.host.id)?.last_captured_at || ''))
+      || a.index - b.index)
+    .map(({ host }) => host);
+}
+
+/** One line for the picker: what this host has on file. */
+export function hostEvidenceLabel(row) {
+  if (!row) return 'no snapshots yet';
+  const count = `${row.snapshots} snapshot${row.snapshots === 1 ? '' : 's'}`;
+  return row.worst_score == null ? `${count} · not analysed` : `${count} · worst risk ${row.worst_score} (${row.worst_severity})`;
+}

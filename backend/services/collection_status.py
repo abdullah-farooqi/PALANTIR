@@ -46,12 +46,17 @@ def summarize_category_statuses(
                 base_status = "unknown" if has_collector else "not_configured"
                 message = None if has_collector else "No PALANTIR host collector is configured for this node."
                 last_attempt = last_success = error_code = None
+                report = {}
             else:
                 base_status = row.status
                 message = row.error_message
                 last_attempt = row.last_attempt_at
                 last_success = row.last_success_at
                 error_code = row.error_code
+                report = {
+                    "collector_state": row.collector_state, "collector_reason": row.collector_reason,
+                    "duration_ms": row.duration_ms, "data_age_seconds": row.data_age_seconds,
+                }
 
             if last_success:
                 if _age_seconds(last_success, now) > settings.METRIC_STALE_SECONDS:
@@ -70,6 +75,7 @@ def summarize_category_statuses(
                 "last_success_at": _iso(last_success),
                 "error_code": error_code,
                 "error_message": message,
+                **{"collector_state": None, "collector_reason": None, "duration_ms": None, "data_age_seconds": None, **report},
             })
 
         statuses = [item["status"] for item in source_summaries]
@@ -101,6 +107,7 @@ def summarize_category_statuses(
             "last_success_at": max(successes, default=None),
             "error_code": latest_error["error_code"] if latest_error else None,
             "error_message": latest_error["error_message"] if latest_error else None,
+            **{key: source_summaries[0][key] for key in ("collector_state", "collector_reason", "duration_ms", "data_age_seconds")},
             "sources": source_summaries,
         })
     return summaries

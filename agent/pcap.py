@@ -54,10 +54,48 @@ def normalize_compression(value: str | None) -> str:
         raise ValueError(f"unsupported PCAP compression: {value}") from exc
 
 
-def build_bpf_filter(exclude_expression: str) -> str:
-    """Wrap a BPF expression as an exclusion without invoking a shell."""
-    expression = exclude_expression.strip()
-    return f"not ({expression})" if expression else ""
+MAX_USER_FILTER = 512
+# Words, numbers and the punctuation BPF uses. No quotes, backslashes, semicolons, backticks, dollar signs or control characters.
+_USER_FILTER_CHARS = re.compile(r"^[A-Za-z0-9 .:/_\-()!=<>&|\[\],*%]+$")
+
+
+def build_bpf_filter(exclude_expression: str, include_expression: str = "") -> str:
+    """The collector's own exclusion, and what the person chose to keep, as one BPF expression. Built for argv, never a shell."""
+    exclude, include = exclude_expression.strip(), include_expression.strip()
+    if include and exclude:
+        return f"({include}) and not ({exclude})"
+    return f"({include})" if include else (f"not ({exclude})" if exclude else "")
+
+
+def validate_user_filter(expression: str, *, interface: str = "any", compile_check: bool = True) -> str:
+    """A filter the person typed, tidied, or ValueError saying why it was refused. Blank means no filter.
+
+    The character check keeps shell and option syntax out; tcpdump then compiles it (-d prints the program and exits),
+    so a filter that cannot work is refused here and not discovered when capture fails to start.
+    """
+    if any(ord(char) < 32 for char in expression):
+        raise ValueError("The filter cannot contain line breaks or control characters")
+    tidy = " ".join(expression.split())
+    if not tidy:
+        return ""
+    if len(tidy) > MAX_USER_FILTER:
+        raise ValueError(f"The filter is longer than {MAX_USER_FILTER} characters")
+    if tidy.startswith("-") or not _USER_FILTER_CHARS.fullmatch(tidy):
+        raise ValueError("The filter may use words, numbers and BPF operators ( ) ! = < > & | [ ] , . : / * % only")
+    if compile_check:
+        if shutil.which("tcpdump") is None:
+            raise ValueError("tcpdump is not installed, so the filter cannot be checked")
+        # Compiled for the link type alone: opening the interface would need capture rights and fail while it is down.
+        for link_type in (("LINUX_SLL2", "LINUX_SLL") if interface == "any" else ("EN10MB",)):
+            done = subprocess.run(["tcpdump", "-n", "-y", link_type, "-d", "--", tidy], capture_output=True, text=True, timeout=10)
+            if done.returncode == 0:
+                break
+            if "data link type" not in done.stderr.lower():
+                break  # a refusal of the expression itself; another link type would say the same
+        if done.returncode != 0:
+            lines = done.stderr.strip().splitlines()
+            raise ValueError((lines[-1] if lines else "tcpdump could not compile the filter")[:200])
+    return tidy
 
 
 def _pcap_packet_info(path: Path) -> tuple[tuple[datetime, datetime] | None, int | None]:
@@ -154,6 +192,7 @@ class PCapManager:
         max_total_bytes: int = 300 * 1024 * 1024,
         max_pinned_bytes: int | None = None,
         bundle_bytes: int = 128 * 1024 * 1024,
+        user_filter: str = "",
     ) -> None:
         if not interface or len(interface) > 64:
             raise ValueError("PCAP_INTERFACE must be a non-empty interface name")
@@ -185,6 +224,8 @@ class PCapManager:
         self.rotation_seconds = rotation_seconds
         self.max_size_mb = max_size_mb
         self.filter_exclude = filter_exclude
+        self.user_filter = validate_user_filter(user_filter, interface=interface, compile_check=False)
+        self._running_filter: str | None = None  # what the tcpdump now recording was started with
         self.storage_dir = storage_dir
         self.compression = compression
         self.history_seconds = history_seconds
@@ -613,7 +654,9 @@ class PCapManager:
             "dropped_files": dropped_files,
             "active_snapshots": active_snapshots,
             "max_active_snapshots": self.max_active_snapshots,
-            "filter": build_bpf_filter(self.filter_exclude),
+            "filter": build_bpf_filter(self.filter_exclude, self.user_filter),
+            "user_filter": self.user_filter,
+            "running_filter": self._running_filter if running else None,
             "compression": self.compression,
             "file_count": history["segments"],
             "retained_bytes": history["stored_bytes"],
@@ -669,10 +712,18 @@ class PCapManager:
             "-Z", "root",  # otherwise tcpdump drops to a user that cannot write the private directory
             "-w", str(prefix),
         ]
-        filter_expression = build_bpf_filter(self.filter_exclude)
+        filter_expression = build_bpf_filter(self.filter_exclude, self.user_filter)
         if filter_expression:
-            command.append(filter_expression)
+            command += ["--", filter_expression]  # after "--" the expression can never be read as an option
         return command
+
+    def apply_filter(self, expression: str) -> str:
+        """Keep only what matches `expression` (blank keeps everything). It takes effect from the next capture segment."""
+        tidy = validate_user_filter(expression, interface=self.interface)
+        with self._lock:
+            self.user_filter = tidy
+        self._rotate_requested.set()  # start the next tcpdump now, instead of at the end of the segment
+        return tidy
 
     def _spawn(self) -> tuple[subprocess.Popen, Path, datetime, int, float] | None:
         started_at = datetime.now(timezone.utc)
@@ -689,6 +740,7 @@ class PCapManager:
             with self._lock:
                 self._last_error = f"Could not start tcpdump: {exc}"
             return None
+        self._running_filter = build_bpf_filter(self.filter_exclude, self.user_filter)
         return process, prefix, started_at, self.snaplen, time.monotonic()
 
     def _stderr_path(self, prefix: Path) -> Path:

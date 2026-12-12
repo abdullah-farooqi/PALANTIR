@@ -43,22 +43,22 @@ export default function ReRunAnalysisModal({
         aria-labelledby="rerun-modal-title"
         style={{
           width: 'min(100%, 520px)',
-          background: '#14171B',
-          border: '1px solid #262B32',
+          background: '#212121',
+          border: '1px solid #3C3C3C',
           borderRadius: 8,
           boxShadow: '0 20px 48px rgba(0,0,0,0.65)',
           padding: 24,
           display: 'flex',
           flexDirection: 'column',
           gap: 16,
-          color: '#E8EAED',
+          color: '#FFFFFF',
           fontFamily: "'Space Grotesk', sans-serif",
         }}
       >
         {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #262B32', paddingBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #3C3C3C', paddingBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div style={{ width: 32, height: 32, borderRadius: 6, background: '#1F2022', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #262B32', color: '#C6FF00' }}>
+            <div style={{ width: 32, height: 32, borderRadius: 6, background: '#212121', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #3C3C3C', color: '#2196F3' }}>
               <RotateCcw size={18} />
             </div>
             <div>
@@ -71,7 +71,7 @@ export default function ReRunAnalysisModal({
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            style={{ background: 'transparent', border: 0, color: '#8B93A0', cursor: 'pointer', padding: 4 }}
+            style={{ background: 'transparent', border: 0, color: '#B5B5B5', cursor: 'pointer', padding: 4 }}
             aria-label="Close dialog"
           >
             <X size={18} />
@@ -80,41 +80,41 @@ export default function ReRunAnalysisModal({
 
         {/* Body */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <p style={{ margin: 0, fontSize: 13, color: '#E8EAED', lineHeight: 1.5 }}>
+          <p style={{ margin: 0, fontSize: 13, color: '#FFFFFF', lineHeight: 1.5 }}>
             A new forensic analysis run will be triggered for{' '}
-            <span style={{ fontFamily: "'JetBrains Mono', monospace", background: '#1F2022', border: '1px solid #343537', padding: '2px 6px', borderRadius: 4, color: '#C6FF00' }}>
+            <span style={{ fontFamily: "'JetBrains Mono', monospace", background: '#212121', border: '1px solid #3C3C3C', padding: '2px 6px', borderRadius: 4, color: '#2196F3' }}>
               {targetFilename}
             </span>. Extracted flows, sessions, reconstructed artifacts, and IOC correlations will be recomputed. Previous runs are archived.
           </p>
 
           {/* Target Metadata Summary Box */}
-          <div style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8B93A0', fontSize: 12 }}>Target PCAP</span>
-              <span style={{ color: '#FFFFFF' }}>{targetFilename} <span style={{ color: '#8B93A0' }}>({targetSizeFormatted})</span></span>
+          <div style={{ background: '#12110D', border: '1px solid #3C3C3C', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #212121', paddingBottom: 6 }}>
+              <span style={{ color: '#B5B5B5', fontSize: 12 }}>Target PCAP</span>
+              <span style={{ color: '#FFFFFF' }}>{targetFilename} <span style={{ color: '#B5B5B5' }}>({targetSizeFormatted})</span></span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8B93A0', fontSize: 12 }}>Investigation</span>
-              <span style={{ color: '#C6FF00' }}>#INV-{investigationId}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #212121', paddingBottom: 6 }}>
+              <span style={{ color: '#B5B5B5', fontSize: 12 }}>Investigation</span>
+              <span style={{ color: '#2196F3' }}>#INV-{investigationId}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #1F2022', paddingBottom: 6 }}>
-              <span style={{ color: '#8B93A0', fontSize: 12 }}>Pipeline Baseline</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, overflowWrap: 'anywhere', borderBottom: '1px solid #212121', paddingBottom: 6 }}>
+              <span style={{ color: '#B5B5B5', fontSize: 12 }}>Pipeline Baseline</span>
               <span style={{ color: '#FFFFFF' }}>Supersedes {latestRunId ? latestRunId.slice(0, 12) : 'no earlier run'}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, overflowWrap: 'anywhere' }}>
-              <span style={{ color: '#8B93A0', fontSize: 12 }}>Engine</span>
-              <span style={{ color: '#C6FF00', textAlign: 'right' }}>{ENGINE_NAME}</span>
+              <span style={{ color: '#B5B5B5', fontSize: 12 }}>Engine</span>
+              <span style={{ color: '#2196F3', textAlign: 'right' }}>{ENGINE_NAME}</span>
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
-            <Info size={14} style={{ color: '#8B93A0' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#B5B5B5', fontFamily: "'JetBrains Mono', monospace" }}>
+            <Info size={14} style={{ color: '#B5B5B5' }} />
             <span>Step durations are measured while the run executes.</span>
           </div>
         </div>
 
         {/* Footer */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, borderTop: '1px solid #262B32', paddingTop: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, borderTop: '1px solid #3C3C3C', paddingTop: 16 }}>
           <button
             type="button"
             onClick={onClose}
@@ -122,9 +122,9 @@ export default function ReRunAnalysisModal({
             style={{
               padding: '8px 16px',
               borderRadius: 4,
-              border: '1px solid #343537',
-              background: '#1F2022',
-              color: '#E8EAED',
+              border: '1px solid #3C3C3C',
+              background: '#212121',
+              color: '#FFFFFF',
               cursor: 'pointer',
               fontSize: 12,
               fontFamily: "'Space Grotesk', sans-serif",
@@ -141,8 +141,8 @@ export default function ReRunAnalysisModal({
               padding: '8px 18px',
               borderRadius: 4,
               border: 'none',
-              background: '#C6FF00',
-              color: '#101215',
+              background: '#2196F3',
+              color: '#12110D',
               cursor: isSubmitting ? 'wait' : 'pointer',
               fontSize: 12,
               fontFamily: "'Space Grotesk', sans-serif",
@@ -152,7 +152,7 @@ export default function ReRunAnalysisModal({
               gap: 6,
             }}
           >
-            <Play size={15} fill="#101215" />
+            <Play size={15} fill="#12110D" />
             <span>{isSubmitting ? 'Queueing…' : 'Run analysis'}</span>
           </button>
         </div>

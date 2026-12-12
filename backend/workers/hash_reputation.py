@@ -49,6 +49,8 @@ class Throttled(Exception):
 
 
 def providers() -> dict[str, str]:
+    if not settings.PCAP_HASH_LOOKUP_ENABLED:
+        return {}
     keys = {"MalwareBazaar": settings.MALWAREBAZAAR_API_KEY, "VirusTotal": settings.VIRUSTOTAL_API_KEY}
     return {name: key.strip() for name, key in keys.items() if key.strip()}
 

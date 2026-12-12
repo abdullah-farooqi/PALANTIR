@@ -165,7 +165,6 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
 
       {/* Main Panel Box */}
       <Box
-        n={3}
         title="System inventory"
         hot
         controls={
@@ -176,12 +175,12 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 className="in"
                 style={{
                   width: 160,
-                  background: '#0A0B0D',
-                  border: '1px solid #1B1F24',
+                  background: '#1E1E1E',
+                  border: '1px solid #2B2B2B',
                   borderRadius: 6,
                   padding: '2px 8px',
                   fontSize: 12,
-                  color: '#E8EAED',
+                  color: '#FFFFFF',
                   outline: 'none',
                   fontFamily: 'JetBrains Mono, monospace',
                 }}
@@ -198,7 +197,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
           className="box-scroll"
           style={{
             maxHeight: 'calc(100vh - 210px)',
-            border: '1px solid #1D2126',
+            border: '1px solid #2A2A2A',
             borderRadius: 8,
             background: 'rgba(6, 12, 8, 0.6)',
             padding: '12px 14px',
@@ -332,8 +331,8 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
               display: 'flex',
               flexDirection: 'column',
               padding: '18px 20px',
-              background: '#0A0B0D',
-              border: '1px solid #21262D',
+              background: '#1E1E1E',
+              border: '1px solid #353535',
               borderRadius: 8,
               boxShadow: '0 12px 30px rgba(0,0,0,0.9)',
             }}
@@ -349,8 +348,8 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#fff', fontFamily: 'JetBrains Mono, monospace' }}>
                     CONTAINER LOGS: {logContainer.name || logContainer.id}
                   </h3>
-                  <div style={{ fontSize: 12, color: '#8B93A0', marginTop: 2 }}>
-                    Image: <span style={{ color: '#8B93A0' }}>{logContainer.image || '—'}</span> &bull; Runtime: <span style={{ color: '#E8EAED' }}>{logContainer.runtime || 'not reported'}</span>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', marginTop: 2 }}>
+                    Image: <span style={{ color: '#B5B5B5' }}>{logContainer.image || '—'}</span> &bull; Runtime: <span style={{ color: '#FFFFFF' }}>{logContainer.runtime || 'not reported'}</span>
                   </div>
                 </div>
               </div>
@@ -362,8 +361,8 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 onClick={() => setLogContainer(null)}
                 style={{
                   background: 'transparent',
-                  border: '1px solid #30363D',
-                  color: '#8B93A0',
+                  border: '1px solid #3C3C3C',
+                  color: '#B5B5B5',
                   padding: '4px 8px',
                   borderRadius: 4,
                   cursor: 'pointer',
@@ -386,14 +385,14 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 flexWrap: 'wrap',
                 gap: 8,
                 padding: '8px 10px',
-                background: '#0A0B0D',
-                border: '1px solid #1D2126',
+                background: '#1E1E1E',
+                border: '1px solid #2A2A2A',
                 borderRadius: 6,
                 marginBottom: 10,
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 12, color: '#8B93A0', fontWeight: 600 }}>TAIL:</span>
+                <span style={{ fontSize: 12, color: '#B5B5B5', fontWeight: 600 }}>TAIL:</span>
                 {[50, 100, 200, 500].map((t) => (
                   <button
                     key={t}
@@ -403,9 +402,9 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                       fetchContainerLogs(logContainer, t);
                     }}
                     style={{
-                      background: logTail === t ? 'rgba(139, 147, 160, 0.2)' : 'transparent',
-                      border: `1px solid ${logTail === t ? '#E8EAED' : '#1B1F24'}`,
-                      color: logTail === t ? '#E8EAED' : '#8B93A0',
+                      background: logTail === t ? 'rgba(181, 181, 181, 0.2)' : 'transparent',
+                      border: `1px solid ${logTail === t ? '#FFFFFF' : '#2B2B2B'}`,
+                      color: logTail === t ? '#FFFFFF' : '#B5B5B5',
                       fontSize: 12,
                       fontWeight: 600,
                       padding: '2px 7px',
@@ -423,9 +422,9 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   type="button"
                   onClick={() => setLogWrap(!logWrap)}
                   style={{
-                    background: logWrap ? 'rgba(76, 195, 138, 0.12)' : 'transparent',
-                    border: `1px solid ${logWrap ? '#3D444F' : '#1B1F24'}`,
-                    color: logWrap ? '#4CC38A' : '#8B93A0',
+                    background: logWrap ? 'rgba(76, 175, 80, 0.12)' : 'transparent',
+                    border: `1px solid ${logWrap ? '#4D4D4D' : '#2B2B2B'}`,
+                    color: logWrap ? '#4CAF50' : '#B5B5B5',
                     fontSize: 12,
                     fontWeight: 600,
                     padding: '3px 8px',
@@ -442,9 +441,9 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   onClick={handleCopyLogs}
                   disabled={!logData || logLoading}
                   style={{
-                    background: copied ? 'rgba(76, 195, 138, 0.15)' : 'transparent',
-                    border: `1px solid ${copied ? '#4CC38A' : '#1B1F24'}`,
-                    color: copied ? '#4CC38A' : '#8B93A0',
+                    background: copied ? 'rgba(76, 175, 80, 0.15)' : 'transparent',
+                    border: `1px solid ${copied ? '#4CAF50' : '#2B2B2B'}`,
+                    color: copied ? '#4CAF50' : '#B5B5B5',
                     fontSize: 12,
                     fontWeight: 600,
                     padding: '3px 8px',
@@ -468,9 +467,9 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                   onClick={() => fetchContainerLogs(logContainer, logTail)}
                   disabled={logLoading}
                   style={{
-                    background: 'rgba(139, 147, 160, 0.12)',
+                    background: 'rgba(181, 181, 181, 0.12)',
                     border: '1px solid #164e63',
-                    color: '#E8EAED',
+                    color: '#FFFFFF',
                     fontSize: 12,
                     fontWeight: 600,
                     padding: '3px 9px',
@@ -499,7 +498,7 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 minHeight: 280,
                 maxHeight: 520,
                 background: '#020503',
-                border: '1px solid #1D2126',
+                border: '1px solid #2A2A2A',
                 borderRadius: 6,
                 padding: '12px 14px',
                 overflowY: 'auto',
@@ -507,16 +506,16 @@ export default function InventoryTab({ node, state, section, setSection, onBack,
                 fontFamily: 'JetBrains Mono, monospace',
                 fontSize: 12,
                 lineHeight: 1.5,
-                color: '#E8EAED',
+                color: '#FFFFFF',
               }}
             >
               {logLoading && !logData && (
-                <div style={{ color: '#8B93A0', padding: '16px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ color: '#B5B5B5', padding: '16px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="spinner" /> Streaming container logs…
                 </div>
               )}
               {logError && (
-                <div style={{ color: '#E5484D', background: 'rgba(239,68,68,0.1)', padding: '8px 12px', borderRadius: 4, border: '1px solid #3A1F21' }}>
+                <div style={{ color: '#FF5252', background: 'rgba(239,68,68,0.1)', padding: '8px 12px', borderRadius: 4, border: '1px solid #3A1F21' }}>
                   Failed to fetch logs: {logError}
                 </div>
               )}

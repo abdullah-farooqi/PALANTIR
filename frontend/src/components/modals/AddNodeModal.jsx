@@ -56,31 +56,29 @@ export default function AddNodeModal({ onClose, onCreated }) {
           maxWidth: '560px',
           padding: '24px 22px 18px',
           background: '#070c08',
-          borderColor: '#21262D',
+          borderColor: '#353535',
           borderRadius: '14px',
           boxShadow: '0 0 35px rgba(33, 38, 45, 0.4)'
         }}
       >
         <div className="box-title" style={{ fontSize: '14px' }}>
-          <span className="t-edge">┐</span>
-          <span className="t-chip"><span className="t-name" style={{ fontSize: '15px', color: '#4CC38A' }}>Register Host Node</span></span>
-          <span className="t-edge">┌</span>
+          <span className="t-chip"><span className="t-name" style={{ fontSize: '15px', color: '#4CAF50' }}>Register Host Node</span></span>
           <span className="t-line" />
-          <span className="t-right" style={{ fontSize: '12px', color: '#8B93A0' }}>esc to close</span>
+          <span className="t-right" style={{ fontSize: '12px', color: '#B5B5B5' }}>esc to close</span>
         </div>
 
         {error && <div className="banner" style={{ marginBottom: 14, fontSize: '13.5px' }}>{error}</div>}
 
         <div style={{ display: 'grid', gap: 18, marginTop: 6 }}>
           <div>
-            <label className="lbl" htmlFor="n-host" style={{ fontSize: '14px', fontWeight: '600', color: '#8B93A0', marginBottom: '6px' }}>
+            <label className="lbl" htmlFor="n-host" style={{ fontSize: '14px', fontWeight: '600', color: '#B5B5B5', marginBottom: '6px' }}>
               Hostname / Label
             </label>
             <input
               id="n-host"
               data-autofocus
               className="in"
-              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#262B32', color: '#fff' }}
+              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#3C3C3C', color: '#fff' }}
               required
               pattern="[a-zA-Z0-9_.\-]+"
               placeholder="e.g. prod-server-01"
@@ -90,25 +88,25 @@ export default function AddNodeModal({ onClose, onCreated }) {
           </div>
 
           <div>
-            <label className="lbl" htmlFor="n-ip" style={{ fontSize: '14px', fontWeight: '600', color: '#8B93A0', marginBottom: '6px' }}>
+            <label className="lbl" htmlFor="n-ip" style={{ fontSize: '14px', fontWeight: '600', color: '#B5B5B5', marginBottom: '6px' }}>
               Target Host IP / Port
             </label>
             <input
               id="n-ip"
               className="in"
-              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#262B32', color: '#fff' }}
+              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#3C3C3C', color: '#fff' }}
               required
               placeholder="e.g. 192.168.1.50 or 192.168.1.50:20001"
               value={hostIp}
               onChange={(e) => setHostIp(e.target.value)}
             />
-            <div style={{ fontSize: '12px', color: '#8B93A0', marginTop: '6px', lineHeight: '1.4' }}>
-              Direct hosts use port <span style={{ color: '#4CC38A' }}>20000</span> by default. For NAT VMs (VirtualBox, VMware, WSL2, Hyper-V), append your forwarded port (e.g. <span style={{ color: '#E8EAED' }}>192.168.1.50:20001</span>).
+            <div style={{ fontSize: '12px', color: '#B5B5B5', marginTop: '6px', lineHeight: '1.4' }}>
+              Direct hosts use port <span style={{ color: '#4CAF50' }}>20000</span> by default. For NAT VMs (VirtualBox, VMware, WSL2, Hyper-V), append your forwarded port (e.g. <span style={{ color: '#FFFFFF' }}>192.168.1.50:20001</span>).
             </div>
           </div>
 
           <div>
-            <label className="lbl" htmlFor="n-key" style={{ fontSize: '14px', fontWeight: '600', color: '#8B93A0', marginBottom: '6px' }}>
+            <label className="lbl" htmlFor="n-key" style={{ fontSize: '14px', fontWeight: '600', color: '#B5B5B5', marginBottom: '6px' }}>
               Host key (optional)
             </label>
             <input
@@ -116,13 +114,13 @@ export default function AddNodeModal({ onClose, onCreated }) {
               type="password"
               autoComplete="off"
               className="in"
-              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#262B32', color: '#fff' }}
+              style={{ width: '100%', padding: '10px 14px', fontSize: '14.5px', borderRadius: '8px', background: '#000', borderColor: '#3C3C3C', color: '#fff' }}
               minLength={32}
               pattern="[A-Za-z0-9._\-]+"
               value={hostKey}
               onChange={(e) => setHostKey(e.target.value)}
             />
-            <div style={{ fontSize: '12px', color: '#8B93A0', marginTop: '6px', lineHeight: '1.4' }}>
+            <div style={{ fontSize: '12px', color: '#B5B5B5', marginTop: '6px', lineHeight: '1.4' }}>
               Only if the host setup printed a command to show its key. Leave empty for hosts that use the master's shared key.
             </div>
           </div>
@@ -132,7 +130,7 @@ export default function AddNodeModal({ onClose, onCreated }) {
               type="button"
               className="btn"
               onClick={onClose}
-              style={{ padding: '8px 20px', fontSize: '14px', fontWeight: '600', borderRadius: '8px', borderColor: '#30363D', color: '#8B93A0' }}
+              style={{ padding: '8px 20px', fontSize: '14px', fontWeight: '600', borderRadius: '8px', borderColor: '#3C3C3C', color: '#B5B5B5' }}
             >
               Cancel
             </button>
@@ -140,7 +138,7 @@ export default function AddNodeModal({ onClose, onCreated }) {
               type="submit"
               className="btn primary"
               disabled={submitting}
-              style={{ padding: '8px 24px', fontSize: '14px', fontWeight: 600, borderRadius: '8px', background: '#4CC38A', color: '#000', boxShadow: '0 0 15px rgba(76, 195, 138, 0.3)' }}
+              style={{ padding: '8px 24px', fontSize: '14px', fontWeight: 600, borderRadius: '8px', background: '#4CAF50', color: '#000', boxShadow: '0 0 15px rgba(76, 175, 80, 0.3)' }}
             >
               {submitting ? <><Spinner /> Connecting…</> : 'Register Host'}
             </button>

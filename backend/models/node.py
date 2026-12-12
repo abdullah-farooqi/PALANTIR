@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
-from sqlalchemy import BigInteger, Column, Integer, String, Boolean, DateTime
+from sqlalchemy import BigInteger, Column, Float, Integer, String, Boolean, DateTime
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
+from core.crypto import EncryptedString
 from .base import Base
 
 
@@ -13,7 +14,7 @@ class MonitoredNode(Base):
     hostname = Column(String, nullable=False, index=True)
     collector_url = Column(String, nullable=True)
     # The key this host's collector answers to; None means the shared AGENT_AUTH_TOKEN.
-    agent_token = Column(String, nullable=True)
+    agent_token = Column(EncryptedString, nullable=True)  # encrypted when PALANTIR_DATA_KEY is set
     capabilities = Column(JSONB, nullable=True)
     # Packet history this host keeps, set in Settings; None means the default (15 minutes, 300 MB).
     pcap_history_minutes = Column(Integer, nullable=True)
@@ -33,8 +34,17 @@ class MonitoredNode(Base):
         default=lambda: datetime.now(timezone.utc),
     )
     last_collection_at = Column(DateTime(timezone=True), nullable=True)
+    collector_version = Column(String(32), nullable=True)
+    # The collector's clock minus this server's, measured on each poll; the error is that poll's round trip.
+    clock_offset_seconds = Column(Float, nullable=True)
+    clock_offset_error_ms = Column(Integer, nullable=True)
     # Timestamp of the newest accepted address report; older (replayed) reports are refused.
     heartbeat_ts = Column(BigInteger, nullable=True)
+
+    @property
+    def uses_shared_key(self) -> bool:
+        """True while this host answers to the shared AGENT_AUTH_TOKEN instead of a key of its own."""
+        return self.agent_token is None
 
     # Relationships
     snapshots = relationship("MetricSnapshot", back_populates="node", cascade="all, delete-orphan")

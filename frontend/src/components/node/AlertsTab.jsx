@@ -18,9 +18,9 @@ function InvestigateBtn({ onInvestigate, type, id, existing }) {
         onClick={() => onInvestigate(null, null, existing)}
         title="Open the linked investigation"
         style={{
-          background: 'rgba(76, 195, 138, 0.12)',
-          borderColor: '#3D444F',
-          color: '#4CC38A',
+          background: 'rgba(76, 175, 80, 0.12)',
+          borderColor: '#4D4D4D',
+          color: '#4CAF50',
           fontWeight: 600,
           borderRadius: 4,
           padding: '2px 8px',
@@ -36,9 +36,9 @@ function InvestigateBtn({ onInvestigate, type, id, existing }) {
       className="btn sm"
       onClick={() => onInvestigate(type, id)}
       style={{
-        background: '#14171B',
-        borderColor: '#262B32',
-        color: '#8B93A0',
+        background: '#212121',
+        borderColor: '#3C3C3C',
+        color: '#B5B5B5',
         borderRadius: 4,
         padding: '2px 8px',
       }}
@@ -59,17 +59,16 @@ function ActiveAlerts({ state, onInvestigate, onPivot }) {
 
   return (
     <Box
-      n={1}
       title="Active alerts"
       hot
       right={
         <span
           style={{
-            background: list.length > 0 ? 'rgba(229, 72, 77, 0.2)' : 'rgba(76, 195, 138, 0.12)',
-            border: `1px solid ${list.length > 0 ? '#E5484D' : '#3D444F'}`,
+            background: list.length > 0 ? 'rgba(255, 82, 82, 0.2)' : 'rgba(76, 175, 80, 0.12)',
+            border: `1px solid ${list.length > 0 ? '#FF5252' : '#4D4D4D'}`,
             borderRadius: 5,
             padding: '2px 8px',
-            color: list.length > 0 ? '#E5484D' : '#4CC38A',
+            color: list.length > 0 ? '#FF5252' : '#4CAF50',
             fontWeight: 600,
             fontSize: 12,
           }}
@@ -83,17 +82,17 @@ function ActiveAlerts({ state, onInvestigate, onPivot }) {
         <div
           style={{
             background: 'rgba(6, 12, 8, 0.6)',
-            border: '1px solid #1D2126',
+            border: '1px solid #2A2A2A',
             borderRadius: 8,
             padding: '14px 16px',
-            color: '#8B93A0',
+            color: '#B5B5B5',
             fontSize: 12,
             display: 'flex',
             alignItems: 'center',
             gap: 10,
           }}
         >
-          <Check size={14} strokeWidth={1.5} color="#4CC38A" aria-hidden="true" />
+          <Check size={14} strokeWidth={1.5} color="#4CAF50" aria-hidden="true" />
           <span>No WARNING or CRITICAL alert is currently firing on this node.</span>
         </div>
       ) : (
@@ -108,7 +107,7 @@ function ActiveAlerts({ state, onInvestigate, onPivot }) {
                   alignItems: 'center',
                   gap: 12,
                   padding: '8px 12px',
-                  background: isCrit ? 'rgba(229, 72, 77, 0.08)' : 'rgba(245, 158, 11, 0.08)',
+                  background: isCrit ? 'rgba(255, 82, 82, 0.08)' : 'rgba(245, 158, 11, 0.08)',
                   border: `1px solid ${isCrit ? '#ef444444' : '#f59e0b44'}`,
                   borderRadius: 6,
                   flexWrap: 'wrap',
@@ -116,14 +115,14 @@ function ActiveAlerts({ state, onInvestigate, onPivot }) {
               >
                 <Badge tone={severityTone(a.status)}>{a.status}</Badge>
                 <b style={{ color: '#fff', fontSize: 12.5 }}>{a.alert_name}</b>
-                <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
+                <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
                   {a.chart}
                 </span>
-                <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
+                <span style={{ color: '#FFFFFF', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
                   {formatAlertValue(a.value, a.units)}
                 </span>
                 <span className="grow" />
-                <span style={{ color: '#8B93A0', fontSize: 12 }} title={formatDateTime(a.received_at)}>
+                <span style={{ color: '#B5B5B5', fontSize: 12 }} title={formatDateTime(a.received_at)}>
                   {formatRelative(a.received_at)}
                 </span>
                 <InvestigateBtn onInvestigate={onInvestigate} type="alert" id={a.id} existing={a.investigation_id} />
@@ -220,7 +219,6 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
   return (
     <>
       <Box
-        n={2}
         title="Events & anomaly timeline"
         controls={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -238,12 +236,12 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                 aria-label="Filter by severity"
                 className="in"
                 style={{
-                  background: '#0A0B0D',
-                  border: '1px solid #1B1F24',
+                  background: '#1E1E1E',
+                  border: '1px solid #2B2B2B',
                   borderRadius: 6,
                   padding: '2px 8px',
                   fontSize: 12,
-                  color: '#E8EAED',
+                  color: '#FFFFFF',
                   outline: 'none',
                   fontFamily: 'JetBrains Mono, monospace',
                 }}
@@ -267,9 +265,9 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
               className="btn sm"
               onClick={() => setRuleMatrixOpen(true)}
               style={{
-                background: '#14171B',
-                border: '1px solid #262B32',
-                color: '#C6FF00',
+                background: '#212121',
+                border: '1px solid #3C3C3C',
+                color: '#2196F3',
                 fontWeight: 600,
                 borderRadius: 4,
                 display: 'inline-flex',
@@ -291,9 +289,9 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
               onClick={() => handleExportEvents('stix')}
               disabled={exporting}
               style={{
-                background: '#14171B',
-                border: '1px solid #262B32',
-                color: '#8B93A0',
+                background: '#212121',
+                border: '1px solid #3C3C3C',
+                color: '#B5B5B5',
                 borderRadius: 4,
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -312,7 +310,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
               className="btn sm"
               onClick={() => handleExportEvents('json')}
               disabled={exporting}
-              style={{ background: '#14171B', border: '1px solid #262B32', color: '#8B93A0', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap' }}
+              style={{ background: '#212121', border: '1px solid #3C3C3C', color: '#B5B5B5', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap' }}
               title="The newest 100 alerts as JSON"
             >
               <FileDown size={12} aria-hidden="true" />
@@ -326,8 +324,8 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                 onClick={handleAcknowledgeSelected}
                 disabled={acknowledging}
                 style={{
-                  background: '#C6FF00',
-                  color: '#0A0B0D',
+                  background: '#2196F3',
+                  color: '#1E1E1E',
                   fontWeight: 600,
                   borderRadius: 4,
                   display: 'inline-flex',
@@ -348,10 +346,10 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
           <span
             style={{
               background: 'rgba(20, 23, 27, 0.8)',
-              border: '1px solid #262B32',
+              border: '1px solid #3C3C3C',
               borderRadius: 5,
               padding: '2px 8px',
-              color: '#4CC38A',
+              color: '#4CAF50',
               fontWeight: 600,
               fontSize: 12,
             }}
@@ -367,15 +365,15 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
           <div
             style={{
               background: 'rgba(6, 12, 8, 0.6)',
-              border: '1px solid #1D2126',
+              border: '1px solid #2A2A2A',
               borderRadius: 8,
               padding: '16px 18px',
-              color: '#8B93A0',
+              color: '#B5B5B5',
               fontSize: 12,
               lineHeight: 1.6,
             }}
           >
-            <div style={{ color: '#8B93A0', fontWeight: 600, marginBottom: 4 }}>
+            <div style={{ color: '#B5B5B5', fontWeight: 600, marginBottom: 4 }}>
               No events match current filter.
             </div>
             <div>
@@ -387,8 +385,8 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
           <div
             className="box-scroll"
             style={{
-              maxHeight: 'calc(100vh - 350px)',
-              border: '1px solid #1D2126',
+              maxHeight: 'calc(100vh - 230px)',
+              border: '1px solid #2A2A2A',
               borderRadius: 8,
               background: 'rgba(6, 12, 8, 0.6)',
               overflowY: 'auto',
@@ -444,13 +442,13 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                       )}
                       {e.acknowledged_at && <span title={`Acknowledged ${formatDateTime(e.acknowledged_at)}`} aria-label={`Acknowledged ${formatDateTime(e.acknowledged_at)}`} role="img"><Check size={14} strokeWidth={1.5} /></span>}
                     </td>
-                    <td style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }} title={formatRelative(e.occurred_at)}>
+                    <td style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }} title={formatRelative(e.occurred_at)}>
                       {formatDateTime(e.occurred_at)}
                     </td>
                     {scope === 'fleet' && (
                       <td
                         style={{
-                          color: '#4CC38A',
+                          color: '#FFFFFF',
                           fontWeight: 600,
                           cursor: onPivot ? 'pointer' : 'default',
                           textDecoration: onPivot ? 'underline' : 'none',
@@ -464,7 +462,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                     <td>
                       <span
                         style={{
-                          color: e.event_type === 'alert' ? '#F5A524' : '#c084fc',
+                          color: '#B5B5B5',
                           fontWeight: 600,
                           fontSize: 12,
                         }}
@@ -476,18 +474,18 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
                       {e.event_type === 'alert' ? (
                         <Badge tone={severityTone(e.severity)}>{e.severity}</Badge>
                       ) : (
-                        <Badge tone="purple">{Math.round(scoreToPercent(e.max_score) || 0)}%</Badge>
+                        <Badge tone="fg">{Math.round(scoreToPercent(e.max_score) || 0)}%</Badge>
                       )}
                     </td>
                     <td style={{ maxWidth: 560 }}>
                       {e.event_type === 'alert' ? (
                         <>
                           <b style={{ color: '#fff' }}>{e.alert_name}</b>{' '}
-                          <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{e.chart}</span>{' '}
-                          <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatAlertValue(e.value, e.units)}</span>
+                          <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace' }}>{e.chart}</span>{' '}
+                          <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatAlertValue(e.value, e.units)}</span>
                         </>
                       ) : (
-                        <span title={JSON.stringify(e.scores)} style={{ color: '#E8EAED' }}>
+                        <span title={JSON.stringify(e.scores)} style={{ color: '#FFFFFF' }}>
                           {(e.contexts || []).slice(0, 4).map((c) => `${c} ${e.scores && e.scores[c] !== undefined ? `(${Math.round(scoreToPercent(e.scores[c]))}%)` : ''}`).join(' · ')}
                           {(e.contexts || []).length > 4 ? ` +${e.contexts.length - 4}` : ''}
                         </span>
@@ -509,7 +507,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
             </table>
             {moreError && <ErrorLine>{moreError}</ErrorLine>}
             {hasMore && (
-              <div style={{ padding: '8px 12px', borderTop: '1px solid #1D2126' }}>
+              <div style={{ padding: '8px 12px', borderTop: '1px solid #2A2A2A' }}>
                 <button
                   className="btn primary sm"
                   onClick={loadMore}

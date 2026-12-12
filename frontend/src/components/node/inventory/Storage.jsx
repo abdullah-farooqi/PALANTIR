@@ -12,7 +12,7 @@ export function Storage({ latest, filter }) {
       key: 'mount',
       label: 'Mount point',
       render: (r) => (
-        <span style={{ color: '#4CC38A', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
+        <span style={{ color: '#4CAF50', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
           {r.mount}
         </span>
       ),
@@ -20,30 +20,30 @@ export function Storage({ latest, filter }) {
     {
       key: 'device',
       label: 'Device',
-      render: (r) => <span style={{ color: '#8B93A0', fontSize: 12 }}>{r.device}</span>,
+      render: (r) => <span style={{ color: '#B5B5B5', fontSize: 12 }}>{r.device}</span>,
     },
     {
       key: 'fs',
       label: 'Filesystem',
-      render: (r) => <span style={{ color: '#8B93A0', fontSize: 12 }}>{r.fs}</span>,
+      render: (r) => <span style={{ color: '#B5B5B5', fontSize: 12 }}>{r.fs}</span>,
     },
     {
       key: 'total',
       label: 'Total',
       num: true,
-      render: (r) => <span style={{ color: '#E8EAED' }}>{formatBytes(r.total)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF' }}>{formatBytes(r.total)}</span>,
     },
     {
       key: 'used',
       label: 'Used',
       num: true,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatBytes(r.used)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatBytes(r.used)}</span>,
     },
     {
       key: 'free',
       label: 'Free',
       num: true,
-      render: (r) => <span style={{ color: '#4CC38A' }}>{formatBytes(r.free)}</span>,
+      render: (r) => <span style={{ color: '#4CAF50' }}>{formatBytes(r.free)}</span>,
     },
     {
       key: 'pct',
@@ -54,7 +54,7 @@ export function Storage({ latest, filter }) {
           <span style={{ width: 90, display: 'inline-flex' }}>
             <Meter pct={r.pct} />
           </span>
-          <span style={{ color: r.pct >= 90 ? '#E5484D' : r.pct >= 75 ? '#F5A524' : '#4CC38A', fontWeight: 600, minWidth: '3em' }}>
+          <span style={{ color: r.pct >= 90 ? '#FF5252' : r.pct >= 75 ? '#FB8C00' : '#4CAF50', fontWeight: 600, minWidth: '3em' }}>
             {formatPercent(r.pct, 0)}
           </span>
         </span>
@@ -67,7 +67,7 @@ export function Storage({ latest, filter }) {
       key: 'device',
       label: 'Device',
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
+        <span style={{ color: '#FFFFFF', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
           {r.device}
         </span>
       ),
@@ -76,25 +76,25 @@ export function Storage({ latest, filter }) {
       key: 'read_bytes',
       label: 'Read bytes',
       num: true,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatBytes(r.read_bytes)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatBytes(r.read_bytes)}</span>,
     },
     {
       key: 'write_bytes',
       label: 'Written bytes',
       num: true,
-      render: (r) => <span style={{ color: '#F5A524', fontWeight: 600 }}>{formatBytes(r.write_bytes)}</span>,
+      render: (r) => <span style={{ color: '#FB8C00', fontWeight: 600 }}>{formatBytes(r.write_bytes)}</span>,
     },
     {
       key: 'read_count',
       label: 'Total reads',
       num: true,
-      render: (r) => <span style={{ color: '#E8EAED' }}>{formatCount(r.read_count)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF' }}>{formatCount(r.read_count)}</span>,
     },
     {
       key: 'write_count',
       label: 'Total writes',
       num: true,
-      render: (r) => <span style={{ color: '#E8EAED' }}>{formatCount(r.write_count)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF' }}>{formatCount(r.write_count)}</span>,
     },
   ];
 
@@ -102,19 +102,19 @@ export function Storage({ latest, filter }) {
 
   return (
     <>
-      <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 600, color: '#8B93A0', }}>
+      <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 600, color: '#B5B5B5', }}>
         Mounted filesystems
       </div>
       <DataTable columns={fsCols} rows={st.filesystems} rowKey={(r) => r.mount + r.device} filter={filter} />
 
-      <div style={{ margin: '18px 0 6px', fontSize: 12, fontWeight: 600, color: '#8B93A0', }}>
+      <div style={{ margin: '18px 0 6px', fontSize: 12, fontWeight: 600, color: '#B5B5B5', }}>
         Disk I/O telemetry (cumulative since boot)
       </div>
       <DataTable columns={ioCols} rows={st.diskIo} rowKey={(r) => r.device} filter={filter} initialSort={{ key: 'device', dir: 'asc' }} empty="no disk counters" />
 
       {st.raid && (
         <div style={{ marginTop: 16 }}>
-          <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 600, color: '#8B93A0' }}>
+          <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 600, color: '#B5B5B5' }}>
             SOFTWARE RAID: {st.raid.detected ? `${(st.raid.arrays || []).length} array(s) detected` : 'none detected'}
           </div>
           {st.raid.detected && <pre className="pre">{st.raid.mdstat_raw}</pre>}

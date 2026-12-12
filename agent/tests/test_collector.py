@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import time
@@ -16,6 +17,46 @@ import auth, canonical, common, samplers  # noqa: E402
 from collectors import connections, network, vms  # noqa: E402
 from collectors import logs as logs_collector  # noqa: E402
 from routes import actions, capture, telemetry  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def tokenless_collector_allowed_by_default(monkeypatch):
+    """Most tests call routes directly without a key. The refusal below is tested with this switched off."""
+    monkeypatch.setattr(agent_config, "ALLOW_ANONYMOUS_KILL", True)
+
+
+@pytest.fixture
+def strict(monkeypatch):
+    monkeypatch.setattr(agent_config, "ALLOW_ANONYMOUS_KILL", False)
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "")
+
+
+def test_a_collector_without_a_key_answers_nothing_unless_told_to(strict):
+    with pytest.raises(HTTPException) as error:
+        auth._guard(None)
+    assert error.value.status_code == 503
+    assert "PALANTIR_AGENT_TOKEN" in error.value.detail
+    with pytest.raises(HTTPException) as route_error:
+        telemetry.capabilities(None)
+    assert route_error.value.status_code == 503
+
+
+def test_a_collector_without_a_key_can_be_opened_on_purpose(strict, monkeypatch):
+    monkeypatch.setattr(agent_config, "ALLOW_ANONYMOUS_KILL", True)  # PALANTIR_ALLOW_ANON_KILL=1, the "anyone" install choice
+    auth._guard(None)
+
+
+def test_a_collector_with_a_key_refuses_a_wrong_or_missing_one(strict, monkeypatch):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "the-right-key")
+    for wrong in (None, "", "another-key"):
+        with pytest.raises(HTTPException) as error:
+            auth._guard(wrong)
+        assert error.value.status_code == 403
+    auth._guard("the-right-key")
+
+
+def test_the_health_probe_stays_open_without_a_key(strict):
+    assert telemetry.healthz()["status"] == "ok"
 
 
 def test_rootless_docker_socket_candidates_prioritize_invoking_host_user(monkeypatch, tmp_path):
@@ -519,3 +560,124 @@ def test_firewall_rules_are_read_without_nsenter_when_already_in_the_host_networ
 
 def test_a_category_is_reused_for_less_than_the_masters_fastest_poll():
     assert agent_config.CATEGORY_REFRESH_SECONDS <= 10
+
+
+# --- things a remote click must never be able to stop: the collector, the machine's own plumbing, PALANTIR itself --------
+
+class _Proc:
+    def __init__(self, name, ppid=500):
+        self._name, self._ppid = name, ppid
+
+    def name(self):
+        return self._name
+
+    def ppid(self):
+        return self._ppid
+
+
+@pytest.mark.parametrize("name,ppid", [("dockerd", 1), ("containerd", 1), ("sshd", 1)])
+def test_a_host_s_own_plumbing_is_refused_by_the_legacy_kill_route(monkeypatch, name, ppid):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    monkeypatch.setattr(psutil, "Process", lambda _pid: _Proc(name, ppid))
+    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("a protected process was signalled"))
+    with pytest.raises(HTTPException) as refused:
+        actions.kill_process(4321, "SIGTERM", "configured-token")
+    assert refused.value.status_code == 400 and "protected" in str(refused.value.detail).lower()
+
+
+def test_one_login_session_of_sshd_is_not_the_listener_and_can_be_ended(monkeypatch):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    monkeypatch.setattr(psutil, "Process", lambda _pid: _Proc("sshd", ppid=900))
+    sent = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    assert actions.kill_process(4321, "SIGTERM", "configured-token")["success"] is True and sent
+
+
+def test_the_collector_and_everything_above_it_cannot_be_killed(monkeypatch):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    ancestor = psutil.Process(os.getpid()).parents()[0].pid if psutil.Process(os.getpid()).parents() else None
+    if ancestor is None or ancestor <= 1:
+        pytest.skip("no ancestor above PID 1 here")
+    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("an ancestor was signalled"))
+    with pytest.raises(HTTPException) as refused:
+        actions.kill_process(ancestor, "SIGKILL", "configured-token")
+    assert refused.value.status_code == 400
+
+
+@pytest.mark.parametrize("name", ["/palantir-collector", "/palantir-backend", "/palantir-postgres"])
+@pytest.mark.parametrize("route", ["stop_container", "restart_container"])
+def test_palantir_s_own_containers_cannot_be_stopped_or_restarted_from_the_ui(monkeypatch, name, route):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    monkeypatch.setattr(agent_config.DOCKER_SOCKET.__class__, "exists", lambda self: True, raising=False)
+    monkeypatch.setattr(agent_config.DOCKER_SOCKET.__class__, "is_socket", lambda self: True, raising=False)
+    calls = []
+
+    def fake(_sock, path, timeout=3.0, method="GET"):
+        calls.append((method, path))
+        return (200, json.dumps({"Name": name}).encode()) if path.endswith("/json") else (204, b"")
+
+    monkeypatch.setattr(actions, "_unix_request", fake)
+    with pytest.raises(HTTPException) as refused:
+        getattr(actions, route)("abc123", 10, "configured-token")
+    assert refused.value.status_code == 400 and not [c for c in calls if c[0] == "POST"]
+
+
+def test_terminate_tree_never_takes_a_protected_descendant(monkeypatch):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    sent = []
+
+    class Process:
+        def __init__(self, pid, name="fixture-process", children=()):
+            self.pid, self._name, self._children = pid, name, list(children)
+
+        def name(self):
+            return self._name
+
+        def ppid(self):
+            return 1
+
+        def create_time(self):
+            return 1234.0
+
+        def cmdline(self):
+            return [self._name]
+
+        def children(self, recursive=False):
+            return self._children
+
+        def send_signal(self, value):
+            sent.append(self.pid)
+
+    for protected_name in ("dockerd", "sshd"):
+        child = Process(9001, protected_name)
+        table = {9000: Process(9000, children=[child]), 9001: child}
+        monkeypatch.setattr(psutil, "Process", table.__getitem__)
+        with pytest.raises(HTTPException) as refused:
+            actions.canonical_terminate_process(9000, {"tree": True}, "configured-token", None)
+        assert refused.value.status_code == 400 and sent == []
+
+
+@pytest.mark.parametrize("identifier", ["--help", "-c", ".", ".."])
+def test_container_and_vm_ids_cannot_be_options_or_dot_segments(monkeypatch, identifier):
+    monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
+    monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
+    monkeypatch.setattr(actions, "_local_hypervisor_vm", lambda _target: pytest.fail("reached the hypervisor CLI"))
+    monkeypatch.setattr(actions, "_unix_request", lambda *a, **k: pytest.fail("reached the Docker socket"))
+    monkeypatch.setattr(type(agent_config.DOCKER_SOCKET), "exists", lambda _p: True)
+    monkeypatch.setattr(type(agent_config.DOCKER_SOCKET), "is_socket", lambda _p: True)
+    calls = [
+        lambda: actions.stop_vm(identifier, False, "configured-token"),
+        lambda: actions.stop_container(identifier, 10, "configured-token"),
+        lambda: actions.start_container(identifier, "configured-token"),
+        lambda: actions.restart_container(identifier, 10, "configured-token"),
+        lambda: actions.get_container_logs(identifier, 10, "configured-token"),
+    ]
+    for call in calls:
+        with pytest.raises(HTTPException) as refused:
+            call()
+        assert refused.value.status_code == 400

@@ -69,11 +69,11 @@ function Evidence({ inv }) {
       {out.assessment && (
         <div
           style={{
-            background: 'rgba(76, 195, 138, 0.08)',
-            border: '1px solid #262B32',
+            background: 'rgba(76, 175, 80, 0.08)',
+            border: '1px solid #3C3C3C',
             borderRadius: 6,
             padding: '8px 12px',
-            color: '#8B93A0',
+            color: '#B5B5B5',
             fontSize: 12,
             marginBottom: 12,
             display: 'flex',
@@ -81,10 +81,10 @@ function Evidence({ inv }) {
             gap: 8,
           }}
         >
-          <span style={{ color: '#4CC38A', fontWeight: 600 }}>ASSESSMENT:</span>
+          <span style={{ color: '#4CAF50', fontWeight: 600 }}>ASSESSMENT:</span>
           <span style={{ color: '#fff', fontWeight: 600 }}>{out.assessment.result}</span>
           {out.assessment.root_cause_inferred === false && (
-            <span style={{ color: '#8B93A0' }}>— telemetry evidence captured, no automated root cause inferred</span>
+            <span style={{ color: '#B5B5B5' }}>— telemetry evidence captured, no automated root cause inferred</span>
           )}
         </div>
       )}
@@ -94,10 +94,10 @@ function Evidence({ inv }) {
         <div
           style={{
             background: 'rgba(245, 158, 11, 0.08)',
-            border: '1px solid #785215',
+            border: '1px solid #7A4A00',
             borderRadius: 6,
             padding: '8px 12px',
-            color: '#E8EAED',
+            color: '#FFFFFF',
             fontSize: 12,
             marginBottom: 14,
             display: 'flex',
@@ -106,12 +106,12 @@ function Evidence({ inv }) {
             flexWrap: 'wrap',
           }}
         >
-          <span style={{ color: '#F5A524', fontWeight: 600 }}>INCIDENT TRIGGER:</span>
+          <span style={{ color: '#FB8C00', fontWeight: 600 }}>INCIDENT TRIGGER:</span>
           <span>{out.trigger.type} #{out.trigger.id}</span>
           {out.trigger.alert_name && (
             <>
               <b style={{ color: '#fff' }}>{out.trigger.alert_name}</b>
-              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{out.trigger.chart}</span>
+              <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace' }}>{out.trigger.chart}</span>
             </>
           )}
           {out.trigger.severity && <Badge tone={severityTone(out.trigger.severity)}>{out.trigger.severity}</Badge>}
@@ -119,7 +119,7 @@ function Evidence({ inv }) {
       )}
 
       {/* Telemetry Evidence Grid */}
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 8 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', marginBottom: 8 }}>
         Telemetry evidence snapshot
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
@@ -134,7 +134,7 @@ function Evidence({ inv }) {
                 gap: 12,
                 padding: '7px 12px',
                 background: 'rgba(6, 12, 8, 0.5)',
-                border: '1px solid #1D2126',
+                border: '1px solid #2A2A2A',
                 borderRadius: 6,
                 flexWrap: 'wrap',
                 fontSize: 12,
@@ -142,7 +142,7 @@ function Evidence({ inv }) {
             >
               <span
                 style={{
-                  color: '#E8EAED',
+                  color: '#FFFFFF',
                   fontWeight: 600,
                   minWidth: 110,
                   fontFamily: 'JetBrains Mono, monospace',
@@ -159,22 +159,22 @@ function Evidence({ inv }) {
                         key={k}
                         style={{
                           background: 'rgba(255, 255, 255, 0.03)',
-                          border: '1px solid #1B1F24',
+                          border: '1px solid #2B2B2B',
                           padding: '2px 8px',
                           borderRadius: 5,
                           fontSize: 12,
                           fontFamily: 'JetBrains Mono, monospace',
                         }}
                       >
-                        <span style={{ color: '#8B93A0', marginRight: 4 }}>{formatted.label}:</span>
-                        <span style={{ color: '#4CC38A', fontWeight: 600 }}>
+                        <span style={{ color: '#B5B5B5', marginRight: 4 }}>{formatted.label}:</span>
+                        <span style={{ color: '#4CAF50', fontWeight: 600 }}>
                           {formatted.value}
                         </span>
                       </span>
                     );
                   })
                 ) : (
-                  <span style={{ color: '#8B93A0' }}>—</span>
+                  <span style={{ color: '#B5B5B5' }}>—</span>
                 )}
               </div>
             </div>
@@ -183,36 +183,36 @@ function Evidence({ inv }) {
       </div>
 
       {/* Active alerts during incident */}
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', marginBottom: 6 }}>
         CONCURRENT ACTIVE ALERTS ({(ev.active_alerts || []).length})
       </div>
       {(ev.active_alerts || []).length === 0 ? (
-        <div style={{ color: '#8B93A0', fontSize: 12, marginBottom: 14 }}>No other active alerts recorded during incident window.</div>
+        <div style={{ color: '#B5B5B5', fontSize: 12, marginBottom: 14 }}>No other active alerts recorded during incident window.</div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 14 }}>
           {(ev.active_alerts || []).map((a) => (
             <div key={a.id} className="row" style={{ gap: 8, fontSize: 12 }}>
               <Badge tone={severityTone(a.severity)}>{a.severity}</Badge>
               <b style={{ color: '#fff' }}>{a.alert_name}</b>
-              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{a.chart}</span>
+              <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace' }}>{a.chart}</span>
             </div>
           ))}
         </div>
       )}
 
       {/* Recent anomalies */}
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', marginBottom: 6 }}>
         RECENT ANOMALOUS CONTEXTS ({(ev.recent_anomalies || []).length})
       </div>
       {(ev.recent_anomalies || []).length === 0 ? (
-        <div style={{ color: '#8B93A0', fontSize: 12 }}>No recent anomaly events in evaluation baseline.</div>
+        <div style={{ color: '#B5B5B5', fontSize: 12 }}>No recent anomaly events in evaluation baseline.</div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           {(ev.recent_anomalies || []).map((a) => (
             <div key={a.id} className="row" style={{ gap: 8, fontSize: 12 }}>
-              <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace' }}>{formatDateTime(a.detected_at)}</span>
+              <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace' }}>{formatDateTime(a.detected_at)}</span>
               <Badge tone="purple">{Math.round(scoreToPercent(a.max_score))}%</Badge>
-              <span style={{ color: '#E8EAED' }}>{(a.contexts || []).join(', ')}</span>
+              <span style={{ color: '#FFFFFF' }}>{(a.contexts || []).join(', ')}</span>
             </div>
           ))}
         </div>
@@ -253,7 +253,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
     }
   }
 
-  const nodesList = (fleet && fleet.nodes) || [];
+  const nodesList = fleet?.data?.nodes || [];
   const getNodeName = (r) => {
     if (r.node_hostname) return r.node_hostname;
     const found = nodesList.find((n) => n.id === r.node_id);
@@ -265,13 +265,13 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
       key: 'id',
       label: 'ID',
       num: true,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>#{r.id}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>#{r.id}</span>,
     },
     ...(scope === 'fleet' ? [{
       key: 'host',
       label: 'Host',
       render: (r) => (
-        <span style={{ color: '#4CC38A', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
+        <span title={getNodeName(r)} style={{ display: 'inline-block', maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom', color: '#FFFFFF', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
           {getNodeName(r)}
         </span>
       ),
@@ -282,7 +282,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
       label: 'Trigger',
       value: (r) => describeTrigger(r),
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600 }}>
+        <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
           {describeTrigger(r)}
         </span>
       ),
@@ -292,7 +292,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
       label: 'Progress',
       num: true,
       render: (r) => (
-        <span style={{ color: r.progress >= 100 ? '#4CC38A' : '#F5A524', fontWeight: 600 }}>
+        <span style={{ color: r.progress >= 100 ? '#4CAF50' : '#FB8C00', fontWeight: 600 }}>
           {r.progress}%
         </span>
       ),
@@ -301,7 +301,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
       key: 'queued_at',
       label: 'Queued',
       render: (r) => (
-        <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
+        <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
           {formatRelative(r.queued_at)}
         </span>
       ),
@@ -335,7 +335,6 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
       <div className="two-col investigation-layout" style={{ alignItems: 'stretch' }}>
         {/* Left Box: Investigations List */}
         <Box
-          n={5}
           title="Investigations"
           hot
           controls={
@@ -344,12 +343,12 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                 aria-label="Filter investigations by status"
                 className="in"
                 style={{
-                  background: '#0A0B0D',
-                  border: '1px solid #1B1F24',
+                  background: '#1E1E1E',
+                  border: '1px solid #2B2B2B',
                   borderRadius: 6,
                   padding: '2px 8px',
                   fontSize: 12,
-                  color: '#E8EAED',
+                  color: '#FFFFFF',
                   outline: 'none',
                   fontFamily: 'JetBrains Mono, monospace',
                 }}
@@ -383,10 +382,10 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
             <span
               style={{
                 background: 'rgba(20, 23, 27, 0.8)',
-                border: '1px solid #262B32',
+                border: '1px solid #3C3C3C',
                 borderRadius: 5,
                 padding: '2px 8px',
-                color: '#4CC38A',
+                color: '#4CAF50',
                 fontWeight: 600,
                 fontSize: 12,
               }}
@@ -415,7 +414,6 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
 
         {/* Right Box: Selected Job Details */}
         <Box
-          n={null}
           title={current ? `INCIDENT INVESTIGATION #${current.id}` : 'JOB DETAILS'}
           right={current ? <Badge tone={statusTone(current.status)}>{current.status}</Badge> : ''}
         >
@@ -432,16 +430,16 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                   gap: 10,
                   marginBottom: 12,
                   background: 'rgba(6, 12, 8, 0.6)',
-                  border: '1px solid #1D2126',
+                  border: '1px solid #2A2A2A',
                   borderRadius: 8,
                   padding: '12px 14px',
                 }}
               >
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Target host</div>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Target host</div>
                   <div
                     style={{
-                      color: '#E8EAED',
+                      color: '#FFFFFF',
                       fontWeight: 600,
                       fontSize: 13,
                       marginTop: 2,
@@ -460,40 +458,40 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Host IP / endpoint</div>
-                  <div style={{ color: '#F5A524', fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Host IP / endpoint</div>
+                  <div style={{ color: '#FFFFFF', fontSize: 12, fontWeight: 600, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
                     {current.node_ip || (node && node.collector_url ? node.collector_url.replace(/^https?:\/\//, '').replace(/:\d+.*$/, '') : '—')}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Trigger</div>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Trigger</div>
                   <div style={{ color: '#fff', fontWeight: 600, fontSize: 13, marginTop: 2 }}>{describeTrigger(current)}</div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Job ID</div>
-                  <div style={{ color: '#E8EAED', fontSize: 12, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Job ID</div>
+                  <div style={{ color: '#FFFFFF', fontSize: 12, fontFamily: 'JetBrains Mono, monospace', marginTop: 2 }}>
                     {current.job_id ? current.job_id.slice(0, 16) + '…' : '—'}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Queued at</div>
-                  <div style={{ color: '#E8EAED', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.queued_at)}</div>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Queued at</div>
+                  <div style={{ color: '#FFFFFF', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.queued_at)}</div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Completed at</div>
-                  <div style={{ color: '#E8EAED', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.completed_at)}</div>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Completed at</div>
+                  <div style={{ color: '#FFFFFF', fontSize: 12, marginTop: 2 }}>{formatDateTime(current.completed_at)}</div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Queue delay</div>
-                  <div style={{ color: '#4CC38A', fontWeight: 600, fontSize: 12, marginTop: 2 }}>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Queue delay</div>
+                  <div style={{ color: '#4CAF50', fontWeight: 600, fontSize: 12, marginTop: 2 }}>
                     {current.queue_delay_ms === null || current.queue_delay_ms === undefined ? '—' : formatDuration(current.queue_delay_ms)}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: '#8B93A0', }}>Progress</div>
+                  <div style={{ fontSize: 12, color: '#B5B5B5', }}>Progress</div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
                     <div className="pbar" style={{ width: 80 }}>
-                      <i style={{ width: `${current.progress}%`, background: current.status === 'failed' ? 'var(--red)' : '#4CC38A' }} />
+                      <i style={{ width: `${current.progress}%`, background: current.status === 'failed' ? 'var(--red)' : '#4CAF50' }} />
                     </div>
                     <span style={{ color: '#fff', fontWeight: 600, fontSize: 12 }}>{current.progress}%</span>
                   </div>
@@ -502,7 +500,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
 
               {current.error_code && <ErrorLine>{current.error_code}: {current.error_message}</ErrorLine>}
               {current.summary && (
-                <div style={{ fontSize: 12.5, color: '#E8EAED', lineHeight: 1.5, margin: '8px 0' }}>
+                <div style={{ fontSize: 12.5, color: '#FFFFFF', lineHeight: 1.5, margin: '8px 0' }}>
                   {current.summary}
                 </div>
               )}
@@ -510,7 +508,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
 
               {current.raw_output && (
                 <details style={{ marginTop: 14 }}>
-                  <summary style={{ color: '#8B93A0', fontSize: 12, cursor: 'pointer', userSelect: 'none' }}>
+                  <summary style={{ color: '#B5B5B5', fontSize: 12, cursor: 'pointer', userSelect: 'none' }}>
                     ▸ View Raw JSON Evidence
                   </summary>
                   <pre className="pre" style={{ marginTop: 6, maxHeight: 250, fontSize: 12 }}>
@@ -522,14 +520,14 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
 
               {/* Bottom Right Actions */}
               {CAN_WRITE && (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 24, paddingTop: 14, borderTop: '1px solid #1D2126' }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 24, paddingTop: 14, borderTop: '1px solid #2A2A2A' }}>
                   <button
                     type="button"
                     onClick={() => setPendingDelete(current)}
                     className="btn-quiet-danger"
                     title="Permanently delete this investigation"
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FF5252" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <polyline points="3 6 5 6 21 6"/>
                       <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
                       <line x1="10" y1="11" x2="10" y2="17"/>

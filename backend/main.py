@@ -4,10 +4,14 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
 from sqlalchemy.exc import DataError
+from models.node import MonitoredNode
 from core.config import settings
-from core.api_auth import require_read
-from core.database import AsyncSessionLocal
+from core.api_auth import get_api_role, require_read
+from core.crypto import DataKeyMissing, encrypt_stored_host_keys
+from core.database import AsyncSessionLocal, get_sync_session
+from core.audit import audit_request
 from core.request_guards import guard_request
 from services.nodes import NodeService
 from api.v1.nodes import router as nodes_router
@@ -47,6 +51,7 @@ async def auto_register_local_node():
                     collector_url=collector_url,
                     os_type="linux",
                     session=session,
+                    agent_token=settings.AGENT_AUTH_TOKEN or None,  # this machine's own key, so it keeps working with the shared key off
                 )
                 logger.info(f"Auto-registered local host collector '{node.hostname}' (ID: {node.id})")
                 return
@@ -56,8 +61,42 @@ async def auto_register_local_node():
     logger.warning("Could not auto-register the local host collector within the timeout.")
 
 
+def protect_stored_host_keys():
+    """Encrypt host keys that were saved as plain text, once PALANTIR_DATA_KEY is set."""
+    try:
+        with get_sync_session() as session:
+            if not settings.PALANTIR_DATA_KEY:
+                logger.warning("PALANTIR_DATA_KEY is not set: host keys are stored in the database as plain text.")
+            else:
+                changed = encrypt_stored_host_keys(session)
+                if changed:
+                    logger.info("Encrypted %d stored host key(s).", changed)
+            session.execute(select(MonitoredNode.agent_token)).all()  # decrypts every stored key: proves the data key fits them
+    except DataKeyMissing as exc:
+        logger.critical("%s. Node routes answer 503 until PALANTIR_DATA_KEY is the key that encrypted them.", exc)
+    except Exception:  # a failure here must not stop the API; the keys simply stay as they were
+        logger.exception("Could not encrypt the stored host keys")
+
+
+async def warn_about_shared_key_hosts():
+    """One line at startup: how many hosts still answer to the shared key, and what to do about it."""
+    try:
+        async with AsyncSessionLocal() as session:
+            keyless = (await session.execute(
+                select(func.count()).select_from(MonitoredNode).where(MonitoredNode.agent_token.is_(None), MonitoredNode.active.is_(True))
+            )).scalar_one()
+    except Exception as exc:  # the database may still be starting; this is only a reminder
+        logger.debug("Could not count hosts on the shared key: %s", exc)
+        return
+    if keyless and settings.ALLOW_SHARED_AGENT_TOKEN:
+        logger.warning("%d active host(s) still use the shared AGENT_AUTH_TOKEN. Run host setup again on each, then set "
+                       "ALLOW_SHARED_AGENT_TOKEN=false (the node list shows which).", keyless)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(protect_stored_host_keys)
+    await warn_about_shared_key_hosts()
     # Trigger background auto-registration task on startup
     asyncio.create_task(auto_register_local_node())
     yield
@@ -70,6 +109,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+@app.exception_handler(DataKeyMissing)
+async def say_the_data_key_is_wrong(_request: Request, exc: DataKeyMissing) -> JSONResponse:
+    """A lost or wrong PALANTIR_DATA_KEY is an operator problem with one clear fix, not a crash."""
+    return JSONResponse(status_code=503, content={"detail": f"{exc}. Set PALANTIR_DATA_KEY to the key that encrypted them."})
+
+
 @app.exception_handler(DataError)
 async def refuse_values_the_database_cannot_hold(_request: Request, exc: DataError) -> JSONResponse:
     """A NUL byte or a number beyond the column's range is the caller's mistake, not a server fault."""
@@ -79,6 +124,8 @@ async def refuse_values_the_database_cannot_hold(_request: Request, exc: DataErr
 
 # Registered before CORS so that CORS stays outermost and also decorates rejections.
 app.middleware("http")(guard_request)
+# Registered after the guard, so it wraps it and also records what the guard refuses.
+app.middleware("http")(audit_request)
 
 # CORS configuration
 app.add_middleware(
@@ -93,6 +140,12 @@ app.add_middleware(
 @app.get("/healthz", tags=["Health"])
 async def healthz():
     return {"status": "ok", "app": settings.PROJECT_NAME}
+
+@app.get(f"{settings.API_V1_STR}/me", tags=["Health"], dependencies=[Depends(require_read)])
+async def whoami(role: str = Depends(get_api_role)):
+    """The role this request runs as, so the UI can leave out what it would be refused."""
+    return {"role": role}
+
 
 # Public API v1 routers
 app.include_router(nodes_router, prefix=settings.API_V1_STR)

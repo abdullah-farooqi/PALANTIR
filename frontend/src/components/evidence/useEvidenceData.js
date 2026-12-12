@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
 import { snapshotGroups, visibleRuns } from '../../lib/snapshots';
@@ -41,7 +41,8 @@ export function useEvidenceData(host, refreshMs) {
 }
 
 // One of the paged lists (flows, sessions, artifacts, indicators, CVE matches) with its own search and filter.
-export function useRunCollection({ investigationId, run, name, refreshMs, active }) {
+// `types`: for a grouped view of the artifacts list, the types that belong to it (comma separated); a chip narrows within them.
+export function useRunCollection({ investigationId, run, name, refreshMs, active, types = '', defaultFilter = '' }) {
   const [searchText, setSearchText] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
@@ -50,24 +51,27 @@ export function useRunCollection({ investigationId, run, name, refreshMs, active
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState('');
 
+  // The filter a view opens on (e.g. the threats of an indicator list); read when the view or analysis changes, not on every render.
+  const openOn = useRef(defaultFilter);
+  openOn.current = defaultFilter;
   useEffect(() => {
-    setSearchText(''); setQuery(''); setFilter(''); setExtraPage(null); setSelectedRecord(null); setLoadError('');
-  }, [investigationId, run?.run_id, name]);
+    setSearchText(''); setQuery(''); setFilter(openOn.current); setExtraPage(null); setSelectedRecord(null); setLoadError('');
+  }, [investigationId, run?.run_id, name, types, defaultFilter]);
   useEffect(() => { setExtraPage(null); setSelectedRecord(null); }, [query, filter]);
 
   const params = useMemo(() => {
     const next = { limit: 50, q: query };
     if (name === 'flows' && filter) next.protocol = filter;
     if (name === 'sessions' && filter.startsWith('confidence:')) next.confidence = filter.slice(11);
-    if (name === 'artifacts' && filter) next.artifact_type = filter;
+    if (name === 'artifacts' && (filter || types)) next.artifact_type = filter || types;
     if (name === 'iocs') {
       if (filter === 'allowlisted') next.is_allowlisted = true;
-      if (filter === 'threats') next.is_allowlisted = false;
+      if (filter === 'threats') next.threat_match = true;
       if (filter.startsWith('type:')) next.ioc_type = filter.slice(5);
     }
     if ((name === 'cve_matches' || name === 'detections') && filter) next.severity = filter;
     return next;
-  }, [name, query, filter]);
+  }, [name, query, filter, types]);
 
   const enabled = Boolean(active && run && name);
   const state = usePolling(

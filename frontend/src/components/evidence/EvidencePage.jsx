@@ -12,6 +12,8 @@ import HostPicker from './HostPicker';
 // whoever asked for them; alerts and anomalies open investigations that point at the same evidence.
 export default function EvidencePage({ nodeId, fromHost = false, onOpenHost, onBack, onOpenInvestigations, refreshMs, onPivot }) {
   const nodes = usePolling(() => api.listNodes(), [], 0, true);
+  // Which hosts have anything on file, and how bad. If this fails the picker simply shows no evidence line; it never guesses.
+  const summary = usePolling(() => api.getHostsEvidenceSummary(), [], 30000, !fromHost);
   const hosts = (Array.isArray(nodes.data) ? nodes.data : nodes.data?.items || []).filter((host) => host.active && host.collector_url);
   // A shared link opens that host and tab; choosing a host here updates the address, so Back and refresh work.
   const [hash, setHash] = useHashRoute();
@@ -49,7 +51,7 @@ export default function EvidencePage({ nodeId, fromHost = false, onOpenHost, onB
         onOpenHost={onOpenHost}
         onOpenInvestigations={onOpenInvestigations}
         // Opened from a host's own tab, the host is already chosen; from the sidebar the page offers every host.
-        picker={fromHost ? null : <HostPicker current={selected} hosts={hosts} onSelect={choose} />}
+        picker={fromHost ? null : <HostPicker current={selected} hosts={hosts} summary={Array.isArray(summary.data) ? summary.data : null} onSelect={choose} />}
       />
     </div>
   );

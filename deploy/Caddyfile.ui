@@ -8,6 +8,15 @@
 
 :8080 {
 	route {
+		header {
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+			# Report-only first: it shows what a strict policy would block without breaking the page.
+			Content-Security-Policy-Report-Only "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		}
+
 		# DNS rebinding: a hostile site resolving to 127.0.0.1 sends its own Host.
 		@foreign_host not host localhost 127.0.0.1 ::1
 		respond @foreign_host "Forbidden host" 403

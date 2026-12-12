@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 import httpx
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from core.security import validate_collector_url
+from core.config import settings
+from core.security import ensure_collector_host_allowed, validate_collector_url
 from integrations.agent.client import AgentCollectorClient
 from models.node import MonitoredNode
 from models.alert import AlertEvent
@@ -28,6 +29,8 @@ def _why_unreachable(exc: Exception) -> str:
         code = cause.response.status_code
         if code in (401, 403):
             return "the collector refused the key"
+        if code == 503:
+            return "the collector has no key set (run host setup again on that host)"
         return f"the address answered with HTTP {code}"
     if isinstance(cause, httpx.TimeoutException):
         return "no answer in time (a firewall may be blocking the port, or the address is wrong)"
@@ -64,6 +67,15 @@ class NodeService:
         if not collector_url:
             raise ValueError("collector_url is required")
         collector_url = validate_collector_url(collector_url)
+        if enroll_only and not agent_token:
+            # The enroll token is on every host and the address is the caller's choice: without a key of its own the
+            # master would call that address with the shared key and hand it over.
+            raise EnrollmentDenied(
+                "The enroll token needs this host's own key. Run host setup again without PALANTIR_AGENT_TOKEN so the host makes one."
+            )
+        if not agent_token and not settings.ALLOW_SHARED_AGENT_TOKEN:
+            raise ValueError("This host needs a key of its own: run host setup on it again, or give its key (the shared key is turned off).")
+        await ensure_collector_host_allowed(collector_url)
         os_type = os_type.strip().lower() if os_type else "linux"
 
         try:

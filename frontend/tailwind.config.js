@@ -5,40 +5,40 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: '#0A0B0D',
+        ink: '#1E1E1E',
         surface: {
-          DEFAULT: '#14171B',
-          raised: '#1B1F24',
-          overlay: '#21262D',
+          DEFAULT: '#212121',
+          raised: '#2B2B2B',
+          overlay: '#353535',
         },
         border: {
-          DEFAULT: '#262B32',
-          subtle: '#1D2126',
-          active: '#3D444F',
+          DEFAULT: '#3C3C3C',
+          subtle: '#2A2A2A',
+          active: '#4D4D4D',
         },
         fg: {
-          DEFAULT: '#E8EAED',
-          muted: '#8B93A0',
-          dim: '#8B93A0',
+          DEFAULT: '#FFFFFF',
+          muted: '#B5B5B5',
+          dim: '#B5B5B5',
         },
         lime: {
-          DEFAULT: '#C6FF00',
-          hover: '#D8FF4D',
-          pressed: '#A8DB00',
-          contrast: '#0A0B0D',
+          DEFAULT: '#2196F3',
+          hover: '#42A5F5',
+          pressed: '#1976D2',
+          contrast: '#1E1E1E',
         },
         alert: {
           crit: {
-            DEFAULT: '#E5484D',
-            text: '#FFA4A7',
-            bg: 'rgba(229, 72, 77, 0.12)',
-            border: 'rgba(229, 72, 77, 0.40)',
+            DEFAULT: '#FF5252',
+            text: '#FF8A80',
+            bg: 'rgba(255, 82, 82, 0.12)',
+            border: 'rgba(255, 82, 82, 0.40)',
           },
           med: {
-            DEFAULT: '#F5A524',
-            text: '#FFD485',
-            bg: 'rgba(245, 165, 36, 0.12)',
-            border: 'rgba(245, 165, 36, 0.40)',
+            DEFAULT: '#FB8C00',
+            text: '#FFB74D',
+            bg: 'rgba(251, 140, 0, 0.12)',
+            border: 'rgba(251, 140, 0, 0.40)',
           },
         },
       },
@@ -47,8 +47,8 @@ export default {
         mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
       boxShadow: {
-        'lime-glow': '0 0 14px rgba(198, 255, 0, 0.35)',
-        'focus-ring': '0 0 0 2px #0A0B0D, 0 0 0 4px #C6FF00',
+        'lime-glow': '0 0 14px rgba(33, 150, 243, 0.35)',
+        'focus-ring': '0 0 0 2px #1E1E1E, 0 0 0 4px #2196F3',
       },
       borderRadius: {
         instrument: '4px',

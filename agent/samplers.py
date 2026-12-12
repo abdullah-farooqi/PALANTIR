@@ -166,7 +166,8 @@ class _CpuSampler:
     def since(self, since: float, limit: int) -> list[dict[str, Any]]:
         with self._lock:
             fresh = [sample for sample in self._samples if sample["t"] > since]
-        return [{"t": sample["t"], "cpu_pct": sample["cpu_pct"]} for sample in fresh[-limit:]]
+        # `times` is the user/system/iowait/steal split of the same second, so a chart can stack the total.
+        return [{"t": sample["t"], "cpu_pct": sample["cpu_pct"], "times": sample["times"]} for sample in fresh[-limit:]]
 
 
 class _RateSampler:

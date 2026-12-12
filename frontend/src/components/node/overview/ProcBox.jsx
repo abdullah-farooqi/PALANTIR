@@ -29,28 +29,28 @@ const renderStateBadge = (stateStr) => {
 
   if (first === 'R') {
     return (
-      <span className="badge" style={{ background: 'rgba(139, 147, 160, 0.15)', borderColor: '#E8EAED', color: '#E8EAED', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
+      <span className="badge" style={{ background: 'rgba(181, 181, 181, 0.15)', borderColor: '#FFFFFF', color: '#FFFFFF', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
         R
       </span>
     );
   }
   if (first === 'S') {
     return (
-      <span className="badge" style={{ background: 'rgba(76, 195, 138, 0.12)', borderColor: '#15803d', color: '#4CC38A', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
+      <span className="badge" style={{ background: 'rgba(76, 175, 80, 0.12)', borderColor: '#2E7D32', color: '#4CAF50', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
         S
       </span>
     );
   }
   if (first === 'Z') {
     return (
-      <span className="badge" style={{ background: 'rgba(229, 72, 77, 0.2)', borderColor: '#E5484D', color: '#E5484D', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
+      <span className="badge" style={{ background: 'rgba(255, 82, 82, 0.2)', borderColor: '#FF5252', color: '#FF5252', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
         Z
       </span>
     );
   }
   if (first === 'D' || first === 'T' || first === 'I') {
     return (
-      <span className="badge" style={{ background: 'rgba(229, 192, 123, 0.15)', borderColor: '#F5A524', color: '#F5A524', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
+      <span className="badge" style={{ background: 'rgba(229, 192, 123, 0.15)', borderColor: '#FB8C00', color: '#FB8C00', fontWeight: 600, padding: '1px 5px', borderRadius: 4 }}>
         {first}
       </span>
     );
@@ -128,14 +128,14 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
               })}
               aria-label={`${r.collapsed ? 'Expand' : 'Collapse'} ${r.name} (${r.childCount} child processes)`}
               aria-expanded={!r.collapsed}
-              style={{ cursor: 'pointer', color: '#8B93A0', width: 12, display: 'inline-flex' }}
+              style={{ cursor: 'pointer', color: '#B5B5B5', width: 12, display: 'inline-flex' }}
             >
               {r.collapsed ? <ChevronRight size={12} strokeWidth={1.5} /> : <ChevronDown size={12} strokeWidth={1.5} />}
             </span>
           ) : (
             <span style={{ width: 12, display: 'inline-flex' }} />
           )}
-          <span style={{ fontWeight: 600, color: '#E8EAED' }} title={r.command || r.name}>{r.name}</span>
+          <span style={{ fontWeight: 600, color: '#FFFFFF' }} title={r.command || r.name}>{r.name}</span>
           {r.collapsed && <span className="tone-dim" style={{ fontSize: 12 }}>(+{r.childCount})</span>}
         </div>
       ),
@@ -145,7 +145,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
       label: 'PID',
       sortable: false,
       value: (r) => r.pid,
-      render: (r) => <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{r.pid}</span>,
+      render: (r) => <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{r.pid}</span>,
     },
     {
       key: 'cpu',
@@ -153,7 +153,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
       num: true,
       sortable: false,
       value: (r) => r.cpu,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{cpuText(r.cpu)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{cpuText(r.cpu)}</span>,
     },
     {
       key: 'rss',
@@ -161,7 +161,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
       num: true,
       sortable: false,
       value: (r) => r.rss,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatBytes(r.rss)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatBytes(r.rss)}</span>,
     },
     {
       key: 'user',
@@ -169,7 +169,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
       sortable: false,
       value: (r) => mapUsername(r.user),
       render: (r) => (
-        <span style={{ color: r.elevated ? '#F5A524' : '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }} title={r.elevated ? 'Runs as root (elevated)' : undefined}>
+        <span style={{ color: r.elevated ? '#FB8C00' : '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }} title={r.elevated ? 'Runs as root (elevated)' : undefined}>
           {mapUsername(r.user)}
         </span>
       ),
@@ -194,7 +194,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
       label: 'PID',
       num: false,
       value: (r) => r.pid,
-      render: (r) => <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{r.pid}</span>,
+      render: (r) => <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{r.pid}</span>,
     },
     {
       key: 'name',
@@ -204,7 +204,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
         <span
           style={{
             fontWeight: 600,
-            color: '#E8EAED',
+            color: '#FFFFFF',
             display: 'inline-block',
             maxWidth: 180,
             overflow: 'hidden',
@@ -221,28 +221,28 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
       key: 'user',
       label: 'User',
       value: (r) => mapUsername(r.user),
-      render: (r) => <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{mapUsername(r.user)}</span>,
+      render: (r) => <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{mapUsername(r.user)}</span>,
     },
     {
       key: 'threads',
       label: 'Threads',
       num: true,
       value: (r) => r.threads,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{r.threads ?? '—'}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{r.threads ?? '—'}</span>,
     },
     {
       key: 'rss',
       label: 'Mem',
       num: true,
       value: (r) => r.rss,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatBytes(r.rss)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatBytes(r.rss)}</span>,
     },
     {
       key: 'cpu',
       label: 'CPU %',
       num: true,
       value: (r) => r.cpu,
-      render: (r) => <span style={{ color: '#E8EAED', fontWeight: 600 }}>{cpuText(r.cpu)}</span>,
+      render: (r) => <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{cpuText(r.cpu)}</span>,
     },
     {
       key: 'status',
@@ -279,7 +279,6 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
 
   return (
     <Box
-      n={5}
       title="Process table"
       controls={
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -295,12 +294,12 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
             className="in"
             style={{
               width: 140,
-              background: '#0A0B0D',
-              border: '1px solid #1B1F24',
+              background: '#1E1E1E',
+              border: '1px solid #2B2B2B',
               borderRadius: 6,
               padding: '2px 8px',
               fontSize: 12,
-              color: '#E8EAED',
+              color: '#FFFFFF',
               outline: 'none',
               fontFamily: 'JetBrains Mono, monospace',
             }}
@@ -316,25 +315,25 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
           <span
             style={{
               background: 'rgba(20, 23, 27, 0.8)',
-              border: '1px solid #262B32',
+              border: '1px solid #3C3C3C',
               borderRadius: 4,
               padding: '1px 7px',
               fontSize: 12,
               fontWeight: 600,
-              color: '#4CC38A',
+              color: '#4CAF50',
             }}
           >
             Tasks: {displayRows.length}/{totalProcCount}
           </span>
           <span
             style={{
-              background: oomKillsCount > 0 ? 'rgba(229, 72, 77, 0.15)' : 'rgba(16, 18, 21, 0.6)',
-              border: oomKillsCount > 0 ? '1px solid #E5484D' : '1px solid #21262D',
+              background: oomKillsCount > 0 ? 'rgba(255, 82, 82, 0.15)' : 'rgba(16, 18, 21, 0.6)',
+              border: oomKillsCount > 0 ? '1px solid #FF5252' : '1px solid #353535',
               borderRadius: 4,
               padding: '1px 7px',
               fontSize: 12,
               fontWeight: 600,
-              color: oomKillsCount > 0 ? '#E5484D' : '#8B93A0',
+              color: oomKillsCount > 0 ? '#FF5252' : '#B5B5B5',
             }}
           >
             OOM Kills: {oomKillsCount}
@@ -348,7 +347,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
         style={{
           flex: 1,
           maxHeight: 540,
-          border: '1px solid #1D2126',
+          border: '1px solid #2A2A2A',
           borderRadius: 8,
           background: 'rgba(6, 12, 8, 0.6)',
           overflowY: 'auto',

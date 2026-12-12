@@ -12,7 +12,7 @@ export function Services({ latest, filter }) {
       key: 'unit',
       label: 'Unit',
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
+        <span style={{ color: '#FFFFFF', fontWeight: 600, fontFamily: 'JetBrains Mono, monospace' }}>
           {r.unit}
         </span>
       ),
@@ -31,30 +31,30 @@ export function Services({ latest, filter }) {
     {
       key: 'load',
       label: 'Load',
-      render: (r) => <span style={{ color: '#8B93A0', fontSize: 12 }}>{r.load}</span>,
+      render: (r) => <span style={{ color: '#B5B5B5', fontSize: 12 }}>{r.load}</span>,
     },
     {
       key: 'description',
       label: 'Description',
-      render: (r) => <span style={{ color: '#8B93A0', fontSize: 12 }}>{r.description || '—'}</span>,
+      render: (r) => <span style={{ color: '#B5B5B5', fontSize: 12 }}>{r.description || '—'}</span>,
     },
   ];
 
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, fontSize: 12 }}>
-        <span style={{ background: '#0D0E10', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8B93A0', fontWeight: 600 }}>
+        <span style={{ background: '#12110D', border: '1px solid #2B2B2B', padding: '2px 8px', borderRadius: 5, color: '#B5B5B5', fontWeight: 600 }}>
           {rows.length} Total Units
         </span>
-        <span style={{ background: 'rgba(76, 195, 138, 0.12)', border: '1px solid #3D444F', padding: '2px 8px', borderRadius: 5, color: '#4CC38A', fontWeight: 600 }}>
+        <span style={{ background: 'rgba(76, 175, 80, 0.12)', border: '1px solid #4D4D4D', padding: '2px 8px', borderRadius: 5, color: '#4CAF50', fontWeight: 600 }}>
           {active} Active
         </span>
         {failed > 0 ? (
-          <span style={{ background: 'rgba(229, 72, 77, 0.15)', border: '1px solid #E5484D', padding: '2px 8px', borderRadius: 5, color: '#E5484D', fontWeight: 600 }}>
+          <span style={{ background: 'rgba(255, 82, 82, 0.15)', border: '1px solid #FF5252', padding: '2px 8px', borderRadius: 5, color: '#FF5252', fontWeight: 600 }}>
             {failed} Failed
           </span>
         ) : (
-          <span style={{ background: '#0D0E10', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8B93A0' }}>
+          <span style={{ background: '#12110D', border: '1px solid #2B2B2B', padding: '2px 8px', borderRadius: 5, color: '#B5B5B5' }}>
             0 Failed
           </span>
         )}

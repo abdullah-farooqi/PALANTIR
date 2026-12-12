@@ -8,7 +8,7 @@ import { LocalTrafficToggle, Pager, SearchBox } from './tableControls';
 
 const LIMIT = 100;
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
-const DIM = { color: '#8B93A0', fontSize: 12 };
+const DIM = { color: '#B5B5B5', fontSize: 12 };
 
 export default function Connections({ investigationId, runId, refreshMs, initialProblemsOnly = false, onPivot }) {
   const [problemsOnly, setProblemsOnly] = useState(initialProblemsOnly);
@@ -25,7 +25,7 @@ export default function Connections({ investigationId, runId, refreshMs, initial
   const data = state.data;
   const items = data?.items || [];
   const ip = (value) => (
-    <button type="button" onClick={() => onPivot?.(value, 'IPv4')} disabled={!onPivot} style={{ background: 'transparent', border: 0, padding: 0, color: onPivot ? '#C6FF00' : 'inherit', cursor: onPivot ? 'pointer' : 'default', font: 'inherit' }}>
+    <button type="button" onClick={() => onPivot?.(value, 'IPv4')} disabled={!onPivot} style={{ background: 'transparent', border: 0, padding: 0, color: onPivot ? '#2196F3' : 'inherit', cursor: onPivot ? 'pointer' : 'default', font: 'inherit' }}>
       {value}
     </button>
   );
@@ -57,7 +57,7 @@ export default function Connections({ investigationId, runId, refreshMs, initial
                   <div style={DIM}>{row.protocol.toUpperCase()} {serviceName(row.server_port)}</div>
                 </td>
                 <td><strong style={{ color: '#FFFFFF' }}>{formatNumber(row.connections, 0)}</strong> <span style={DIM}>{formatNumber(row.packets, 0)} packets</span></td>
-                <td style={{ whiteSpace: 'nowrap' }}>↑ {formatBytes(row.bytes_sent)} <span style={{ color: '#8B93A0' }}>↓ {formatBytes(row.bytes_received)}</span></td>
+                <td style={{ whiteSpace: 'nowrap' }}>↑ {formatBytes(row.bytes_sent)} <span style={{ color: '#B5B5B5' }}>↓ {formatBytes(row.bytes_received)}</span></td>
                 <td>
                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                     {row.unanswered > 0 && <Badge tone="yellow">{row.unanswered} no reply</Badge>}

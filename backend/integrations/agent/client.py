@@ -9,6 +9,7 @@ from urllib.parse import quote
 import httpx
 
 from core.config import settings
+from core.security import ensure_collector_host_allowed
 
 _PCAP_FILE_ID = re.compile(r"^capture_\d{8}T\d{6}Z_[0-9a-f]{12}\.pcap\d*$")
 
@@ -54,7 +55,7 @@ class AgentCollectorClient:
         self.timeout = timeout
 
     def _headers(self) -> dict[str, str]:
-        token = self.token or settings.AGENT_AUTH_TOKEN
+        token = self.token or (settings.AGENT_AUTH_TOKEN if settings.ALLOW_SHARED_AGENT_TOKEN else "")
         if token:
             return {"X-PALANTIR-Agent-Token": token}
         return {}
@@ -70,6 +71,7 @@ class AgentCollectorClient:
         timeout: float | None = None,
     ) -> dict[str, Any]:
         try:
+            await ensure_collector_host_allowed(self.base_url)
             async with httpx.AsyncClient(timeout=timeout or self.timeout, verify=settings.AGENT_CA_FILE or True) as client:
                 response = await client.get(
                     f"{self.base_url}{path}", params=params, headers=self._headers()
@@ -92,6 +94,7 @@ class AgentCollectorClient:
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         try:
+            await ensure_collector_host_allowed(self.base_url)
             async with httpx.AsyncClient(timeout=timeout or self.timeout, verify=settings.AGENT_CA_FILE or True) as client:
                 response = await client.post(
                     f"{self.base_url}{path}", params=params, json=json_body, headers=self._headers()
@@ -222,6 +225,9 @@ class AgentCollectorClient:
     async def set_pcap_history(self, history_seconds: int, max_total_mb: int) -> dict[str, Any]:
         return await self._post("/api/v1/capture/settings", json_body={"history_seconds": history_seconds, "max_total_mb": max_total_mb})
 
+    async def set_pcap_filter(self, expression: str) -> dict[str, Any]:
+        return await self._post("/api/v1/capture/filter", json_body={"filter": expression})
+
     async def start_pcap_capture(self) -> dict[str, Any]:
         return await self._post("/api/v1/capture/start")
 
@@ -266,6 +272,7 @@ class AgentCollectorClient:
         content_type = "application/octet-stream"
         last_error: Exception | None = None
         try:
+            await ensure_collector_host_allowed(self.base_url)
             async with httpx.AsyncClient(timeout=transfer_timeout, verify=settings.AGENT_CA_FILE or True) as client:
                 for index, url in enumerate(paths):
                     try:

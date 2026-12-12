@@ -1,0 +1,56 @@
+# TLS front door for hosts that register themselves (compose profile "edge"). The API stays on loopback.
+# No SSO and no UI: it forwards only enrollment, the signed address report and a health probe, and it serves the
+# certificate authority's public certificate so a host can be told to trust it by fingerprint.
+{
+	admin off
+	https_port {$PALANTIR_EDGE_PORT}
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni {$PALANTIR_EDGE_HOST}  # hosts that dial an IP send no server name
+}
+
+{$PALANTIR_EDGE_HOST} {
+	tls internal
+
+	@ca path /palantir-ca.crt
+	handle @ca {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		file_server
+	}
+
+	# The backend limits this token to create-only POST /api/v1/nodes.
+	@enroll {
+		path /api/v1/nodes /api/v1/nodes/
+		method POST
+		header Authorization "Bearer {$PALANTIR_API_ENROLL_TOKEN}"
+	}
+	handle @enroll {
+		reverse_proxy backend:8000 {
+			header_up -X-Palantir-Actor
+		}
+	}
+
+	# Signed with the host's key; the backend checks the signature.
+	@heartbeat {
+		path /api/v1/nodes/heartbeat
+		method POST
+	}
+	handle @heartbeat {
+		reverse_proxy backend:8000 {
+			header_up -Authorization
+			header_up -X-Palantir-Actor
+		}
+	}
+
+	handle /healthz {
+		reverse_proxy backend:8000 {
+			header_up -Authorization
+			header_up -X-Palantir-Actor
+		}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

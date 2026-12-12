@@ -11,7 +11,24 @@ from models.metric import MetricSnapshot
 from services.nodes import NodeService
 
 router = APIRouter(prefix="/nodes/{node_id}/metrics", tags=["Metrics"])
-SERIES_FIELDS = ("cpu_pct", "ram_used_mb", "ram_total_mb", "load_avg", "swap_used_mb")
+# Every value a chart can ask for. Without `fields` a series carries only the original five, as before.
+SERIES_FIELDS = (
+    "cpu_pct", "ram_used_mb", "ram_total_mb", "load_avg", "swap_used_mb",
+    "cpu_user_pct", "cpu_system_pct", "cpu_iowait_pct", "cpu_steal_pct", "ram_cached_mb",
+    "net_rx_bps", "net_tx_bps", "disk_read_bps", "disk_write_bps", "disk_busy_pct",
+)
+DEFAULT_SERIES_FIELDS = SERIES_FIELDS[:5]
+
+
+def requested_fields(fields: Optional[str]) -> tuple:
+    """The series fields a request names (comma separated), or the original five. Unknown names are a 400."""
+    if not fields:
+        return DEFAULT_SERIES_FIELDS
+    names = [name.strip() for name in fields.split(",") if name.strip()]
+    unknown = [name for name in names if name not in SERIES_FIELDS]
+    if unknown or not names:
+        raise HTTPException(status_code=400, detail=f"Unknown series field: {', '.join(unknown) or fields}")
+    return tuple(name for name in SERIES_FIELDS if name in names)
 VALID_SOURCES = {"palantir-agent"}
 
 
@@ -146,11 +163,14 @@ async def get_metric_series(
     bucket_seconds: Optional[int] = Query(default=None, ge=10, le=86400),
     kind: str = Query(default="all", pattern="^(all|full|samples)$",
                       description="full = regular snapshots only, samples = per-second CPU rows only"),
+    fields: Optional[str] = Query(default=None, max_length=300,
+                                  description="Comma separated series fields; default is cpu, ram, load and swap"),
     session: AsyncSession = Depends(get_session),
 ) -> Dict[str, Any]:
     valid_categories = {"network", "system", "storage", "services", "processes", "connections", "containers", "vms"}
     if category not in valid_categories:
         raise HTTPException(status_code=400, detail="Unknown metric category")
+    series_fields = requested_fields(fields)
     if source is not None and source not in VALID_SOURCES:
         raise HTTPException(status_code=400, detail="Unknown metric source")
     node = await NodeService.get_node(node_id, session)
@@ -215,7 +235,7 @@ async def get_metric_series(
                     "collected_at": snapshot.collected_at.isoformat(),
                     "collection_status": "available",
                     "data": data,
-                    "metrics": {field: getattr(snapshot, field) for field in SERIES_FIELDS
+                    "metrics": {field: getattr(snapshot, field) for field in series_fields
                                 if getattr(snapshot, field) is not None},
                 })
             next_cursor = None
@@ -241,7 +261,7 @@ async def get_metric_series(
                 func.count(MetricSnapshot.id).label("sample_count"),
                 *[
                     aggregate.label(f"{field}_{aggregate_name}")
-                    for field in SERIES_FIELDS
+                    for field in series_fields
                     for aggregate_name, aggregate in (
                         ("avg", func.avg(getattr(MetricSnapshot, field))),
                         ("min", func.min(getattr(MetricSnapshot, field))),
@@ -262,7 +282,7 @@ async def get_metric_series(
             items = []
             for row in rows:
                 values = {}
-                for field in SERIES_FIELDS:
+                for field in series_fields:
                     field_values = {
                         key: row[f"{field}_{key}"]
                         for key in ("avg", "min", "max")
@@ -285,7 +305,7 @@ async def get_metric_series(
                 last = rows[-1]
                 next_cursor = encode_cursor({"bucket_at": last["bucket_at"].isoformat(), "source": last["source_name"]})
             aggregation = {"method": "time_bucket", "bucket_seconds": bucket_seconds,
-                           "fields": list(SERIES_FIELDS), "grouped_by": ["source"]}
+                           "fields": list(series_fields), "grouped_by": ["source"]}
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "Cursor is invalid") from exc
 

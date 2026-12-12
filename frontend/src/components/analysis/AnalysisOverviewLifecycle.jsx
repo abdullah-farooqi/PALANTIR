@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Copy, Play, ShieldAlert } from 'lucide-react';
 import { PIPELINE_STEPS } from '../../lib/analysis';
 
-const PANEL = { background: '#0D0E10', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
+const PANEL = { background: '#12110D', border: '1px solid #3C3C3C', borderRadius: 8, padding: 16 };
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
 
 export default function AnalysisOverviewLifecycle({
@@ -34,10 +34,10 @@ export default function AnalysisOverviewLifecycle({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div role="alert" style={{ background: 'rgba(147, 0, 10, 0.18)', border: '1px solid #E5484D', borderRadius: 6, padding: 14, display: 'flex', gap: 12 }}>
-        <ShieldAlert size={22} style={{ color: '#E5484D', flexShrink: 0 }} />
-        <div style={{ fontSize: 12, color: '#E8EAED', lineHeight: 1.5 }}>
-          <strong style={{ color: '#FFA4A7' }}>
+      <div role="alert" style={{ background: 'rgba(147, 0, 10, 0.18)', border: '1px solid #FF5252', borderRadius: 6, padding: 14, display: 'flex', gap: 12 }}>
+        <ShieldAlert size={22} style={{ color: '#FF5252', flexShrink: 0 }} />
+        <div style={{ fontSize: 12, color: '#FFFFFF', lineHeight: 1.5 }}>
+          <strong style={{ color: '#FF8A80' }}>
             {status === 'rolled_back' ? 'Analysis rolled back' : 'Analysis failed'} at: {failedLabel}
           </strong>
           <div>
@@ -48,7 +48,7 @@ export default function AnalysisOverviewLifecycle({
         </div>
       </div>
 
-      <pre style={{ ...PANEL, ...MONO, margin: 0, fontSize: 12, color: '#FFA4A7', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{trace}</pre>
+      <pre style={{ ...PANEL, ...MONO, margin: 0, fontSize: 12, color: '#FF8A80', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{trace}</pre>
 
       <div style={{ display: 'flex', gap: 10 }}>
         {canWrite && (

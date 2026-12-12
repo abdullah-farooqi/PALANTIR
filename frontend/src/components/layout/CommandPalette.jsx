@@ -95,20 +95,20 @@ export default function CommandPalette({
       }}
     >
       <div
-        className="w-full max-w-xl bg-[#14171B] border border-[#262B32] rounded-lg shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-100"
+        className="w-full max-w-xl bg-[#212121] border border-[#3C3C3C] rounded-lg shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-100"
         ref={dialogRef}
         aria-label="Command palette"
         role="dialog"
         aria-modal="true"
       >
-        <div className="flex items-center px-4 py-3 border-b border-[#262B32] bg-[#1B1F24]">
-          <span className="font-mono text-[#C6FF00] font-bold text-sm mr-2">&gt;_</span>
-          <Search size={16} className="text-[#8B93A0] mr-2" />
+        <div className="flex items-center px-4 py-3 border-b border-[#3C3C3C] bg-[#2B2B2B]">
+          <span className="font-mono text-[#2196F3] font-bold text-sm mr-2">&gt;_</span>
+          <Search size={16} className="text-[#B5B5B5] mr-2" />
           <input
             ref={inputRef}
             type="text"
             aria-label="Search commands and hosts"
-            className="flex-1 bg-transparent border-none text-[#E8EAED] font-mono text-sm placeholder:text-[#8B93A0] focus:outline-none"
+            className="flex-1 bg-transparent border-none text-[#FFFFFF] font-mono text-sm placeholder:text-[#B5B5B5] focus:outline-none"
             placeholder="Quick command or jump to host... (e.g. web-01, copilot, alerts)"
             value={query}
             onChange={(e) => {
@@ -117,14 +117,14 @@ export default function CommandPalette({
             }}
             onKeyDown={handleInputKeyDown}
           />
-          <kbd className="px-1.5 py-0.5 text-[11px] font-mono bg-[#0A0B0D] border border-[#262B32] text-[#8B93A0] rounded">
+          <kbd className="px-1.5 py-0.5 text-[11px] font-mono bg-[#1E1E1E] border border-[#3C3C3C] text-[#B5B5B5] rounded">
             Esc
           </kbd>
         </div>
 
         <div className="max-h-80 overflow-y-auto p-2 space-y-1">
           {allItems.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[#8B93A0] font-mono text-xs">
+            <div className="px-4 py-8 text-center text-[#B5B5B5] font-mono text-xs">
               No matching hosts, views, or commands found.
             </div>
           ) : (
@@ -139,22 +139,22 @@ export default function CommandPalette({
                   onMouseEnter={() => setSelectedIndex(idx)}
                   className={`w-full text-left px-3 py-2 rounded flex items-center justify-between text-xs font-sans transition-colors ${
                     isSelected
-                      ? 'bg-[#C6FF00]/10 text-[#C6FF00] border-l-2 border-[#C6FF00]'
-                      : 'text-[#E8EAED] hover:bg-[#1B1F24]'
+                      ? 'bg-[#2196F3]/10 text-[#2196F3] border-l-2 border-[#2196F3]'
+                      : 'text-[#FFFFFF] hover:bg-[#2B2B2B]'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 truncate">
-                    <Icon size={15} className={isSelected ? 'text-[#C6FF00]' : 'text-[#8B93A0]'} />
+                    <Icon size={15} className={isSelected ? 'text-[#2196F3]' : 'text-[#B5B5B5]'} />
                     <span className="font-medium truncate">{item.label}</span>
                     {item.sub && (
-                      <span className="text-[11px] font-mono text-[#8B93A0] truncate">({item.sub})</span>
+                      <span className="text-[11px] font-mono text-[#B5B5B5] truncate">({item.sub})</span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-[#8B93A0]">
-                    <span className="text-[11px] font-mono bg-[#0A0B0D] px-1.5 py-0.5 rounded border border-[#262B32]">
+                  <div className="flex items-center gap-2 text-[#B5B5B5]">
+                    <span className="text-[11px] font-mono bg-[#1E1E1E] px-1.5 py-0.5 rounded border border-[#3C3C3C]">
                       {item.group}
                     </span>
-                    {isSelected && <CornerDownLeft size={12} className="text-[#C6FF00]" />}
+                    {isSelected && <CornerDownLeft size={12} className="text-[#2196F3]" />}
                   </div>
                 </button>
               );
@@ -162,13 +162,13 @@ export default function CommandPalette({
           )}
         </div>
 
-        <div className="px-4 py-2 bg-[#0A0B0D] border-t border-[#262B32] flex items-center justify-between text-[11px] font-mono text-[#8B93A0]">
+        <div className="px-4 py-2 bg-[#1E1E1E] border-t border-[#3C3C3C] flex items-center justify-between text-[11px] font-mono text-[#B5B5B5]">
           <div className="flex items-center gap-3">
             <span>↑↓ Navigate</span>
             <span>↵ Select</span>
             <span>Esc Dismiss</span>
           </div>
-          <span className="text-[#C6FF00]">PALANTIR command palette</span>
+          <span className="text-[#2196F3]">PALANTIR command palette</span>
         </div>
       </div>
     </div>

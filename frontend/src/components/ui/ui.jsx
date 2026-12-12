@@ -2,18 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { DOWN_MESSAGE, useConnection } from '../../lib/connection';
 
 // ------------------------------------------------------------------ Box
-// A btop-style panel: thin border with the title sitting in the top edge.
-//   <Box n={1} title="cpu" right={<span>…</span>}> … </Box>
-export function Box({ n, title, controls, right, hot, className = '', style, children }) {
+// A panel: a title row (title, controls, status) above its content.
+//   <Box title="cpu" right={<span>…</span>}> … </Box>
+export function Box({ title, controls, right, hot, className = '', style, children }) {
   return (
     <section className={`box ${hot ? 'hot' : ''} ${className}`} style={style}>
       <div className="box-title">
-        <span className="t-edge">┐</span>
-        <span className="t-chip">
-          {n !== undefined && n !== null && <sup>{n}</sup>}
-          <span className="t-name">{title}</span>
-        </span>
-        <span className="t-edge">┌</span>
+        <span className="t-chip"><span className="t-name">{title}</span></span>
         {controls && <span className="t-controls">{controls}</span>}
         <span className="t-line" />
         {right && <span className="t-right">{right}</span>}
@@ -74,8 +69,8 @@ export function Chips({ options, value, onChange }) {
             <span
               style={{
                 fontSize: 12,
-                color: value === o.value ? '#1B1F24' : '#C9D0DA',
-                background: value === o.value ? '#4CC38A' : 'rgba(255,255,255,0.08)',
+                color: value === o.value ? '#2B2B2B' : '#C2C2C2',
+                background: value === o.value ? '#4CAF50' : 'rgba(255,255,255,0.08)',
                 padding: '0 4px',
                 borderRadius: 3,
                 fontWeight: 600,
@@ -133,9 +128,9 @@ export function MeterRow({ label, pct, value, tone, sub }) {
 // Canvas "braille-ish" dot graph. Values are right-aligned (newest on the right).
 // `mirror` draws a second series growing downward from a centre line (network up/down).
 const PALETTES = {
-  usage: ['#3fb950', '#a9e34b', '#F5A524', '#E5484D'],
-  down: ['#E8EAED', '#E8EAED', '#38bdf8'],
-  up: ['#16a34a', '#4CC38A', '#4CC38A'],
+  usage: ['#4CAF50', '#2196F3', '#FB8C00', '#FF5252'],
+  down: ['#FFFFFF', '#FFFFFF', '#38bdf8'],
+  up: ['#388E3C', '#4CAF50', '#4CAF50'],
 };
 function hex(c) {
   return [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
@@ -213,7 +208,7 @@ export function DotGraph({ values = [], mirror = null, max, height = 110, palett
         const filled = v !== null && Number.isFinite(v) ? Math.min(rows, Math.max(v > 0 ? 1 : 0, Math.round((v / peak) * rows))) : 0;
         for (let r = 0; r < rows; r += 1) {
           const y = dir === 'up' ? (mirror ? rows * CELL : totalRows * CELL) - (r + 1) * CELL : rows * CELL + r * CELL;
-          ctx.fillStyle = r < filled ? ramp(stops, rows > 1 ? r / (rows - 1) : 0) : '#0D0E10';
+          ctx.fillStyle = r < filled ? ramp(stops, rows > 1 ? r / (rows - 1) : 0) : '#12110D';
           ctx.fillRect(gutterW + c * cw, y, dotW, dot);
         }
       }
@@ -288,9 +283,13 @@ export function DataTable({ columns, rows, rowKey, filter = '', initialSort, lim
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c.key} className={`${c.num ? 'num' : ''} ${c.sortable === false ? '' : 'sortable'}`} onClick={() => toggle(c)}>
-                {c.label}
-                {sort && sort.key === c.key ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}
+              <th key={c.key} scope="col" className={`${c.num ? 'num' : ''} ${c.sortable === false ? '' : 'sortable'}`}
+                aria-sort={sort && sort.key === c.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+                {c.sortable === false ? c.label : (
+                  <button type="button" className="th-sort" onClick={() => toggle(c)}>
+                    {c.label}{sort && sort.key === c.key ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}
+                  </button>
+                )}
               </th>
             ))}
           </tr>
@@ -302,7 +301,7 @@ export function DataTable({ columns, rows, rowKey, filter = '', initialSort, lim
               <tr
                 key={k}
                 tabIndex={onRowClick ? 0 : undefined}
-                className={`${onRowClick ? 'click focus-visible:ring-1 focus-visible:ring-[#C6FF00]' : ''} ${selectedKey !== undefined && selectedKey === k ? 'sel' : ''}`}
+                className={`${onRowClick ? 'click focus-visible:ring-1 focus-visible:ring-[#2196F3]' : ''} ${selectedKey !== undefined && selectedKey === k ? 'sel' : ''}`}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
                 onKeyDown={onRowClick ? (e) => {
                   // A key pressed on a button inside the row belongs to that button only.

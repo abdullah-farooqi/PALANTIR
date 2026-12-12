@@ -144,7 +144,6 @@ test('PCAP status, manual snapshots, retries, and downloads use authorized API r
     api.getNodeCaptureStatus(17),
     api.startNodeCapture(17),
     api.stopNodeCapture(17),
-    api.captureInvestigationEvidence(31),
     api.retryInvestigationEvidenceTransfer(31, 12),
     api.getInvestigationEvidence(31),
   ]);
@@ -157,7 +156,6 @@ test('PCAP status, manual snapshots, retries, and downloads use authorized API r
     { path: '/api/v1/nodes/17/capture/status', method: 'GET' },
     { path: '/api/v1/nodes/17/capture/start', method: 'POST' },
     { path: '/api/v1/nodes/17/capture/stop', method: 'POST' },
-    { path: '/api/v1/investigations/31/evidence/capture', method: 'POST' },
     { path: '/api/v1/investigations/31/evidence/12/retry', method: 'POST' },
     { path: '/api/v1/investigations/31/evidence', method: 'GET' },
   ]);

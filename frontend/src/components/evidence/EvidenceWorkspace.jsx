@@ -6,7 +6,7 @@ import { formatNumber, formatRelative } from '../../lib/format';
 import { CAN_WRITE } from '../../lib/role';
 import { resultLimitMessages, trimNote } from '../../lib/analysis';
 import { runChoice } from '../../lib/snapshots';
-import { COLLECTION_SUBS, NEEDS_RUN, STAGE_FOR_TAB, TABS, TAB_FOR_STAGE, defaultSubs, locate, threatCount } from '../../lib/evidenceTabs';
+import { ARTIFACT_GROUPS, NEEDS_RUN, STAGE_FOR_TAB, TABS, TAB_FOR_STAGE, collectionFor, defaultSubs, locate, subCount, threatCount } from '../../lib/evidenceTabs';
 import { Badge, ErrorLine } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
 import ReRunAnalysisModal from '../analysis/ReRunAnalysisModal';
@@ -23,6 +23,7 @@ import DetectionsTab from '../analysis/DetectionsTab';
 import FlowsTab from '../analysis/FlowsTab';
 import IocsTab from '../analysis/IocsTab';
 import AnalysisGate from './AnalysisGate';
+import PipelineStrip from './PipelineStrip';
 import CapturesPanel from './CapturesPanel';
 import OverviewPanel from './OverviewPanel';
 import { useEvidenceData, useRunCollection } from './useEvidenceData';
@@ -72,8 +73,8 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
   const changeTab = (key) => { setTab(key); setView(null); onRoute?.({ stage: STAGE_FOR_TAB[key] }); };
 
   const sub = subs[tab];
-  const name = COLLECTION_SUBS.includes(sub) ? sub : null;
-  const collection = useRunCollection({ investigationId, run: selectedRun, name, refreshMs, active: Boolean(name) });
+  const name = collectionFor(sub);
+  const collection = useRunCollection({ investigationId, run: selectedRun, name, refreshMs, active: Boolean(name), types: ARTIFACT_GROUPS[sub]?.types.join(',') || '', defaultFilter: name === 'iocs' && (detail?.metrics_summary?.iocs?.threats ?? 0) > 0 ? 'threats' : '' });
 
   const toast = (title, message, type = 'success') => {
     const id = Date.now() + Math.random();
@@ -130,7 +131,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
   const choiceName = (item) => runChoice(item, data.evidence, runs);
   const failedBefore = runs.some((run) => run.evidence_id === selectedRun?.evidence_id && ['failed', 'rolled_back'].includes(run.status));
   const threats = threatCount(detail);
-  const countOf = (item) => (item.count && selectedRun ? formatNumber(selectedRun[item.count] ?? 0, 0) : null);
+  const countOf = (item) => { const n = selectedRun ? subCount(detail, selectedRun, item.key) : null; return n == null ? null : formatNumber(n, 0); };
   const evidenceTrim = trimNote(selectedEvidence?.trim);
   const limits = resultLimitMessages(detail?.result_limits);
   const showBanners = ['traffic', 'web', 'threats'].includes(tab);
@@ -164,7 +165,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
   if (tab === 'overview') {
     body = <OverviewPanel data={data} onOpen={goTo} onReRun={() => setReRunOpen(true)} onAnalyse={triggerAnalysis} />;
   } else if (tab === 'captures') {
-    body = <CapturesPanel host={host} data={data} onViewResults={viewResults} onSelectRun={data.selectRun} onReRun={() => setReRunOpen(true)} onToast={(text) => toast('Capture', text)} />;
+    body = <CapturesPanel host={host} data={data} onOpenSettings={() => onOpenHost?.(host.id, 'settings')} onViewResults={viewResults} onSelectRun={data.selectRun} onReRun={() => setReRunOpen(true)} onToast={(text) => toast('Capture', text)} />;
   } else if (tab === 'timeline') {
     body = <InvestigationTimeline nodeId={host.id} investigation={forInvestigation} at={selectedEvidence?.capture_finished_at || null} />;
   } else if (NEEDS_RUN.includes(tab) && !run) {
@@ -182,6 +183,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
         {sub === 'connections' && <Connections key={keyed} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialProblemsOnly={view === 'problems'} onPivot={onPivot} />}
         {sub === 'sessions' && (
           <StreamReassemblyInspector
+            investigationId={investigationId} runId={run.run_id}
             sessions={collection.items} selectedSession={collection.selectedRecord || collection.items[0]} onSelectSession={collection.setSelectedRecord} onPivot={onPivot} onNavigateTab={goTo}
             total={run.session_count} filter={collection.filter} setFilter={collection.setFilter}
             searchText={collection.searchText} setSearchText={collection.setSearchText} submitSearch={collection.submitSearch} searching={collection.searching}
@@ -189,8 +191,8 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
           />
         )}
         {sub === 'flows' && <FlowsTab {...shared} searchText={collection.searchText} setSearchText={collection.setSearchText} submitSearch={collection.submitSearch} />}
-        {sub === 'http' && <HttpTransactions key={keyed} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialView={view || 'all'} onDownload={setQuarantine} onPivot={onPivot} />}
-        {sub === 'artifacts' && <ArtifactsTab {...shared} defangActive={defang} setDefangActive={setDefang} setQuarantineModalArtifact={setQuarantine} />}
+        {sub === 'http' && <HttpTransactions key={keyed} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialView={view || 'all'} onDownload={setQuarantine} onPivot={onPivot} defangActive={defang} setDefangActive={setDefang} />}
+        {ARTIFACT_GROUPS[sub] && <ArtifactsTab key={sub} group={sub} {...shared} defangActive={defang} setDefangActive={setDefang} setQuarantineModalArtifact={setQuarantine} />}
         {sub === 'iocs' && <IocsTab {...shared} defangActive={defang} setDefangActive={setDefang} selectedRun={run} />}
         {sub === 'detections' && <DetectionsTab {...shared} />}
         {sub === 'cve_matches' && <CveMatchesTab {...shared} />}
@@ -215,11 +217,18 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
               onClick={() => changeTab(item.key)} onKeyDown={(event) => onTabKey(event, index)}
             >
               {item.label}
-              {item.key === 'threats' && threats > 0 && <span className="ev-chip-count bad" title={`${threats} signature or threat-intelligence match${threats === 1 ? '' : 'es'}`}>{threats}</span>}
+              {item.key === 'threats' && threats > 0 && <span className="ev-chip-count bad" title={`${threats} signature or threat-intelligence match${threats === 1 ? '' : 'es'}`}>{threats}<span className="sr-only"> {threats === 1 ? 'match' : 'matches'} against signatures or threat intelligence</span></span>}
             </button>
           );
         })}
       </div>
+
+      <PipelineStrip
+        evidence={selectedEvidence || data.inFlightEvidence || completeEvidence[0] || data.evidence[0] || null}
+        run={run} detail={detail} currentStage={STAGE_FOR_TAB[tab]}
+        onSelectStage={(stage) => changeTab(TAB_FOR_STAGE[stage])}
+        canWrite={CAN_WRITE} onReRun={() => setReRunOpen(true)}
+      />
 
       {(runs.length > 0 || data.evidence.length > 0) && (
         <div className="ev-toolbar">
@@ -238,7 +247,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
             {exportId && <button type="button" className="btn sm" onClick={() => exportAs('json')} title="Export the selected analysis as JSON"><FileDown size={13} aria-hidden="true" /> Export JSON</button>}
             {CAN_WRITE ? (
               completeEvidence.length > 0 && (
-                <button type="button" className="btn sm primary" onClick={() => setReRunOpen(true)} disabled={triggering}>
+                <button type="button" className={`btn sm${failedBefore ? ' primary' : ''}`} onClick={() => setReRunOpen(true)} disabled={triggering}>
                   <RotateCcw size={12} aria-hidden="true" /> {triggering ? 'Queueing…' : failedBefore ? 'Retry analysis' : 'Re-run analysis'}
                 </button>
               )

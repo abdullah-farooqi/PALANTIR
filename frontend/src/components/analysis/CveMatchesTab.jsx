@@ -9,8 +9,8 @@ export default function CveMatchesTab({ EMPTY_HINTS, collectionItems, detail, em
                   <div
                     style={{
                       padding: 12,
-                      background: '#14171B',
-                      border: '1px solid #262B32',
+                      background: '#212121',
+                      border: '1px solid #3C3C3C',
                       borderRadius: 6,
                       display: 'flex',
                       justifyContent: 'space-between',
@@ -18,13 +18,13 @@ export default function CveMatchesTab({ EMPTY_HINTS, collectionItems, detail, em
                       marginBottom: 14,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#E8EAED' }}>
-                      <ShieldAlert size={18} style={{ color: '#E5484D', flexShrink: 0 }} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#FFFFFF' }}>
+                      <ShieldAlert size={18} style={{ color: '#FF5252', flexShrink: 0 }} />
                       <div>
                         <strong style={{ color: '#FFFFFF' }}>Passive signature detection.</strong> A match indicates traffic matches an exploit signature pattern; it does not confirm the target host was successfully compromised.
                       </div>
                     </div>
-                    <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#8B93A0', background: '#0D0E10', border: '1px solid #262B32', padding: '2px 6px', borderRadius: 4 }}>
+                    <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: '#B5B5B5', background: '#12110D', border: '1px solid #3C3C3C', padding: '2px 6px', borderRadius: 4 }}>
                       {detail?.engines?.ruleset || 'Built-in signatures'}
                     </span>
                   </div>
@@ -40,8 +40,8 @@ export default function CveMatchesTab({ EMPTY_HINTS, collectionItems, detail, em
                         <div
                           key={cve.id}
                           style={{
-                            background: '#14171B',
-                            border: isCrit ? '1px solid #E5484D' : '1px solid #F5A524',
+                            background: '#212121',
+                            border: isCrit ? '1px solid #FF5252' : '1px solid #FB8C00',
                             borderRadius: 8,
                             padding: 16,
                             display: 'flex',
@@ -54,16 +54,16 @@ export default function CveMatchesTab({ EMPTY_HINTS, collectionItems, detail, em
                               {/* CVSS Score Block */}
                               <div
                                 style={{
-                                  background: '#0D0E10',
-                                  border: isCrit ? '1px solid rgba(229, 72, 77, 0.6)' : '1px solid rgba(245, 165, 36, 0.6)',
+                                  background: '#12110D',
+                                  border: isCrit ? '1px solid rgba(255, 82, 82, 0.6)' : '1px solid rgba(251, 140, 0, 0.6)',
                                   borderRadius: 6,
                                   padding: '6px 12px',
                                   textAlign: 'center',
                                   minWidth: 54,
                                 }}
                               >
-                                <span style={{ fontSize: 12, color: '#8B93A0', display: 'block' }}>CVSS</span>
-                                <span style={{ fontSize: 22, fontWeight: 600, color: isCrit ? '#E5484D' : '#F5A524', fontFamily: "'JetBrains Mono', monospace" }}>
+                                <span style={{ fontSize: 12, color: '#B5B5B5', display: 'block' }}>CVSS</span>
+                                <span style={{ fontSize: 22, fontWeight: 600, color: isCrit ? '#FF5252' : '#FB8C00', fontFamily: "'JetBrains Mono', monospace" }}>
                                   {scoreFormatted}
                                 </span>
                               </div>
@@ -77,52 +77,52 @@ export default function CveMatchesTab({ EMPTY_HINTS, collectionItems, detail, em
                                   >
                                     {cve.cve_id}
                                   </span>
-                                  <span style={{ padding: '2px 6px', borderRadius: 4, background: isCrit ? 'rgba(229, 72, 77, 0.2)' : 'rgba(245, 165, 36, 0.2)', color: isCrit ? '#FFA4A7' : '#F5A524', fontSize: 12, fontWeight: 600, }}>
+                                  <span style={{ padding: '2px 6px', borderRadius: 4, background: isCrit ? 'rgba(255, 82, 82, 0.2)' : 'rgba(251, 140, 0, 0.2)', color: isCrit ? '#FF8A80' : '#FB8C00', fontSize: 12, fontWeight: 600, }}>
                                     {cve.severity || 'unrated'}
                                   </span>
                                 </div>
-                                <div style={{ fontSize: 13, color: '#E8EAED', marginTop: 3 }}>
+                                <div style={{ fontSize: 13, color: '#FFFFFF', marginTop: 3 }}>
                                   {cve.description || matched.title || 'No description recorded'}
                                 </div>
                               </div>
                             </div>
     
-                            <span style={{ fontSize: 12, padding: '3px 8px', borderRadius: 4, background: '#0D0E10', border: '1px solid #343537', color: '#F5A524', fontFamily: "'JetBrains Mono', monospace" }}>
+                            <span style={{ fontSize: 12, padding: '3px 8px', borderRadius: 4, background: '#12110D', border: '1px solid #3C3C3C', color: '#FB8C00', fontFamily: "'JetBrains Mono', monospace" }}>
                               Confidence: {cve.confidence || '—'}
                             </span>
                           </div>
     
                           {/* Evidence Chips */}
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 12, fontFamily: "'JetBrains Mono', monospace" }}>
-                            <span style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '3px 8px', color: '#8B93A0' }}>
+                            <span style={{ background: '#12110D', border: '1px solid #3C3C3C', borderRadius: 4, padding: '3px 8px', color: '#B5B5B5' }}>
                               Match Type: <strong style={{ color: '#FFFFFF' }}>{cve.match_type || '—'}</strong>
                             </span>
                             {matched.title && (
-                              <span style={{ background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '3px 8px', color: '#8B93A0' }}>
-                                Signature: <strong style={{ color: '#C6FF00' }}>{matched.title}</strong>
+                              <span style={{ background: '#12110D', border: '1px solid #3C3C3C', borderRadius: 4, padding: '3px 8px', color: '#B5B5B5' }}>
+                                Signature: <strong style={{ color: '#2196F3' }}>{matched.title}</strong>
                               </span>
                             )}
                           </div>
                           {matched.matched_sample && (
-                            <pre style={{ margin: 0, background: '#0D0E10', border: '1px solid #262B32', borderRadius: 4, padding: '6px 10px', fontSize: 12, color: '#FFA4A7', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                            <pre style={{ margin: 0, background: '#12110D', border: '1px solid #3C3C3C', borderRadius: 4, padding: '6px 10px', fontSize: 12, color: '#FF8A80', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
                               {matched.matched_sample}
                             </pre>
                           )}
     
                           {/* Card Footer */}
-                          <div style={{ borderTop: '1px solid #262B32', paddingTop: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontSize: 12, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
+                          <div style={{ borderTop: '1px solid #3C3C3C', paddingTop: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: 12, color: '#B5B5B5', fontFamily: "'JetBrains Mono', monospace" }}>
                               {matched.location ? `Matched in ${matched.location}` : 'Match location not recorded'}
                             </span>
                             <button
                               type="button"
                               onClick={() => onPivot?.(cve.cve_id, 'CVE')}
                               style={{
-                                background: '#1F2022',
-                                border: '1px solid #343537',
+                                background: '#212121',
+                                border: '1px solid #3C3C3C',
                                 borderRadius: 4,
                                 padding: '4px 10px',
-                                color: '#C6FF00',
+                                color: '#2196F3',
                                 fontSize: 12,
                                 fontWeight: 600,
                                 cursor: 'pointer',

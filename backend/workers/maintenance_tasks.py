@@ -5,6 +5,7 @@ from sqlalchemy import delete, func, select, text
 from workers.celery_app import celery_app
 from core.database import get_sync_session
 from models.metric import MetricSnapshot
+from models.audit_log import AuditLog
 from models.log_event import LogEvent
 from models.investigation_evidence import InvestigationEvidence
 from models.pcap_analysis import PcapAnalysisRuns, PcapArtifacts
@@ -306,8 +307,11 @@ def prune_old_snapshots(self):
     def logs(session):
         return session.execute(delete(LogEvent).where(LogEvent.event_at < log_cutoff)).rowcount
 
+    def audit_rows(session):
+        return session.execute(delete(AuditLog).where(AuditLog.at < now - timedelta(days=settings.AUDIT_RETENTION_DAYS))).rowcount
+
     results, failed = {}, None
-    for name, step in (("metric snapshots", metrics), ("log events", logs),
+    for name, step in (("metric snapshots", metrics), ("log events", logs), ("audit log rows", audit_rows),
                        ("expired and orphaned PCAP files", lambda session: _prune_pcap_evidence(session, now))):
         try:
             with get_sync_session() as session:

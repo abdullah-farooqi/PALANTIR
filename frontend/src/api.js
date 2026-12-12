@@ -85,20 +85,16 @@ export const api = {
   registerNode: (node) => request('/nodes', { method: 'POST', body: JSON.stringify(node) }),
   deleteNode: (id) => request(`/nodes/${id}`, { method: 'DELETE' }),
   getCollectionStatus: (id) => request(`/nodes/${id}/collection-status`),
-  getCapabilities: (id) => request(`/nodes/${id}/capabilities`),
   // What the host's collector can and cannot read right now (samplers, readable sources, sockets, tools).
   getNodeDiagnostics: (id) => request(`/nodes/${id}/diagnostics`),
 
   // ---- telemetry ---------------------------------------------------------
   // Heavy: newest snapshot + up to 200 recent rows for all 8 categories. Not used for polling.
-  getLatest: (id) => request(`/nodes/${id}/metrics`),
   // params: since, until (ISO with tz), source, limit (<=1000), cursor, bucket_seconds (10..86400)
   getSeries: (id, category, params) => request(`/nodes/${id}/metrics/${category}/series${qs(params)}`),
 
   // ---- alerts / anomalies --------------------------------------------------
   getActiveAlerts: (id) => request(`/nodes/${id}/alerts/active`),
-  getAlerts: (id, limit = 100) => request(`/nodes/${id}/alerts${qs({ limit })}`),
-  getAnomalies: (id, limit = 100) => request(`/nodes/${id}/anomalies${qs({ limit })}`),
   // params: event_type(all|alert|anomaly), node_id, severity, min_score, since, until, limit, cursor
   getEvents: (params) => request(`/events${qs(params)}`),
 
@@ -116,11 +112,9 @@ export const api = {
     }),
   deleteInvestigation: (id) => request(`/investigations/${id}`, { method: 'DELETE' }),
   getInvestigationEvidence: (id) => request(`/investigations/${id}/evidence`),
-  captureInvestigationEvidence: (id, historyMinutes) =>
-    request(`/investigations/${id}/evidence/capture${qs({ history_minutes: historyMinutes })}`, { method: 'POST' }),
   combineSnapshot: (id, snapshotId) => request(`/investigations/${id}/snapshots/${snapshotId}/combine`, { method: 'POST' }),
-  getInvestigationTimeline: (id) => request(`/investigations/${id}/timeline`),
   // ---- network evidence by host ---------------------------------------------
+  getHostsEvidenceSummary: () => request('/nodes/evidence-summary'),
   getHostEvidence: (nodeId) => request(`/nodes/${nodeId}/evidence`),
   getHostAnalysisRuns: (nodeId) => request(`/nodes/${nodeId}/analysis`),
   captureHostEvidence: (nodeId, historyMinutes) =>
@@ -132,6 +126,7 @@ export const api = {
   investigationEvidenceDownloadUrl: (id, fileId) =>
     `${BASE}/investigations/${id}/evidence/${encodeURIComponent(fileId)}/download`,
   getNodeCaptureStatus: (id) => request(`/nodes/${id}/capture/status`),
+  setNodeCaptureFilter: (id, filter) => request(`/nodes/${id}/capture/filter`, { method: 'PUT', body: JSON.stringify({ filter }) }),
   setNodeCaptureSettings: (id, body) => request(`/nodes/${id}/capture/settings`, { method: 'PUT', body: JSON.stringify(body) }),
   startNodeCapture: (id) => request(`/nodes/${id}/capture/start`, { method: 'POST' }),
   stopNodeCapture: (id) => request(`/nodes/${id}/capture/stop`, { method: 'POST' }),
@@ -140,6 +135,8 @@ export const api = {
     request(`/investigations/${id}/analysis/${encodeURIComponent(runId)}${qs({ include_records: includeRecords })}`),
   getInvestigationAnalysisCollection: (id, runId, collection, params = {}) =>
     request(`/investigations/${id}/analysis/${encodeURIComponent(runId)}/collections/${encodeURIComponent(collection)}${qs(params)}`),
+  getSessionStream: (id, runId, sessionId, maxBytes) =>
+    request(`/investigations/${id}/analysis/${encodeURIComponent(runId)}/sessions/${sessionId}/stream${qs({ max_bytes: maxBytes })}`),
   triggerInvestigationAnalysis: (id, evidenceId, force = false) =>
     request(`/investigations/${id}/analysis/trigger${qs({ evidence_id: evidenceId, force })}`, { method: 'POST' }),
   getAnalysisHttp: (id, runId, params = {}) =>
@@ -189,7 +186,6 @@ export const api = {
   getFleetTelemetry: (limit = 10) => request(`/fleet/telemetry${qs({ limit })}`),
   triggerIngest: () => request('/fleet/refresh', { method: 'POST' }),
   getOpsHealth: () => request('/health/operations'),
-  getMetricSchema: () => request('/metrics/schema'),
   // ---- system settings -------------------------------------------------------
   getThresholds: () => request('/settings/thresholds'),
   updateThreshold: (id, data) => request(`/settings/thresholds/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -216,6 +212,5 @@ export const api = {
   restartVm: (nodeId, vmId, force = false) =>
     request(`/nodes/${nodeId}/vms/${encodeURIComponent(vmId)}/restart${qs({ force })}`, { method: 'POST' }),
   // Process liveness probe (not under /api/v1, not authenticated).
-  healthz: () => request('/healthz', {}, { base: '' }),
 };
 

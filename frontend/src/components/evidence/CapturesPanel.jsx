@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
-import { formatBytes, formatDateTime, formatDuration, formatNumber, formatRelative } from '../../lib/format';
+import { AlertTriangle, CircleHelp } from 'lucide-react';
+import { formatAgo, formatBytes, formatDateTime, formatDuration, formatNumber, formatRelative } from '../../lib/format';
+import { bufferInstruments } from '../../lib/captureBuffer';
 import { CAN_WRITE } from '../../lib/role';
 import { historySummary, trimNote } from '../../lib/analysis';
 import { statusTone } from '../../lib/events';
-import { SNAPSHOT_COMBINE, originLabel, runChoice, snapshotStatus, snapshotTitle } from '../../lib/snapshots';
+import { SNAPSHOT_COMBINE, originLabel, runChoice, snapshotRows, snapshotStatus, snapshotTitle } from '../../lib/snapshots';
+import SnapshotList from './SnapshotList';
+import CaptureFilterEditor from './CaptureFilterEditor';
 import { Badge, Empty, ErrorLine, Spinner } from '../ui/ui';
-import PipelineTracker from '../analysis/PipelineTracker';
 
 const DASH = '—';
 
@@ -16,24 +19,35 @@ function Status({ value }) {
   return <Badge tone={tone}>{value?.replaceAll('_', ' ') || 'unknown'}</Badge>;
 }
 
-function Fact({ label, value }) {
+const TONE_WORD = { ok: 'OK', warn: 'Needs attention', bad: 'Problem', unknown: 'Unknown' };
+
+// One labelled reading of the recorder. Colour never carries the meaning alone: a warning or unknown reading also gets an icon and a word for screen readers.
+function Instrument({ cell }) {
   return (
-    <div className="ev-fact">
-      <dt>{label}</dt>
-      <dd>{value}</dd>
+    <div className={`ibar-cell ${cell.tone}`}>
+      <dt>{cell.label}</dt>
+      <dd>
+        {(cell.tone === 'warn' || cell.tone === 'bad') && <AlertTriangle size={12} aria-hidden="true" />}
+        {cell.tone === 'unknown' && <CircleHelp size={12} aria-hidden="true" />}
+        <span className="ibar-value" title={cell.value}>{cell.value}</span>
+        {TONE_WORD[cell.tone] && cell.tone !== 'ok' && <span className="sr-only"> ({TONE_WORD[cell.tone]})</span>}
+      </dd>
+      {cell.sub && <dd className="ibar-sub">{cell.sub}</dd>}
     </div>
   );
 }
 
 // What the collector on the host is doing right now, and the buttons that change it.
-function CollectorCard({ host, onChanged, onMessage, onError }) {
+function CollectorCard({ host, onChanged, onMessage, onError, onOpenSettings }) {
   const [busy, setBusy] = useState('');
   const [historyMinutes, setHistoryMinutes] = useState('');
   const captureState = usePolling(() => api.getNodeCaptureStatus(host.id), [host.id], 10000, Boolean(host.id));
   const capture = captureState.data;
   const history = historySummary(capture?.history);
-  const state = captureState.error ? 'unavailable' : !capture ? 'checking' : capture.running ? 'running' : capture.configured_enabled ? 'stopped' : 'stopped (manual start)';
-  const dot = capture?.running ? '#4CC38A' : captureState.error ? '#E5484D' : '#F5A524';
+  const view = bufferInstruments(capture, { error: captureState.error, reachability: host.reachability, lastSeen: host.last_seen_at ? formatAgo(host.last_seen_at) : '' });
+  const state = { unreachable: 'host unreachable, state unknown', error: 'state unknown', checking: 'checking' }[view.state]
+    || (capture.running ? 'running' : capture.configured_enabled ? 'stopped' : 'stopped (manual start)');
+  const dot = view.state === 'running' ? '#2196F3' : ['unreachable', 'error'].includes(view.state) ? '#FF5252' : view.state === 'checking' ? '#B5B5B5' : '#FB8C00';
 
   async function act(action) {
     setBusy(action);
@@ -64,8 +78,7 @@ function CollectorCard({ host, onChanged, onMessage, onError }) {
       <header className="ev-card-head">
         <h3 id="ev-collector-title" className="ev-card-title">
           <span aria-hidden="true" className="ev-dot" style={{ background: dot }} />
-          Collector capture: {state}
-          {capture?.interface && <span className="ev-mono ev-dim">{capture.interface}</span>}
+          Rolling packet buffer: {state}
         </h3>
         {CAN_WRITE && (
           <div className="ev-actions">
@@ -82,37 +95,19 @@ function CollectorCard({ host, onChanged, onMessage, onError }) {
                 <button type="button" className="btn sm" onClick={() => act('stop')} disabled={Boolean(busy)}>{busy === 'stop' ? 'Stopping…' : 'Stop capture'}</button>
               </>
             ) : (
-              <button type="button" className="btn sm" onClick={() => act('start')} disabled={!capture || Boolean(captureState.error) || Boolean(busy)}>{busy === 'start' ? 'Starting…' : 'Start capture'}</button>
+              <button type="button" className="btn sm" onClick={() => act('start')} disabled={!capture || Boolean(captureState.error) || Boolean(busy)} title={!capture ? 'The host has to answer before capture can be started' : undefined}>{busy === 'start' ? 'Starting…' : 'Start capture'}</button>
             )}
           </div>
         )}
       </header>
-      {captureState.loading && !capture && <p className="ev-note"><Spinner /> Checking collector availability…</p>}
-      {capture && !captureState.error && (
-        <dl className="ev-facts">
-          <Fact label="Snap length" value={capture.snaplen == null ? DASH : `${formatNumber(capture.snaplen, 0)} bytes`} />
-          {history ? (
-            <>
-              <Fact label="History kept" value={history.kept} />
-              <Fact label="Detail" value={history.full} />
-              <Fact label="Space used" value={history.space} />
-            </>
-          ) : (
-            <>
-              <Fact label="Retained" value={capture.retained_bytes == null ? DASH : formatBytes(capture.retained_bytes)} />
-              <Fact label="Files" value={capture.file_count == null ? DASH : formatNumber(capture.file_count, 0)} />
-              <Fact label="Coverage" value={capture.coverage_seconds == null ? DASH : formatDuration(capture.coverage_seconds * 1000)} />
-            </>
-          )}
-        </dl>
+      {captureState.loading && !capture && <p className="ev-note"><Spinner /> Asking the collector…</p>}
+      {view.message && <p role="status" className={`ev-note ${view.state === 'unreachable' || view.state === 'error' ? 'bad' : ''}`}>{view.message}</p>}
+      {view.cells.length > 0 && <dl className="ibar" aria-label="Rolling buffer readings">{view.cells.map((cell) => <Instrument key={cell.key} cell={cell} />)}</dl>}
+      {view.cells.length > 0 && onOpenSettings && (
+        <p className="ev-note"><button type="button" className="link-btn" onClick={onOpenSettings}>Change the window and size limit in this host&apos;s settings</button></p>
       )}
+      {CAN_WRITE && capture && view.state !== 'unreachable' && <CaptureFilterEditor hostId={host.id} hostname={host.hostname} current={capture.user_filter || ''} onApplied={() => { onMessage('Capture filter saved on the host.'); captureState.refresh(); }} />}
       {history?.warning && <p role="status" className="ev-note warn">{history.warning}</p>}
-      {history?.dropped && <p role="status" className="ev-note warn">{history.dropped}</p>}
-      {Math.abs(capture?.clock_offset_seconds || 0) > 120 && (
-        <p role="status" className="ev-note warn">This host&apos;s clock is {formatDuration(Math.abs(capture.clock_offset_seconds) * 1000)} {capture.clock_offset_seconds > 0 ? 'ahead of' : 'behind'} the master. Capture times are the host&apos;s own, so they will not line up with alert times until its clock is corrected.</p>
-      )}
-      {capture && !captureState.error && !history && <p className="ev-note warn">This host runs an older collector, which keeps only its last few capture files. Update it to keep an hour of history.</p>}
-      {captureState.error && <p role="status" className="ev-note bad">Collector status is unavailable: {captureState.error}</p>}
       {capture?.last_error && <p role="status" className="ev-note warn">Last collector error: {capture.last_error}</p>}
       {!capture?.last_error && capture?.last_exit && <p role="status" className="ev-note warn">The recorder stopped and was restarted at {formatDateTime(capture.last_exit.at)}: {capture.last_exit.detail}. Packets in the gap are missing.</p>}
     </section>
@@ -166,14 +161,14 @@ function FileRow({ item, runs, busy, combinedId, onAnalyse, onRetry, onViewResul
             <a className="btn sm ev-link" href={api.investigationEvidenceDownloadUrl(item.investigation_id, item.file_id)} aria-label={`Download ${name}`}>Download</a>
           ) : item.status === 'failed' && item.retry_available && CAN_WRITE ? (
             <button type="button" className="btn sm" onClick={() => onRetry(item.file_id)} disabled={busy === `retry-${item.file_id}`}>{busy === `retry-${item.file_id}` ? 'Retrying…' : 'Retry transfer'}</button>
-          ) : <span className="ev-dim">{item.status === 'unavailable' ? 'Unavailable' : item.status === 'complete' ? 'Stored file missing' : 'Not ready'}</span>}
+          ) : <span className={item.status === 'unavailable' ? 'ev-crit-text' : 'ev-dim'}>{item.status === 'unavailable' ? 'Unavailable' : item.status === 'complete' ? 'Stored file missing' : 'Not ready'}</span>}
         </div>
       </td>
     </tr>
   );
 }
 
-export default function CapturesPanel({ host, data, onViewResults, onSelectRun, onReRun, onToast }) {
+export default function CapturesPanel({ host, data, onOpenSettings, onViewResults, onSelectRun, onReRun, onToast }) {
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -206,9 +201,11 @@ export default function CapturesPanel({ host, data, onViewResults, onSelectRun, 
 
   return (
     <div className="ev-stack">
-      <CollectorCard host={host} onChanged={() => { evidenceState.refresh(); }} onMessage={(text) => { setMessage(text); onToast?.(text); }} onError={setError} />
+      <CollectorCard host={host} onOpenSettings={onOpenSettings} onChanged={() => { evidenceState.refresh(); }} onMessage={(text) => { setMessage(text); onToast?.(text); }} onError={setError} />
       {message && <p role="status" className="ev-note">{message}</p>}
       {error && <p role="alert" className="ev-note bad">{error}</p>}
+
+      <SnapshotList rows={snapshotRows(groups, runs)} selectedRunId={selectedRun?.run_id} onSelect={onSelectRun} />
 
       <section className="ev-card" aria-labelledby="ev-files-title">
         <header className="ev-card-head">
@@ -301,10 +298,6 @@ export default function CapturesPanel({ host, data, onViewResults, onSelectRun, 
             </table>
           </div>
         </section>
-      )}
-
-      {(selectedRun || evidence.length > 0) && (
-        <PipelineTracker evidence={selectedEvidence || data.inFlightEvidence || data.completeEvidence[0] || evidence[0]} run={selectedRun} detail={detail} canWrite={CAN_WRITE} onReRun={onReRun} />
       )}
     </div>
   );

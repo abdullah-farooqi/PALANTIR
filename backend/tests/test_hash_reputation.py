@@ -221,3 +221,9 @@ def test_one_bazaar_throttle_pauses_it_without_failing_every_file(tmp_path, monk
     state, _, _ = _state(run_id)
     assert state["state"] == "pending"
     assert {r["results"]["MalwareBazaar"]["status"] for r in state["files"].values()} == {"pending"}
+
+
+def test_a_switch_turns_hash_lookups_off_even_with_keys(tmp_path, monkeypatch, sent):
+    _keys(monkeypatch)
+    monkeypatch.setattr(settings, "PCAP_HASH_LOOKUP_ENABLED", False)
+    assert rep.providers() == {}

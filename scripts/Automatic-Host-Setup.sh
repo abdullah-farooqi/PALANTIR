@@ -90,6 +90,42 @@ PALANTIR_MASTER_URL="${PALANTIR_MASTER_URL:-}"
 PALANTIR_MASTER_CA="${PALANTIR_MASTER_CA:-}"
 PALANTIR_ADVERTISE_URL="${PALANTIR_ADVERTISE_URL:-}"
 PALANTIR_ENROLL_TOKEN="${PALANTIR_ENROLL_TOKEN:-}"
+PALANTIR_MASTER_CA_SHA256="${PALANTIR_MASTER_CA_SHA256:-}"
+CURL_CA=()    # --cacert for the calls to the master
+CA_MOUNT=()   # the certificate authority file, for the collector's own address reports
+
+# A master that speaks HTTPS with its own certificate authority: take that authority's certificate only if its
+# fingerprint is the one the master printed, so another machine on the network cannot stand in for the master.
+fetch_master_ca() {
+  local dir="${HOME:-/root}/.config/palantir" want got file
+  want=$(printf '%s' "$PALANTIR_MASTER_CA_SHA256" | tr -d ':' | tr 'a-f' 'A-F')
+  file="${dir}/master-ca-${want:0:16}.crt"
+  if [ ! -s "$file" ]; then
+    (umask 077 && mkdir -p "$dir") || { echo -e "${RED}ERROR: cannot create ${dir}.${NC}"; exit 1; }
+    # -k only for this one call: the answer is accepted or thrown away by its fingerprint, not by trust in the network
+    (umask 077 && curl -sSk --max-time 20 -o "${file}.part" "${PALANTIR_MASTER_URL%/}/palantir-ca.crt" 2>/dev/null) \
+      || { echo -e "${RED}ERROR: could not fetch the master's certificate authority from ${PALANTIR_MASTER_URL}.${NC}"; exit 1; }
+    got=$(openssl x509 -noout -fingerprint -sha256 -in "${file}.part" 2>/dev/null | sed 's/.*=//; s/://g')
+    if [ "$got" != "$want" ]; then
+      rm -f "${file}.part"
+      echo -e "${RED}ERROR: the certificate authority at ${PALANTIR_MASTER_URL} does not have the fingerprint you gave. Another machine may be answering for the master. Nothing was sent.${NC}"
+      exit 1
+    fi
+    mv "${file}.part" "$file"
+  fi
+  PALANTIR_MASTER_CA="$file"
+}
+case "$PALANTIR_MASTER_URL" in
+  https://*)
+    if [ -z "$PALANTIR_MASTER_CA" ] && [ -n "$PALANTIR_MASTER_CA_SHA256" ] && [ "${DRY_RUN:-0}" != "1" ]; then fetch_master_ca; fi
+    if [ -n "$PALANTIR_MASTER_CA" ] && [ -f "$PALANTIR_MASTER_CA" ]; then
+      CURL_CA=(--cacert "$PALANTIR_MASTER_CA")
+      CA_MOUNT=(-v "$PALANTIR_MASTER_CA:/etc/palantir/master-ca.crt:ro")
+    fi ;;
+  http://127.0.0.1* | http://localhost* | "") ;;
+  http://*)
+    echo -e "${YELLOW}WARNING: ${PALANTIR_MASTER_URL} is plain HTTP: the enroll token and this host's address reports can be read by anyone on the network. Use the https:// line the master prints.${NC}" ;;
+esac
 # Empty: the collector leaves out its own port and its calls to PALANTIR_MASTER_URL by itself.
 PCAP_FILTER_EXCLUDE="${PCAP_FILTER_EXCLUDE:-}"
 PCAP_STORAGE_DIR="${PCAP_AGENT_STORAGE_DIR:-${PCAP_STORAGE_DIR:-/var/lib/palantir-agent/pcap}}"
@@ -519,6 +555,7 @@ fi
 for var in PCAP_ENABLED PCAP_INTERFACE PCAP_SNAPLEN PCAP_ROTATION_SECONDS PCAP_HISTORY_SECONDS PCAP_FULL_SECONDS PCAP_TRIM_ENABLED PCAP_MAX_SIZE_MB PCAP_FILTER_EXCLUDE PCAP_STORAGE_DIR PCAP_COMPRESSION PCAP_SNAPSHOT_TTL_SECONDS PCAP_MAX_ACTIVE_SNAPSHOTS PCAP_ALERT_SNAPLEN PCAP_ALERT_WINDOW_SECONDS PCAP_MAX_TOTAL_SIZE_MB PCAP_MAX_PINNED_SIZE_MB CATEGORY_REFRESH_SECONDS CATEGORY_TIMEOUT_SECONDS PROCESS_LIMIT SOCKET_LIMIT ACTIONS_ENABLED UNREDACTED_LOGS PALANTIR_COLLECTOR_PORT PALANTIR_MASTER_URL PALANTIR_MASTER_CA PALANTIR_ADVERTISE_URL; do
   EXTRA_ENV+=(-e "$var=${!var}")
 done
+[ "${#CA_MOUNT[@]}" -eq 0 ] || EXTRA_ENV+=(-e PALANTIR_MASTER_CA=/etc/palantir/master-ca.crt)  # the path inside the container
 for var in PROXMOX_API_URL PROXMOX_API_TOKEN PROXMOX_CA_CERT PROXMOX_INSECURE_TLS KUBERNETES_API_URL KUBERNETES_TOKEN KUBERNETES_CA_CERT; do
   if [ -n "${!var:-}" ]; then
     EXTRA_ENV+=(-e "$var=${!var}")
@@ -562,6 +599,7 @@ build_run_args() {
     "${SECURITY_OPTS[@]}"
     -v "/:/host:ro${1}"
     -v palantir-collector-state:/var/lib/palantir-agent
+    ${CA_MOUNT[@]+"${CA_MOUNT[@]}"}
     -e HOST_PROC=/host/proc -e HOST_SYS=/host/sys -e HOST_ROOT=/host -e HOST_LOG=/host/var/log
     -e HOME=/tmp
     "${EXTRA_ENV[@]}"
@@ -641,7 +679,7 @@ if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENRO
     [ "$HOST_OWN_KEY" = "0" ] || KEY_FIELD=",\"agent_token\":\"${AGENT_TOKEN}\""
     # The body goes in on stdin, so the key does not show up in the process list.
     ENROLL_CODE=$(printf '{"hostname":"%s","collector_url":"%s","os_type":"linux"%s}' "$NODE_NAME" "$COLLECTOR_URL" "$KEY_FIELD" | curl -sS --max-time 30 -o "$ENROLL_BODY" -w '%{http_code}' -X POST \
-      -H "Authorization: Bearer ${PALANTIR_ENROLL_TOKEN}" -H 'Content-Type: application/json' \
+      ${CURL_CA[@]+"${CURL_CA[@]}"} -H "Authorization: Bearer ${PALANTIR_ENROLL_TOKEN}" -H 'Content-Type: application/json' \
       --data-binary @- \
       "${PALANTIR_MASTER_URL%/}/api/v1/nodes" 2>/dev/null) || ENROLL_CODE="000"
     case "$ENROLL_CODE" in
