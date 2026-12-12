@@ -79,9 +79,15 @@ coverage/
 frontend/coverage/
 frontend/test-results/
 
-# AI assistant tooling: its settings, skills and lock file stay out of the repository
+# AI assistant tooling: its settings, skills, notes and lock file stay out of the repository
 .claude/
 skills-lock.json
+.impeccable/
+.playwright-mcp/
+/DESIGN.md
+/PRODUCT.md
+# Working plans. They can list weaknesses that are not fixed yet.
+docs/plans/
 
 # Screenshots and scratch files pasted into the repo folder
 pasted*.png
@@ -90,3 +96,10 @@ Screenshot*.jpg
 *.orig
 *.rej
 
+
+# Design working images (before/after/reference screenshots) stay local; only docs/design/README.md is tracked
+docs/design/**/*.png
+docs/design/**/*.jpg
+docs/design/**/*.jpeg
+docs/design/**/*.webp
+docs/design/**/*.gif
