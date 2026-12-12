@@ -24,9 +24,19 @@ MAX_NAMES = 50
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
+MAX_DN = 1024
+
+
 def _name(name: x509.Name) -> str:
     common = name.get_attributes_for_oid(NameOID.COMMON_NAME)
     return text(str(common[0].value) if common else name.rfc4514_string())
+
+
+def _full_name(name: x509.Name) -> str:
+    """Every attribute in certificate order ("C=US, O=..., CN=..."), the form detection rules are written against."""
+    spelled = {NameOID.EMAIL_ADDRESS: "emailAddress", NameOID.SERIAL_NUMBER: "serialNumber"}
+    full = ", ".join(f"{spelled.get(a.oid, a.rfc4514_attribute_name)}={a.value}" for a in name)
+    return "".join(c for c in full[:MAX_DN] if c.isprintable())  # not text(): its short cap would cut off the CN
 
 
 def _key(public: Any) -> tuple[str, int | None]:
@@ -70,6 +80,7 @@ def parse_chain(hex_chain: str) -> dict[str, Any] | None:
             signature_hash = None
         return {
             "subject": _name(cert.subject), "issuer": _name(cert.issuer),
+            "subject_dn": _full_name(cert.subject), "issuer_dn": _full_name(cert.issuer),
             "sans": [text(n) for n in names.get_values_for_type(x509.DNSName)][:MAX_NAMES] if names else [],
             "not_before": cert.not_valid_before_utc.strftime(_TIME), "not_after": cert.not_valid_after_utc.strftime(_TIME),
             # SHA-1 because the public lists (abuse.ch SSLBL) are keyed by it; it identifies a certificate here, it vouches for nothing.

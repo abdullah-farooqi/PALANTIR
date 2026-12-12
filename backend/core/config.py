@@ -258,6 +258,9 @@ class Settings(BaseSettings):
     PCAP_THREAT_FEEDS_ENABLED: bool = Field(
         default=True, description="Download free public IP blocklists daily and match them offline"
     )
+    PCAP_DETECTION_RULES_ENABLED: bool = Field(
+        default=True, description="Download the free ET Open rules daily and alert on the names they list"
+    )
     PCAP_THREAT_INTEL_RATE_PER_MIN: int = Field(default=10, ge=1, le=60)
     NODE_REACHABLE_SECONDS: int = Field(default=180, ge=30)
     NODE_STALE_SECONDS: int = Field(default=900, ge=60)

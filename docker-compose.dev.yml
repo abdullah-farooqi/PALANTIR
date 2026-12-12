@@ -1,0 +1,17 @@
+# For development: run the code in this checkout instead of the code built into the image.
+# Add this line to .env, then use docker compose as usual:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml
+# Rebuild (docker compose build) after changing requirements.txt.
+services:
+  backend:
+    volumes: ["./backend:/app", "./sql:/sql:ro"]  # sql: schema for the separate test database
+  celery_worker:
+    volumes: &source ["./backend:/app"]
+  celery_worker_transfer:
+    volumes: *source
+  celery_worker_metrics:
+    volumes: *source
+  celery_worker_core:
+    volumes: *source
+  celery_beat:
+    volumes: *source

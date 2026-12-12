@@ -72,6 +72,7 @@ def no_live_query_model(monkeypatch):
 
     monkeypatch.setattr(settings, "COPILOT_LLM_URL", "")
     monkeypatch.setattr(settings, "PCAP_THREAT_FEEDS_ENABLED", False)
+    monkeypatch.setattr(settings, "PCAP_DETECTION_RULES_ENABLED", False)
     monkeypatch.setattr(settings, "ABUSEIPDB_API_KEY", "")
     monkeypatch.setattr(settings, "OTX_API_KEY", "")
     monkeypatch.setattr(settings, "MALWAREBAZAAR_API_KEY", "")

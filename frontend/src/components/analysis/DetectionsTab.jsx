@@ -6,9 +6,9 @@ import { formatDateTime } from '../../lib/format';
 const SEVERITY_TONE = { critical: 'red', high: 'red', medium: 'yellow', low: 'dim' };
 const SEVERITY_FILTERS = [
   { value: '', label: 'All' }, { value: 'critical', label: 'Critical' }, { value: 'high', label: 'High' },
-  { value: 'medium', label: 'Medium' }, { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' }, { value: 'low', label: 'Low' }, { value: 'info', label: 'Info' },
 ];
-const SEVERITY_ORDER = ['low', 'medium', 'high', 'critical'];
+const SEVERITY_ORDER = ['info', 'low', 'medium', 'high', 'critical'];
 
 const endpoint = (ip, port) => (ip ? `${ip}${port ? `:${port}` : ''}` : '—');
 const wrap = { whiteSpace: 'normal', overflow: 'visible', maxWidth: 420 };
@@ -58,7 +58,7 @@ export default function DetectionsTab({ EMPTY_HINTS, collectionItems, collection
         <ShieldAlert size={16} aria-hidden="true" />
         <span>
           {total != null && <strong>{total} detection{total === 1 ? '' : 's'}. </strong>}
-          Behaviour rules run over the whole capture: floods, scans, tunnelling, beaconing, disguised files and exploit attempts. A detection is a lead to check, not proof of a break-in. Worst first; select a row for the evidence.
+          Behaviour rules run over the whole capture: floods, scans, tunnelling, beaconing, disguised files and exploit attempts. Listed domains and certificates are matched against the detection rules. A detection is a lead to check, not proof of a break-in. Worst first; select a row for the evidence.
         </span>
       </div>
       <Chips options={SEVERITY_FILTERS} value={filter || ''} onChange={setFilter} />

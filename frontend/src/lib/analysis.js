@@ -375,6 +375,7 @@ export function evidenceHash({ host, evidence, stage } = {}) {
 
 // Each rule's plain-language name, so the table says what was found instead of a code word.
 export const DETECTION_LABELS = {
+  rule_match: 'Detection rule match',
   syn_flood: 'SYN flood', datagram_flood: 'UDP/ICMP flood', port_scan: 'Port scan', stealth_scan: 'Stealth scan (NULL/XMAS/FIN)',
   dns_tunnelling: 'DNS tunnelling', icmp_tunnelling: 'ICMP tunnelling', beaconing: 'Beaconing',
   disguised_executable: 'Disguised executable', exploit_attempt: 'Exploit attempt', known_malware: 'Known malware',
