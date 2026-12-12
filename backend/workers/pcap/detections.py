@@ -27,6 +27,7 @@ from models.pcap_analysis import (
     PcapIocs,
     PcapThreatIntelCache,
 )
+from services.pcap_views import host_name, sent_hashes
 from services.threat_feeds import load_feeds, load_indicators, match_address, match_domain, match_file, source_records
 from workers.celery_app import celery_app
 from workers.pcap.artifacts import _clean
@@ -256,7 +257,7 @@ def pcap_analysis_extract_iocs(
         elif art.artifact_type == "http_request":
             headers = meta.get("headers") or {}
             host = headers.get("host")
-            host_domain = urllib.parse.urlsplit(f"//{host}").hostname if host else None
+            host_domain = host_name(host)
             if host_domain and not _is_ip_literal(host_domain):
                 add_ioc("domain", host_domain, {"source": "http_host"}, flow_id=f_id, artifact_id=a_id)
             uri = meta.get("uri")
@@ -266,12 +267,13 @@ def pcap_analysis_extract_iocs(
         elif art.artifact_type in ("http_response", "http_file"):
             # Extract domain/URL from the source_uri stored on the artifact
             if art.source_uri:
-                add_ioc("url", art.source_uri, {"source": "http_response", "artifact_type": art.artifact_type}, flow_id=f_id, artifact_id=a_id)
+                source = "http_upload" if meta.get("direction") == "upload" else "http_response"
+                add_ioc("url", art.source_uri, {"source": source, "artifact_type": art.artifact_type}, flow_id=f_id, artifact_id=a_id)
                 # Also extract hostname from the URI
                 try:
                     parsed_uri = urllib.parse.urlparse(art.source_uri)
                     if parsed_uri.hostname and not _is_ip_literal(parsed_uri.hostname):
-                        add_ioc("domain", parsed_uri.hostname, {"source": "http_response_host"}, flow_id=f_id, artifact_id=a_id)
+                        add_ioc("domain", parsed_uri.hostname, {"source": f"{source}_host"}, flow_id=f_id, artifact_id=a_id)
                 except Exception:
                     pass
 
@@ -506,6 +508,8 @@ def pcap_analysis_enrich_iocs(
                 ~func.coalesce(PcapIocs.artifact_id.in_(
                     select(PcapArtifacts.id).where(PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type == "http_response")
                 ), False),
+                # What was sent may be private, so its hash is only matched against the local lists.
+                PcapIocs.ioc_value.not_in(sent_hashes(run_id)),
             ).order_by(PcapIocs.occurrence_count.desc(), PcapIocs.id)  # if time runs out, the busiest are done
         ).scalars().all()
 

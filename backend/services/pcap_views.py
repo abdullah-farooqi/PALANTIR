@@ -23,6 +23,27 @@ def _is_local(column: Any) -> Any:
     return or_(*(column.op("<<=")(cast(literal(network), INET)) for network in _LOCAL_NETWORKS))
 
 
+def is_upload_record() -> Any:
+    """A file record for something a host sent rather than received."""
+    return func.coalesce(PcapArtifacts.metadata_json["direction"].astext, "") == "upload"
+
+
+def sent_hashes(run_id: str) -> Any:
+    """Hashes of everything the capture shows being sent in a request or upload. These stay on this server."""
+    return select(PcapArtifacts.sha256).where(
+        PcapArtifacts.run_id == run_id, PcapArtifacts.sha256.is_not(None),
+        or_(PcapArtifacts.artifact_type == "http_request", is_upload_record()),
+    )
+
+
+def host_name(value: str | None) -> str | None:
+    """The host in a Host header, or None when there is none or it cannot be read."""
+    try:
+        return urlsplit(f"//{value or ''}").hostname
+    except ValueError:
+        return None
+
+
 def collector_endpoints(urls: Iterable[str | None]) -> list[tuple[str, int]]:
     """(IP, port) pairs of registered collectors. PALANTIR polls these every minute."""
     endpoints = set()
@@ -151,9 +172,11 @@ def build_exchanges(
                 "id": artifact.id, "client_ip": client, "client_port": client_port,
                 "server_ip": server, "server_port": server_port, "session_id": artifact.session_id,
                 "time": meta.get("seen_at"), "method": None, "url": artifact.source_uri, "status": None,
-                "reason": None, "request": None, "response": None, "cves": [],
+                "reason": None, "request": None, "response": None, "uploads": [], "cves": [],
             }
-        if is_request:
+        if meta.get("direction") == "upload":
+            entry["uploads"].append(_part(artifact))
+        elif is_request:
             entry.update(request=_part(artifact), method=meta.get("method"), url=artifact.source_uri or meta.get("uri"),
                          time=meta.get("seen_at"), url_truncated=bool(meta.get("uri_truncated")))
         else:
@@ -176,6 +199,7 @@ def _has_file(exchange: dict[str, Any]) -> bool:
     response, request = exchange["response"], exchange["request"]
     return bool(
         (response and response["artifact_type"] == "http_file" and response["has_file"])
+        or exchange.get("uploads")
         or (request and _is_upload(request))
     )
 
@@ -220,6 +244,7 @@ async def http_exchanges(
             if needle in " ".join(str(v) for v in (
                 e["method"], e["url"], e["status"], e["client_ip"], e["server_ip"],
                 (e["response"] or {}).get("filename"), (e["response"] or {}).get("sha256"),
+                *(value for upload in e["uploads"] for value in (upload["filename"], upload["sha256"])),
             )).lower()
         ]
     counts = {name: sum(1 for e in visible if match(e)) for name, match in HTTP_VIEWS.items()}
