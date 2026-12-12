@@ -15,7 +15,6 @@ x-celery-worker: &celery-worker
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:
-    - ./backend:/app
     - evidence_data:/var/lib/palantir-evidence
   environment:
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
@@ -41,6 +40,7 @@ x-celery-worker: &celery-worker
     PCAP_TASK_TIME_LIMIT: ${PCAP_TASK_TIME_LIMIT:-900}
     PCAP_ARTIFACT_MAX_SIZE_MB: ${PCAP_ARTIFACT_MAX_SIZE_MB:-10}
     PCAP_THREAT_FEEDS_ENABLED: ${PCAP_THREAT_FEEDS_ENABLED:-1}
+    PCAP_DETECTION_RULES_ENABLED: ${PCAP_DETECTION_RULES_ENABLED:-1}
     ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
     OTX_API_KEY: ${OTX_API_KEY:-}
     PCAP_ABUSEIPDB_MIN_CONFIDENCE: ${PCAP_ABUSEIPDB_MIN_CONFIDENCE:-75}
@@ -112,8 +112,6 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./backend:/app
-      - ./sql:/sql:ro  # schema for the separate test database
       - evidence_data:/var/lib/palantir-evidence
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
@@ -158,6 +156,7 @@ services:
       PCAP_TASK_TIME_LIMIT: ${PCAP_TASK_TIME_LIMIT:-900}
       PCAP_ARTIFACT_MAX_SIZE_MB: ${PCAP_ARTIFACT_MAX_SIZE_MB:-10}
       PCAP_THREAT_FEEDS_ENABLED: ${PCAP_THREAT_FEEDS_ENABLED:-1}
+      PCAP_DETECTION_RULES_ENABLED: ${PCAP_DETECTION_RULES_ENABLED:-1}
       ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
       OTX_API_KEY: ${OTX_API_KEY:-}
       PCAP_ABUSEIPDB_MIN_CONFIDENCE: ${PCAP_ABUSEIPDB_MIN_CONFIDENCE:-75}
@@ -381,7 +380,6 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./backend:/app
       - evidence_data:/var/lib/palantir-evidence
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}

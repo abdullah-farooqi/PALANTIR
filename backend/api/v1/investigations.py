@@ -1032,7 +1032,7 @@ async def get_investigation_analysis_collection(
     ioc_type: Optional[str] = Query(default=None, max_length=32),
     is_allowlisted: Optional[bool] = None,
     threat_match: Optional[bool] = Query(default=None, description="iocs only: true keeps indicators a threat list matched and that are not allowlisted"),
-    severity: Optional[str] = Query(default=None, pattern="^(none|low|medium|high|critical)$"),
+    severity: Optional[str] = Query(default=None, pattern="^(none|info|low|medium|high|critical)$"),
     limit: int = Query(default=50, ge=1, le=100),
     cursor: Optional[str] = None,
     session: AsyncSession = Depends(get_session),

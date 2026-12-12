@@ -154,6 +154,10 @@ def _write_atomic(path: Path, content: str) -> None:
 
 
 def _download(url: str) -> str:
+    return _download_bytes(url).decode("utf-8", errors="replace")
+
+
+def _download_bytes(url: str) -> bytes:
     chunks, size, started = [], 0, time.monotonic()
     with httpx.stream("GET", url, timeout=30.0, follow_redirects=False,
                       headers={"User-Agent": "palantir-threat-feeds"}) as response:
@@ -166,7 +170,7 @@ def _download(url: str) -> str:
             if time.monotonic() - started > MAX_SECONDS:
                 raise ValueError("download too slow")
             chunks.append(chunk)
-    return b"".join(chunks).decode("utf-8", errors="replace")
+    return b"".join(chunks)
 
 
 def _age(stamp: str | None, now: datetime) -> timedelta:

@@ -452,7 +452,9 @@ Reboot, crash and IP-change behaviour, systemd units, port overrides and the fre
 
 ### The Forensic Analysis Chain
 
-The engine is the Palantir Native DPI & Deep Stream Reassembly Engine. It does not run Suricata or Zeek. Each step records its measured duration.
+The engine is the Palantir Native DPI & Deep Stream Reassembly Engine. It does not run Suricata or Zeek. It does read the free Suricata-format [ET Open rules](https://rules.emergingthreats.net/) for domain names, TLS server names and certificates: each installation downloads them daily (`PCAP_DETECTION_RULES_ENABLED=0` turns this off), and rules that need more than names are counted, not run. Each step records its measured duration.
+
+The containers run the code built into the image, so `git pull` alone does not update them: run `docker compose pull && docker compose up -d` after a release. Developers who want their checkout to run add `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` to `.env`, then `docker compose build` (again whenever `requirements.txt` changes).
 
 1. **Stage 1: Validation**: Checks PCAP/PCAPNG magic bytes, link type and snaplen from the header only (`pcap_analysis_validate`).
 2. **Stages 2-4: One pass over the capture** (`pcap_analysis_parse_capture`), reported as three steps:

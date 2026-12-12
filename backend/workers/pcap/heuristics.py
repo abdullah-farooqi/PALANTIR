@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 
 from models.pcap_analysis import PcapArtifacts, PcapCveMatches, PcapDetections, PcapFlows, PcapIocs, TcpSessions
+from services.detection_rules import load_rules
 from services.pcap_views import internal_traffic
 from workers.pcap import certs
 from workers.pcap.fingerprints import fingerprint_detections
@@ -68,7 +69,10 @@ _TABS = {"syn_flood": "sessions", "port_scan": "sessions", "datagram_flood": "co
          "smb_auth_failures": "artifacts", "lateral_movement": "artifacts", "admin_share_access": "artifacts", "kerberoasting": "artifacts",
          "kerberos_failures": "artifacts", "expired_certificate": "artifacts", "self_signed_certificate": "artifacts",
          "certificate_name_mismatch": "artifacts", "weak_certificate": "artifacts", "known_bad_tls_fingerprint": "artifacts",
-         "known_bad_certificate": "artifacts", "known_bad_domain": "iocs"}
+         "known_bad_certificate": "artifacts", "known_bad_domain": "iocs", "rule_match": "detections"}
+
+
+MAX_RULE_ALERTS, MAX_NAME_RECORDS = 200, 100_000
 
 
 def floor(severity: str) -> float:
@@ -284,6 +288,78 @@ def _certificate_findings(meta: dict[str, Any], seen: set[tuple[str, str, str, s
     if weak and once("weak"):
         add("weak_certificate", "low", f"{who} presented a certificate with {' and '.join(weak)}, which no longer holds up against a determined attacker",
             confidence="high", dst_ip=server, details={"key": f"{meta.get('key_type')} {meta.get('key_bits')}", "signature": meta.get("signature_hash")})
+
+
+def _serial(value: Any) -> str | None:
+    """A certificate serial as rules write it: "00:C5:5A", with the leading zero byte its encoding has."""
+    try:
+        number = int(str(value).replace(":", ""), 16)
+        size = number.bit_length() // 8 + 1  # one spare bit for the sign, as the certificate encodes it
+        return ":".join(f"{byte:02X}" for byte in number.to_bytes(size, "big"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _seen_names(session: Any, run_id: str) -> Any:
+    """What the name rules look at: (event, flow source, flow destination, ports, time)."""
+    rows = session.execute(
+        select(PcapArtifacts.artifact_type, PcapArtifacts.metadata_json, PcapFlows.src_ip, PcapFlows.dst_ip,
+               PcapFlows.src_port, PcapFlows.dst_port, PcapFlows.first_seen)
+        .outerjoin(PcapFlows, PcapFlows.id == PcapArtifacts.flow_id)
+        .where(PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type.in_(
+            ("dns_query", "dns_response", "tls_client_hello", "tls_ja4", "tls_certificate")))
+        .order_by(PcapArtifacts.id).limit(MAX_NAME_RECORDS))
+    for kind, meta, src, dst, sport, dport, seen_at in rows:
+        meta = meta if isinstance(meta, dict) else {}
+        # A capture that starts at a reply has the server as the source; report the side that asked.
+        if kind.startswith("dns_") and sport == 53 and dport != 53:
+            src, dst, sport, dport = dst, src, dport, sport
+        if kind.startswith("dns_"):
+            event = {"dns.query": meta.get("query_name")}
+        elif kind == "tls_certificate":
+            event = {"tls.sni": meta.get("sni"), "tls.cert_serial": _serial(meta.get("serial"))}
+            for part in ("subject", "issuer"):
+                short = meta.get(part)
+                # Runs analysed before the full name was stored only have the common name.
+                event[f"tls.cert_{part}"] = meta.get(f"{part}_dn") or (f"CN={short}" if short else None)
+        else:
+            event = {"tls.sni": meta.get("sni")}
+        event = {key: str(value) for key, value in event.items() if value}
+        if event:
+            yield kind, event, (src, dst, sport, dport, seen_at)
+
+
+def _rule_detections(session: Any, run_id: str, add: Any) -> None:
+    rules = load_rules()
+    if rules is None:
+        return
+    matched: dict[tuple[int, str | None], dict[str, Any]] = {}
+    cache: dict[tuple, list] = {}
+    for kind, event, where in _seen_names(session, run_id):
+        key = tuple(sorted(event.items()))
+        if key not in cache:
+            cache[key] = rules.match(event)
+        for rule in cache[key]:
+            buffer = rule.anchor[0]
+            hit = matched.setdefault((rule.sid, str(where[0]) if where[0] else None),
+                                     {"rule": rule, "where": where, "name": event[buffer], "seen": 0})
+            # A reply, a second fingerprint, or the certificate that follows a server name is the same occurrence.
+            repeat = kind in ("dns_response", "tls_ja4") or (kind == "tls_certificate" and buffer == "tls.sni")
+            hit["seen"] += not repeat
+    order = sorted(matched.values(), key=lambda h: (-floor(h["rule"].severity), h["rule"].severity == "info", h["rule"].sid))
+    # Every rule gets one place before any rule gets a second, so one busy rule cannot crowd out the rest.
+    listed, first, again = set(), [], []
+    for hit in order:
+        (again if hit["rule"].sid in listed else first).append(hit)
+        listed.add(hit["rule"].sid)
+    for hit in (first + again)[:MAX_RULE_ALERTS]:
+        rule, (src, dst, _sport, dport, seen_at) = hit["rule"], hit["where"]
+        add("rule_match", rule.severity, f"{rule.msg}: {hit['name']}", kind="signature_alert", confidence="medium",
+            signature_id=str(rule.sid), signature=rule.msg[:512], src_ip=src, dst_ip=dst, dst_port=dport,
+            detected_at=seen_at, details={"name": hit["name"], "seen": max(hit["seen"], 1), "classtype": rule.classtype})
+    if len(order) > MAX_RULE_ALERTS:
+        add("rule_match", "info", f"{len(order) - MAX_RULE_ALERTS:,} more rule matches are not listed; "
+            f"the {MAX_RULE_ALERTS} most severe are shown", kind="signature_alert")
 
 
 def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: Any,
@@ -509,4 +585,5 @@ def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: An
                 f"{ioc.ioc_value} ({match.get('description')})",
                 kind="signature_alert", confidence="medium", details={"address": ioc.ioc_value})
 
-    return sorted(found, key=lambda d: floor(d.severity), reverse=True)
+    _rule_detections(session, run_id, add)
+    return sorted(found, key=lambda d: (floor(d.severity), d.severity != "info"), reverse=True)

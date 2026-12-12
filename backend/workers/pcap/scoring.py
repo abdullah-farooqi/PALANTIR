@@ -222,7 +222,7 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
 
     # The worst finding carries the points the floor added; the measured factors keep theirs.
     lift = round(overall_score * 10) - round(measured_score * 10)
-    top_risk_factors[:0] = [risk_factor(d, lift if n == 0 else 0) for n, d in enumerate(detections[:5])]
+    top_risk_factors[:0] = [risk_factor(d, lift if n == 0 else 0) for n, d in enumerate([d for d in detections if d.severity != "info"][:5])]
 
     composite_weights = {
         "cvss": {"weight_pct": 45, "points": round(cvss_base_max * 4.5, 1)},
@@ -233,7 +233,7 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
     with get_sync_session() as session:
         session.execute(delete(PcapSeverityScores).where(PcapSeverityScores.run_id == run_id))
         session.execute(delete(PcapDetections).where(PcapDetections.run_id == run_id, PcapDetections.source == "heuristic"))
-        session.add_all(detections)
+        session.add_all(detections[::-1])  # the API pages newest first, so the worst is saved last
         session.add(
             PcapSeverityScores(
                 run_id=run_id,
