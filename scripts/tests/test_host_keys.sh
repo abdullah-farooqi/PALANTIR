@@ -18,7 +18,11 @@ cat > "$WORK/bin/curl" <<'STUB'
 out=/dev/null; prev=""
 for arg in "$@"; do [ "$prev" = -o ] && out=$arg; prev=$arg; done
 case "$*" in
+  *"palantir-ca.crt"*)
+    # the master's certificate authority: only the answer for the address that was asked for
+    cp "$STATE/ca.crt" "$out"; exit 0 ;;
   *"/api/v1/nodes"*)
+    printf '%s\n' "$*" > "$STATE/curl-args"
     cat > "$STATE/body"
     if [ -f "$STATE/reply" ]; then sed -n '2,$p' "$STATE/reply" > "$out"; sed -n 1p "$STATE/reply" | tr -d '\n'; else printf 201; fi ;;
 esac
@@ -107,5 +111,21 @@ printf '409\n{"detail":"The master holds a different key for this host. An admin
 run_host enroll-F HOME="$WORK/home4"
 check "a refusal from the master is shown with its reason" 'grep -q "holds a different key" "$WORK/out" && grep -q "NOT updated" "$WORK/out"'
 rm -f "$STATE/reply"
+
+# a master that speaks HTTPS with its own certificate authority: trusted by fingerprint, never by the network
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/ca.key" -out "$STATE/ca.crt" -subj "/CN=palantir-test-ca" -days 2 2>/dev/null
+CA_SHA=$(openssl x509 -noout -fingerprint -sha256 -in "$STATE/ca.crt" | sed 's/.*=//; s/://g')
+run_host enroll-G HOME="$WORK/home5" PALANTIR_MASTER_URL=https://192.0.2.10:8444 PALANTIR_MASTER_CA_SHA256="$CA_SHA"; CODE=$?
+check "a master whose certificate authority matches the fingerprint is used, over HTTPS with that authority" \
+  '[ "$CODE" -eq 0 ] && grep -q -- "--cacert $WORK/home5/.config/palantir/master-ca-" "$STATE/curl-args" && grep -q "Registered on the master" "$WORK/out"'
+check "the collector gets the authority too, for its own address reports" \
+  'grep -q -- "/etc/palantir/master-ca.crt:ro" "$STATE/docker-run" && grep -q "PALANTIR_MASTER_CA=/etc/palantir/master-ca.crt" "$STATE/docker-run"'
+check "the authority file is private" '[ "$(stat -c %a "$WORK"/home5/.config/palantir/master-ca-*.crt)" = 600 ]'
+rm -f "$STATE/body" "$STATE/curl-args"
+run_host enroll-H HOME="$WORK/home6" PALANTIR_MASTER_URL=https://192.0.2.10:8444 PALANTIR_MASTER_CA_SHA256=0000000000000000000000000000000000000000000000000000000000000000; CODE=$?
+check "another machine answering for the master is refused, and nothing is sent to it" \
+  '[ "$CODE" -ne 0 ] && grep -q "does not have the fingerprint" "$WORK/out" && [ ! -f "$STATE/body" ]'
+run_host enroll-I HOME="$WORK/home7"
+check "plain HTTP to another machine is warned about" 'grep -q "plain HTTP" "$WORK/out"'
 
 exit "$FAILED"

@@ -150,14 +150,14 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
         const y = TOP_OFFSET + totalRows * CELL - (r + 1) * CELL;
         if (r < totalFilled) {
           if (r < usrFilled) {
-            ctx.fillStyle = '#22c55e'; // User Space (emerald green)
+            ctx.fillStyle = '#4CAF50'; // User Space (emerald green)
           } else if (r < usrFilled + sysFilled) {
             ctx.fillStyle = '#06b6d4'; // Kernel / System (cyan / teal)
           } else {
-            ctx.fillStyle = '#f59e0b'; // I/O Wait (amber)
+            ctx.fillStyle = '#FB8C00'; // I/O Wait (amber)
           }
         } else {
-          ctx.fillStyle = '#0D0E10'; // Unfilled dot cell
+          ctx.fillStyle = '#12110D'; // Unfilled dot cell
         }
         ctx.fillRect(GUTTER_W + c * CELL, y, dotW, dotH);
       }
@@ -193,7 +193,7 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
                 bottom: `${pct}%`,
                 right: 4,
                 transform: 'translateY(50%)',
-                color: isMax || isMin ? '#4CC38A' : '#8B93A0',
+                color: isMax || isMin ? '#4CAF50' : '#B5B5B5',
                 fontSize: 12,
                 fontWeight: isMax || isMin ? 800 : 600,
               }}
@@ -213,7 +213,7 @@ function StackedCpuGraph({ points = [], range, height = 250 }) {
           display: 'flex',
           justifyContent: 'space-between',
           fontSize: 12,
-          color: '#8B93A0',
+          color: '#B5B5B5',
           fontFamily: 'JetBrains Mono, monospace',
           pointerEvents: 'none',
           paddingRight: 6,
@@ -280,9 +280,9 @@ export function CpuBox({ data, range, setRange }) {
     <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
       <Chips value={range.key} onChange={(k) => setRange(RANGES.find((r) => r.key === k))} options={RANGES.map((r) => ({ value: r.key, label: r.label }))} />
       <div style={{ display: 'flex', gap: 12, fontSize: 12, fontWeight: 600, marginLeft: 6, }}>
-        <span style={{ color: '#4CC38A' }}>■ usr</span>
-        <span style={{ color: '#E8EAED' }}>■ sys</span>
-        <span style={{ color: '#F5A524' }}>■ iowait</span>
+        <span style={{ color: '#4CAF50' }}>■ usr</span>
+        <span style={{ color: '#FFFFFF' }}>■ sys</span>
+        <span style={{ color: '#FB8C00' }}>■ iowait</span>
       </div>
     </div>
   );
@@ -293,7 +293,6 @@ export function CpuBox({ data, range, setRange }) {
 
   return (
     <Box
-      n={1}
       title={cpuHeaderTitle}
       controls={controls}
       hot
@@ -309,53 +308,53 @@ export function CpuBox({ data, range, setRange }) {
         </div>
 
         {/* Middle Column (~25%): Core Matrix Grid */}
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', background: 'rgba(13, 14, 16, 0.5)', border: '1px solid #1D2126', borderRadius: 8, padding: '10px 12px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', background: 'rgba(13, 14, 16, 0.5)', border: '1px solid #2A2A2A', borderRadius: 8, padding: '10px 12px' }}>
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', marginBottom: 8 }}>
               CORES{coreCount > 0 ? ` (${coreCount})` : ''}
             </div>
             {coresList.length === 0 && <Empty>No data available</Empty>}
             <div style={{ display: 'grid', gridTemplateColumns: coreCount > 8 ? 'repeat(2, 1fr)' : '1fr', gap: '4px 10px', maxHeight: 165, overflowY: 'auto', paddingRight: 2 }}>
               {coresList.map((c) => (
                 <div key={c.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', minWidth: 26, fontWeight: 600 }}>
+                  <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', minWidth: 26, fontWeight: 600 }}>
                     C{String(c.id).padStart(2, '0')}
                   </span>
                   <Meter pct={c.pct} tone="usage" style={{ height: 6, margin: '0 6px' }} />
-                  <span style={{ color: c.pct > 75 ? '#E5484D' : '#E8EAED', fontFamily: 'JetBrains Mono, monospace', fontSize: 12, minWidth: 32, textAlign: 'right', fontWeight: 600 }}>
+                  <span style={{ color: c.pct > 75 ? '#FF5252' : '#FFFFFF', fontFamily: 'JetBrains Mono, monospace', fontSize: 12, minWidth: 32, textAlign: 'right', fontWeight: 600 }}>
                     {Math.round(c.pct)}%
                   </span>
                 </div>
               ))}
             </div>
           </div>
-          <div style={{ borderTop: '1px solid #1D2126', paddingTop: 8, marginTop: 8, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' }}>
-            <div style={{ color: '#8B93A0', display: 'flex', alignItems: 'center', gap: 6, width: '100%', marginBottom: 5 }}>
-              <span style={{ color: '#8B93A0', fontWeight: 600 }}>Load:</span>
+          <div style={{ borderTop: '1px solid #2A2A2A', paddingTop: 8, marginTop: 8, fontSize: 12, fontFamily: 'JetBrains Mono, monospace' }}>
+            <div style={{ color: '#B5B5B5', display: 'flex', alignItems: 'center', gap: 6, width: '100%', marginBottom: 5 }}>
+              <span style={{ color: '#B5B5B5', fontWeight: 600 }}>Load:</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, justifyContent: 'flex-end' }}>
-                <span style={{ color: '#E8EAED', fontWeight: 600 }}>
-                  {l1} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 12 }}>(1m)</span>
+                <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
+                  {l1} <span style={{ color: '#B5B5B5', fontWeight: 400, fontSize: 12 }}>(1m)</span>
                 </span>
-                <span style={{ color: '#E8EAED', fontWeight: 600 }}>
-                  {l5} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 12 }}>(5m)</span>
+                <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
+                  {l5} <span style={{ color: '#B5B5B5', fontWeight: 400, fontSize: 12 }}>(5m)</span>
                 </span>
-                <span style={{ color: '#E8EAED', fontWeight: 600 }}>
-                  {l15} <span style={{ color: '#8B93A0', fontWeight: 400, fontSize: 12 }}>(15m)</span>
+                <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
+                  {l15} <span style={{ color: '#B5B5B5', fontWeight: 400, fontSize: 12 }}>(15m)</span>
                 </span>
               </div>
             </div>
-            <div style={{ color: '#8B93A0', display: 'flex', justifyContent: 'space-between', width: '100%', flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
-              <span>Current: <span style={{ color: '#E8EAED', fontWeight: 600 }}>{sys.cpuPct != null ? formatPercent(sys.cpuPct, 0) : '—'}</span></span>
-              <span>Avg: <span style={{ color: '#E8EAED', fontWeight: 600 }}>{formatPercent(avg, 0)}</span></span>
-              <span>Max: <span style={{ color: '#F5A524', fontWeight: 600 }}>{formatPercent(peak, 0)}</span></span>
+            <div style={{ color: '#B5B5B5', display: 'flex', justifyContent: 'space-between', width: '100%', flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
+              <span>Current: <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{sys.cpuPct != null ? formatPercent(sys.cpuPct, 0) : '—'}</span></span>
+              <span>Avg: <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatPercent(avg, 0)}</span></span>
+              <span>Max: <span style={{ color: '#FB8C00', fontWeight: 600 }}>{formatPercent(peak, 0)}</span></span>
             </div>
           </div>
         </div>
 
         {/* Right Column (~25%): Top Apps by CPU */}
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', background: 'rgba(13, 14, 16, 0.5)', border: '1px solid #1D2126', borderRadius: 8, padding: '10px 12px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', background: 'rgba(13, 14, 16, 0.5)', border: '1px solid #2A2A2A', borderRadius: 8, padding: '10px 12px' }}>
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', marginBottom: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', marginBottom: 8 }}>
               Top apps by CPU
             </div>
             {topCpu.length === 0 ? (
@@ -366,13 +365,13 @@ export function CpuBox({ data, range, setRange }) {
                   const pctVal = Math.min(100, Math.max(0, a.cpu || 0));
                   return (
                     <div key={a.name} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, width: '100%' }}>
-                      <span style={{ color: '#E8EAED', fontWeight: 600, width: 140, flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={a.name}>
+                      <span style={{ color: '#FFFFFF', fontWeight: 600, width: 140, flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={a.name}>
                         {a.name}
                       </span>
                       <div style={{ flex: 1, minWidth: 40 }}>
                         <Meter pct={pctVal} tone="cool" style={{ height: 5 }} />
                       </div>
-                      <span style={{ color: '#E8EAED', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, fontSize: 12, width: 46, textAlign: 'right', flexShrink: 0 }}>
+                      <span style={{ color: '#FFFFFF', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, fontSize: 12, width: 46, textAlign: 'right', flexShrink: 0 }}>
                         {a.cpu > 0 && a.cpu < 0.1 ? a.cpu.toFixed(2) : formatNumber(a.cpu, 1)}%
                       </span>
                     </div>

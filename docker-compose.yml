@@ -7,6 +7,11 @@ x-celery-worker: &celery-worker
   image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
   restart: unless-stopped
   stop_grace_period: 30s
+  cap_drop: [ALL]
+  # run_tshark starts tshark as "nobody" (it reads untrusted captures), which needs these two and nothing else.
+  # Without them the analysis still finishes but skips its protocol pass and says "results are partial".
+  cap_add: [SETUID, SETGID]
+  security_opt: ["no-new-privileges:true"]  # not read_only: CI and developers pip-install test tools into the running container
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:
@@ -17,6 +22,10 @@ x-celery-worker: &celery-worker
     SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
     REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
     AGENT_AUTH_TOKEN: ${AGENT_AUTH_TOKEN:?Set AGENT_AUTH_TOKEN in .env; it must match PALANTIR_AGENT_TOKEN on each remote host}
+    PALANTIR_DATA_KEY: ${PALANTIR_DATA_KEY:-}
+    ALLOW_SHARED_AGENT_TOKEN: ${ALLOW_SHARED_AGENT_TOKEN:-true}
+    PCAP_HASH_LOOKUP_ENABLED: ${PCAP_HASH_LOOKUP_ENABLED:-true}
+    AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
     METRICS_RETENTION_HOURS: ${METRICS_RETENTION_HOURS:-24}
     LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
     PCAP_STORAGE_DIR: ${PCAP_STORAGE_DIR:-/var/lib/palantir-evidence}
@@ -92,6 +101,9 @@ services:
     image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
     container_name: palantir-backend
     restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]  # the stream view runs tshark as "nobody", like the workers
+    security_opt: ["no-new-privileges:true"]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -108,15 +120,25 @@ services:
       SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-palantir}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-palantir}
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
       PALANTIR_API_READ_TOKEN: ${PALANTIR_API_READ_TOKEN:-}
+      PALANTIR_API_ANALYST_TOKEN: ${PALANTIR_API_ANALYST_TOKEN:-}
+      PALANTIR_API_OPERATOR_TOKEN: ${PALANTIR_API_OPERATOR_TOKEN:-}
       PALANTIR_API_ADMIN_TOKEN: ${PALANTIR_API_ADMIN_TOKEN:-}
       PALANTIR_API_ENROLL_TOKEN: ${PALANTIR_API_ENROLL_TOKEN:-}
+      PALANTIR_API_PREVIOUS_TOKENS: ${PALANTIR_API_PREVIOUS_TOKENS:-}
       API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-1200}
+      HEARTBEAT_RATE_LIMIT_PER_MINUTE: ${HEARTBEAT_RATE_LIMIT_PER_MINUTE:-30}
+      ENROLL_RATE_LIMIT_PER_MINUTE: ${ENROLL_RATE_LIMIT_PER_MINUTE:-10}
+      FAILED_AUTH_LIMIT_PER_MINUTE: ${FAILED_AUTH_LIMIT_PER_MINUTE:-20}
       PALANTIR_SUBNET: ${PALANTIR_SUBNET:-10.213.77.0/24}
       COPILOT_LLM_URL: ${COPILOT_LLM_URL:-}
       COPILOT_LLM_MODEL: ${COPILOT_LLM_MODEL:-}
       COPILOT_LLM_API_KEY: ${COPILOT_LLM_API_KEY:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       AGENT_AUTH_TOKEN: ${AGENT_AUTH_TOKEN:?Set AGENT_AUTH_TOKEN in .env; it must match PALANTIR_AGENT_TOKEN on each remote host}
+      PALANTIR_DATA_KEY: ${PALANTIR_DATA_KEY:-}
+      ALLOW_SHARED_AGENT_TOKEN: ${ALLOW_SHARED_AGENT_TOKEN:-true}
+      PCAP_HASH_LOOKUP_ENABLED: ${PCAP_HASH_LOOKUP_ENABLED:-true}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
       METRICS_RETENTION_HOURS: ${METRICS_RETENTION_HOURS:-24}
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
       NODE_REACHABLE_SECONDS: ${NODE_REACHABLE_SECONDS:-180}
@@ -164,17 +186,44 @@ services:
       PALANTIR_PORT_UI: ${PALANTIR_PORT_UI:-3000}
       PALANTIR_UI_ROLE: ${PALANTIR_UI_ROLE:-read}
       PALANTIR_API_READ_TOKEN: ${PALANTIR_API_READ_TOKEN:-}
+      PALANTIR_API_ANALYST_TOKEN: ${PALANTIR_API_ANALYST_TOKEN:-}
+      PALANTIR_API_OPERATOR_TOKEN: ${PALANTIR_API_OPERATOR_TOKEN:-}
       PALANTIR_API_ADMIN_TOKEN: ${PALANTIR_API_ADMIN_TOKEN:-}
     command:
       - sh
       - -c
       - |
-        if [ "$$PALANTIR_UI_ROLE" = admin ]; then export PALANTIR_UI_TOKEN="$$PALANTIR_API_ADMIN_TOKEN";
-        else export PALANTIR_UI_TOKEN="$$PALANTIR_API_READ_TOKEN"; fi
+        case "$$PALANTIR_UI_ROLE" in
+          admin) export PALANTIR_UI_TOKEN="$$PALANTIR_API_ADMIN_TOKEN" ;;
+          operator) export PALANTIR_UI_TOKEN="$$PALANTIR_API_OPERATOR_TOKEN" ;;
+          analyst) export PALANTIR_UI_TOKEN="$$PALANTIR_API_ANALYST_TOKEN" ;;
+          *) export PALANTIR_UI_TOKEN="$$PALANTIR_API_READ_TOKEN" ;;
+        esac
         exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     volumes:
       - ./frontend/dist:/srv:ro
       - ./deploy/Caddyfile.ui:/etc/caddy/Caddyfile:ro
+
+  # HTTPS front door for hosts that register themselves from other machines (profile "edge", started by the master
+  # setup when asked for). The API stays on loopback; this forwards only enrollment, heartbeats and a health probe.
+  edge:
+    image: caddy:2-alpine
+    container_name: palantir-edge
+    profiles: ["edge"]
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      - backend
+    environment:
+      PALANTIR_EDGE_HOST: ${PALANTIR_EDGE_HOST:-localhost}
+      PALANTIR_EDGE_PORT: ${PALANTIR_EDGE_PORT:-8444}
+      PALANTIR_API_ENROLL_TOKEN: ${PALANTIR_API_ENROLL_TOKEN:-}
+    ports:
+      - "${PALANTIR_EDGE_BIND_IP:-0.0.0.0}:${PALANTIR_EDGE_PORT:-8444}:${PALANTIR_EDGE_PORT:-8444}"
+    volumes:
+      - ./deploy/Caddyfile.edge:/etc/caddy/Caddyfile:ro
+      - edge_data:/data
 
   authentik-postgres:
     image: postgres:16-alpine
@@ -240,6 +289,8 @@ services:
       - authentik-server
     environment:
       PALANTIR_API_READ_TOKEN: ${PALANTIR_API_READ_TOKEN:?Set PALANTIR_API_READ_TOKEN in .env}
+      PALANTIR_API_ANALYST_TOKEN: ${PALANTIR_API_ANALYST_TOKEN:-}
+      PALANTIR_API_OPERATOR_TOKEN: ${PALANTIR_API_OPERATOR_TOKEN:-}
       PALANTIR_API_ADMIN_TOKEN: ${PALANTIR_API_ADMIN_TOKEN:?Set PALANTIR_API_ADMIN_TOKEN in .env}
       PALANTIR_API_ENROLL_TOKEN: ${PALANTIR_API_ENROLL_TOKEN:-}
       PALANTIR_HTTP_PORT: ${PALANTIR_HTTP_PORT:-8080}
@@ -355,3 +406,4 @@ volumes:
   authentik_templates:
   caddy_data:
   caddy_config:
+  edge_data:

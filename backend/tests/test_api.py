@@ -817,6 +817,10 @@ async def test_investigation_pcap_analysis_api(
             is_allowlisted=False,
         )
         session.add(ioc)
+        session.add(PcapIocs(
+            run_id=run_id, evidence_id=ev_id, ioc_type="ipv4", ioc_value="198.51.100.7", is_allowlisted=False,
+            threat_intel_match={"providers": [{"provider": "abuse.ch ThreatFox"}]},
+        ))
 
         from core.storage import get_storage_backend
         storage = get_storage_backend()
@@ -869,7 +873,7 @@ async def test_investigation_pcap_analysis_api(
     assert len(detail_json["sessions"]) == 1
     assert len(detail_json["cve_matches"]) == 1
     assert detail_json["cve_matches"][0]["cve_id"] == "CVE-2021-44228"
-    assert len(detail_json["iocs"]) == 1
+    assert len(detail_json["iocs"]) == 2
 
     compact_resp = await client.get(
         f"/api/v1/investigations/{investigation_id}/analysis/{run_id}?include_records=false"
@@ -922,6 +926,20 @@ async def test_investigation_pcap_analysis_api(
     assert artifacts.json()["items"][0]["has_file"] is True
     assert "storage_key" not in artifacts.json()["items"][0]
 
+    # Several types at once (a protocol group): the union, never more than was asked for.
+    grouped = await client.get(
+        f"/api/v1/investigations/{investigation_id}/analysis/{run_id}/collections/artifacts",
+        params={"artifact_type": "http_response,dns_query"},
+    )
+    assert grouped.status_code == 200
+    assert grouped.json()["total_count"] >= artifacts.json()["total_count"]
+    assert {row["artifact_type"] for row in grouped.json()["items"]} <= {"http_response", "dns_query"}
+    bad_type = await client.get(
+        f"/api/v1/investigations/{investigation_id}/analysis/{run_id}/collections/artifacts",
+        params={"artifact_type": "http_response;drop"},
+    )
+    assert bad_type.status_code == 422
+
     cves = await client.get(
         f"/api/v1/investigations/{investigation_id}/analysis/{run_id}/collections/cve_matches",
         params={"severity": "critical", "confidence": "high", "q": "Log4Shell"},
@@ -935,8 +953,20 @@ async def test_investigation_pcap_analysis_api(
         params={"is_allowlisted": "false"},
     )
     assert unallowlisted.status_code == 200
-    assert unallowlisted.json()["total_count"] == 1
-    assert unallowlisted.json()["items"][0]["is_allowlisted"] is False
+    assert unallowlisted.json()["total_count"] == 2
+    assert all(row["is_allowlisted"] is False for row in unallowlisted.json()["items"])
+
+    # "Threats" means a threat list matched, not merely "not allowlisted".
+    threats = await client.get(
+        f"/api/v1/investigations/{investigation_id}/analysis/{run_id}/collections/iocs",
+        params={"threat_match": "true"},
+    )
+    assert threats.status_code == 200
+    assert [row["ioc_value"] for row in threats.json()["items"]] == ["198.51.100.7"]
+    wrong_collection = await client.get(
+        f"/api/v1/investigations/{investigation_id}/analysis/{run_id}/collections/flows?threat_match=true"
+    )
+    assert wrong_collection.status_code == 400
 
     invalid_cursor = await client.get(
         f"/api/v1/investigations/{investigation_id}/analysis/{run_id}/collections/flows?cursor=invalid"

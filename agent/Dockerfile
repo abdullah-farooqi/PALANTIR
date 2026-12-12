@@ -19,5 +19,6 @@ COPY --from=builder /opt/venv /opt/venv
 COPY *.py ./
 COPY collectors/ collectors/
 COPY routes/ routes/
+# No USER on purpose: stopping host processes and containers through the Docker socket needs root.
 EXPOSE 20000
 CMD ["uvicorn", "collector:app", "--host", "0.0.0.0", "--port", "20000"]

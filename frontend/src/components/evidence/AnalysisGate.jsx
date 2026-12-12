@@ -1,7 +1,6 @@
 import { CAN_WRITE } from '../../lib/role';
 import { Empty, Spinner } from '../ui/ui';
 import { snapshotStatus, snapshotTitle } from '../../lib/snapshots';
-import PipelineTracker from '../analysis/PipelineTracker';
 import { StateInFlightTransfer, StateNoCapture, StateNotAnalysed } from '../analysis/AnalysisEdgeStates';
 
 // What to show on a tab that needs an analysis run when there is none yet, and why.
@@ -28,9 +27,6 @@ export default function AnalysisGate({ data, onAnalyse }) {
   }
   return (
     <div className="ev-stack">
-      {evidence.length > 0 && (
-        <PipelineTracker evidence={inFlightEvidence || completeEvidence[0] || evidence[0]} run={null} detail={null} canWrite={CAN_WRITE} onReRun={() => {}} />
-      )}
       {completeEvidence.length > 0 ? (
         <StateNotAnalysed evidence={completeEvidence[0]} onTrigger={onAnalyse} canWrite={CAN_WRITE} />
       ) : inFlightEvidence ? (

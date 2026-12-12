@@ -14,10 +14,10 @@ export const COLLECTIONS = [
 export const SELECT_STYLE = {
   minHeight: 32,
   padding: '0 9px',
-  border: '1px solid #30363d',
+  border: '1px solid #3C3C3C',
   borderRadius: 4,
-  background: '#101215',
-  color: '#dce0e4',
+  background: '#12110D',
+  color: '#D2D2D2',
   font: "11px 'JetBrains Mono', monospace",
 };
 
@@ -40,4 +40,4 @@ export function formatFlags(flags) {
   return active.length > 0 ? `[${active.join(', ')}]` : '—';
 }
 
-export const ARTIFACT_STATUS_COLORS = { carved: '#C6FF00', metadata: '#8B93A0', partial: '#F5A524', truncated: '#F5A524', unavailable: '#FFB4AB' };
+export const ARTIFACT_STATUS_COLORS = { carved: '#2196F3', metadata: '#B5B5B5', partial: '#FB8C00', truncated: '#FB8C00', unavailable: '#FF8A80' };

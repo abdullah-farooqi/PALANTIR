@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { artifactEmptyHint, notDecodedLabel, detectionLabel, artifactLabel, artifactStatus, captureFindings, formatSpan, intelStatus, riskReason, sessionBreakdown, formatStepSeconds, serviceName, filterInvestigations, resultLimitMessages, fileCheckStatus,
-  trimNote, historySummary, offsetLabel, sampleGapNote, buildStages, defaultStage, stageForTab, parseEvidenceRoute, evidenceHash,
+import { allowlistRequest, artifactEmptyHint, notDecodedLabel, detectionLabel, artifactLabel, artifactStatus, captureFindings, formatSpan, intelStatus, riskReason, sessionBreakdown, formatStepSeconds, serviceName, filterInvestigations, resultLimitMessages, fileCheckStatus,
+  trimNote, historySummary, offsetLabel, sampleGapNote, buildStages, STAGES, pipelineHeadline, defaultStage, stageForTab, parseEvidenceRoute, evidenceHash,
 } from '../src/lib/analysis.js';
 
 test('artifact labels and status describe the stored record', () => {
@@ -87,8 +87,10 @@ test('host history reports what is really kept and warns when space cut it short
   const history = { covered_seconds: 2520, target_seconds: 3600, full_covered_seconds: 300, trim_enabled: true, stored_bytes: 52428800, limit_bytes: 314572800, removed_for_space: 0 };
 
   assert.equal(historySummary(undefined), null); // an older collector reports none
-  assert.deepEqual(historySummary(history), { kept: '42 min of 60 min', full: '5 min in full detail, older traffic trimmed', space: '50 MB of 300 MB', dropped: null, warning: null });
-  assert.match(historySummary({ ...history, removed_for_space: 3 }).warning, /less history than configured/);
+  assert.deepEqual(historySummary(history), { kept: '42 min of 60 min', full: '5 min in full detail, older traffic trimmed', space: '52.4 MB of 315 MB', dropped: null, warning: null });
+  // Files removed for space earlier is history, not a present problem: only warn when the buffer is actually near its limit.
+  assert.equal(historySummary({ ...history, removed_for_space: 3 }).warning, null);
+  assert.match(historySummary({ ...history, removed_for_space: 3, stored_bytes: 300000000 }).warning, /less history than configured/);
   assert.match(historySummary({ ...history, dropped_packets: 10704 }).dropped, /dropped 10,704 packets/);
 });
 
@@ -247,4 +249,52 @@ test('a list that covers domains removes the "domains are not checked" warning',
   const covered = intelStatus({ intel_sources: [{ name: 'abuse.ch ThreatFox', covers: 'IP addresses, domains and file hashes (recent)' }], metrics_summary: { iocs: { threats: 2 } } });
   assert.equal(covered.value, '2 matches');
   assert.doesNotMatch(covered.text, /Domains are not checked|IP addresses only/);
+});
+
+test('a finished analysis proves capture and transfer happened; a lost stored file is flagged, not shown as a capture failure', () => {
+  const all = { validate: 0.1, extract_flows: 0.1, reconstruct_sessions: 0.1, carve_artifacts: 0.1, extract_iocs: 0.1, enrich_iocs: 0.1, match_cve: 0.1, score_severity: 0.1 };
+  const stages = buildStages({ evidence: { status: 'unavailable' }, run: { status: 'complete' }, detail: { step_durations: all } });
+  const byKey = Object.fromEntries(stages.map((s) => [s.key, s]));
+  assert.equal(byKey.capture.state, 'done');
+  assert.equal(byKey.transfer.state, 'done');
+  assert.equal(byKey.transfer.fileLost, true);
+  assert.ok(stages.slice(3).every((s) => s.state === 'done' && !s.fileLost));
+  // With no analysis, an unavailable capture is still a capture failure.
+  const never = buildStages({ evidence: { status: 'unavailable' }, run: null, detail: null });
+  assert.equal(never[1].state, 'failed');
+  assert.equal(never[2].fileLost, undefined);
+});
+
+test('the last stage owns behavioural detections, because the backend runs them inside the scoring step', () => {
+  const score = STAGES.find((s) => s.key === 'score');
+  assert.deepEqual(score.steps, ['score_severity']);
+  assert.match(score.label, /detect/i);
+});
+
+test('pipelineHeadline says what the pipeline is doing in plain words and picks a tone', () => {
+  const all = { validate: 0.1, extract_flows: 0.1, reconstruct_sessions: 0.1, carve_artifacts: 0.1, extract_iocs: 0.1, enrich_iocs: 0.1, match_cve: 0.1, score_severity: 0.1 };
+  const head = (evidence, run, durations = {}) => pipelineHeadline({ stages: buildStages({ evidence, run, detail: { step_durations: durations } }), run, evidence, detail: { duration_seconds: 1.5, step_durations: durations } });
+  assert.deepEqual(head(null, null), { text: 'Waiting for capture evidence', tone: 'idle' });
+  assert.deepEqual(head({ status: 'complete' }, null), { text: 'Capture stored · analysis not started', tone: 'idle' });
+  assert.deepEqual(head({ status: 'complete' }, { status: 'pending' }), { text: 'Queued, waiting for a worker', tone: 'live' });
+  assert.deepEqual(head({ status: 'complete' }, { status: 'running', current_step: 'carve_artifacts' }, { validate: 0.1, extract_flows: 0.1, reconstruct_sessions: 0.1 }), { text: 'Rebuild sessions and files in progress', tone: 'live' });
+  assert.deepEqual(head({ status: 'complete' }, { status: 'failed', error_step: 'match_cve' }), { text: 'Failed at threat intelligence', tone: 'bad' });
+  assert.deepEqual(head({ status: 'complete' }, { status: 'complete' }, all), { text: 'Analysis complete in 1.5s', tone: 'ok' });
+  assert.deepEqual(head({ status: 'unavailable' }, { status: 'complete' }, all), { text: 'Analysis complete in 1.5s · the stored capture file is no longer on the master', tone: 'warn' });
+  assert.deepEqual(head({ status: 'unavailable' }, null), { text: 'Capture failed on the host', tone: 'bad' });
+});
+
+test('counts are worded as proper plurals: "matches", "copies", never "matchs" or "copys"', () => {
+  const findings = (counts) => captureFindings({ status: 'complete', counts: { cve_matches: counts }, highlights: {}, metrics_summary: {}, capture_summary: {} }).map((item) => item.title).filter((title) => /signature/.test(title));
+  assert.deepEqual(findings(3), ['3 attack signature matches']);
+  assert.deepEqual(findings(1), ['1 attack signature match']);
+  const copies = captureFindings({ status: 'complete', counts: {}, highlights: {}, metrics_summary: {}, capture_summary: { duplicate_copies_removed: 2 } }).map((item) => item.title).join(' ');
+  assert.match(copies, /2 duplicate packet copies ignored/);
+});
+
+test('an indicator can be allowlisted only when the allowlist API accepts its type and it is not already allowed', () => {
+  assert.deepEqual(allowlistRequest({ ioc_type: 'ipv4', ioc_value: '10.0.0.5', is_allowlisted: false }), { pattern: '10.0.0.5', iocType: 'ipv4' });
+  assert.deepEqual(allowlistRequest({ ioc_type: 'domain', ioc_value: 'Example.COM', is_allowlisted: false }), { pattern: 'Example.COM', iocType: 'domain' });
+  assert.equal(allowlistRequest({ ioc_type: 'ipv4', ioc_value: '10.0.0.5', is_allowlisted: true }), null);
+  for (const type of ['url', 'md5', 'ja3', 'user_agent']) assert.equal(allowlistRequest({ ioc_type: type, ioc_value: 'x', is_allowlisted: false }), null, type);
 });

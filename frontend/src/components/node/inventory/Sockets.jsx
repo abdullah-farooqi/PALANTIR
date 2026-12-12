@@ -31,7 +31,7 @@ export function Sockets({ latest, filter, onPivot }) {
       key: 'type',
       label: 'Proto',
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontWeight: 600, fontSize: 12 }}>
+        <span style={{ color: '#FFFFFF', fontWeight: 600, fontSize: 12 }}>
           {r.type}
         </span>
       ),
@@ -40,7 +40,7 @@ export function Sockets({ latest, filter, onPivot }) {
       key: 'local',
       label: 'Local address',
       render: (r) => (
-        <span style={{ color: '#E8EAED', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
+        <span style={{ color: '#FFFFFF', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
           {r.local}
         </span>
       ),
@@ -53,7 +53,7 @@ export function Sockets({ latest, filter, onPivot }) {
         return (
           <span
             style={{
-              color: r.remote === '*' ? '#8B93A0' : isPivotable ? '#C6FF00' : '#8B93A0',
+              color: r.remote === '*' ? '#B5B5B5' : isPivotable ? '#2196F3' : '#B5B5B5',
               fontFamily: 'JetBrains Mono, monospace',
               fontSize: 12,
               cursor: isPivotable ? 'pointer' : 'default',
@@ -84,7 +84,7 @@ export function Sockets({ latest, filter, onPivot }) {
       num: true,
       render: (r) => {
         if (r.pid !== null && r.pid !== undefined) {
-          return <span style={{ color: '#8B93A0', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{r.pid}</span>;
+          return <span style={{ color: '#B5B5B5', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>{r.pid}</span>;
         }
         const gap = ownerGap(r, denied);
         return <span className="tone-dim" style={{ fontSize: 12 }} title={gap.why}>{gap.text}</span>;
@@ -94,7 +94,7 @@ export function Sockets({ latest, filter, onPivot }) {
       key: 'process',
       label: 'Process',
       render: (r) => (
-        <span style={{ color: '#4CC38A', fontWeight: 600 }}>
+        <span style={{ color: '#4CAF50', fontWeight: 600 }}>
           {r.process || '—'}
         </span>
       ),
@@ -105,12 +105,12 @@ export function Sockets({ latest, filter, onPivot }) {
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10, fontSize: 12 }}>
-        <span style={{ background: '#0D0E10', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8B93A0', fontWeight: 600 }}>
+        <span style={{ background: '#12110D', border: '1px solid #2B2B2B', padding: '2px 8px', borderRadius: 5, color: '#B5B5B5', fontWeight: 600 }}>
           {formatCount(rows.length)} Sockets{meta.truncated && Number.isFinite(meta.count) ? ` of ${formatCount(meta.count)} (list truncated)` : ''}
         </span>
         {by.slice(0, 5).map(([k, v]) => (
-          <span key={k} style={{ background: 'rgba(255, 255, 255, 0.03)', border: '1px solid #1B1F24', padding: '2px 8px', borderRadius: 5, color: '#8aa690', fontSize: 12 }}>
-            <span style={{ color: '#E8EAED', fontWeight: 600 }}>{k}</span>: {v}
+          <span key={k} style={{ background: 'rgba(255, 255, 255, 0.03)', border: '1px solid #2B2B2B', padding: '2px 8px', borderRadius: 5, color: '#8aa690', fontSize: 12 }}>
+            <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{k}</span>: {v}
           </span>
         ))}
       </div>

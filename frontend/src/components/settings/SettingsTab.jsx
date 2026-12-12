@@ -7,6 +7,7 @@ import { formatAgo } from '../../lib/format';
 import { humanizeName, statusTone } from '../../lib/events';
 import { thresholdLock } from '../../lib/a11y';
 import { CAN_WRITE } from '../../lib/role';
+import ConfirmDialog from '../ui/ConfirmDialog';
 import AllowlistPanel from './AllowlistPanel';
 import CaptureHistoryCard from './CaptureHistoryCard';
 
@@ -42,6 +43,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
   const [metrics, setMetrics] = useState([]);
   const [newRule, setNewRule] = useState({ name: '', metric_key: '', warn: '', crit: '' });
   const [adding, setAdding] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
   const [interval, setIntervalValue] = useState(null);
   const [intervalDraft, setIntervalDraft] = useState('');
   const [savingInterval, setSavingInterval] = useState(false);
@@ -103,6 +105,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
     try {
       await api.deleteThreshold(t.id);
       setThresholds((prev) => prev.filter((x) => x.id !== t.id));
+      setPendingDelete(null);
       onToast && onToast(`Deleted ${t.name}; any alert it raised is cleared`);
     } catch (err) {
       onToast && onToast(err.message || 'Failed to delete threshold', true);
@@ -242,7 +245,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
                       </button>
                     </td>
                     <td>
-                      <button type="button" className="btn sm" disabled={saving || !CAN_WRITE} onClick={() => handleDeleteThreshold(t)} aria-label={`Delete threshold ${title}`}>Delete</button>
+                      <button type="button" className="btn sm" disabled={saving || !CAN_WRITE} onClick={() => setPendingDelete(t)} aria-label={`Delete threshold ${title}`}>Delete</button>
                     </td>
                   </tr>
                 );
@@ -252,7 +255,7 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
         </div>
       )}
       {CAN_WRITE && (
-        <div className="ev-actions" style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--line, #262B32)' }}>
+        <div className="ev-actions" style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--line, #3C3C3C)' }}>
           <label className="set-field"><input type="text" aria-label="New threshold name" placeholder="Name, e.g. high load" maxLength={64} value={newRule.name} onChange={(e) => setNewRule((r) => ({ ...r, name: e.target.value }))} style={{ width: 170 }} /></label>
           <select className="ev-select" aria-label="Metric to watch" value={newRule.metric_key} onChange={(e) => setNewRule((r) => ({ ...r, metric_key: e.target.value }))}>
             <option value="">Metric…</option>
@@ -262,6 +265,15 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
           <label className="set-field"><input type="number" aria-label="New threshold critical level" placeholder="crit ≥" value={newRule.crit} onChange={(e) => setNewRule((r) => ({ ...r, crit: e.target.value }))} /></label>
           <button type="button" className="btn sm primary" disabled={adding} onClick={handleAddThreshold}>{adding ? 'Adding…' : 'Add threshold'}</button>
         </div>
+      )}
+      {pendingDelete && (
+        <ConfirmDialog
+          title="Delete this threshold?" confirmLabel="Delete threshold" busyLabel="Deleting…" busy={savingId === pendingDelete.id}
+          facts={[['Threshold', humanizeName(pendingDelete.name) || pendingDelete.name]]}
+          onConfirm={() => handleDeleteThreshold(pendingDelete)} onClose={() => setPendingDelete(null)}
+        >
+          <p>Every host stops being checked against it, and any alert it has raised is cleared. This cannot be undone; you would add the threshold again by hand.</p>
+        </ConfirmDialog>
       )}
     </Card>
   );

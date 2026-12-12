@@ -15,8 +15,8 @@ export function SearchBox({ initial, label, onSearch }) {
 export function LocalTrafficToggle({ show, hidden, noun, onChange }) {
   if (!show && !hidden) return null;
   return (
-    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#E8EAED', cursor: 'pointer' }}>
-      <input type="checkbox" checked={show} onChange={(e) => onChange(e.target.checked)} style={{ accentColor: '#C6FF00' }} />
+    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#FFFFFF', cursor: 'pointer' }}>
+      <input type="checkbox" checked={show} onChange={(e) => onChange(e.target.checked)} style={{ accentColor: '#2196F3' }} />
       Show PALANTIR local traffic{!show && hidden ? ` (${hidden.toLocaleString('en-US')} ${noun} hidden)` : ''}
     </label>
   );
@@ -25,7 +25,7 @@ export function LocalTrafficToggle({ show, hidden, noun, onChange }) {
 export function Pager({ offset, limit, total, onChange }) {
   if (total <= limit) return null;
   return (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginTop: 10, fontSize: 12, color: '#8B93A0' }}>
+    <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginTop: 10, fontSize: 12, color: '#B5B5B5' }}>
       <span>{offset + 1}–{Math.min(offset + limit, total)} of {total.toLocaleString('en-US')}</span>
       <button type="button" className="btn sm" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>Previous</button>
       <button type="button" className="btn sm" disabled={offset + limit >= total} onClick={() => onChange(offset + limit)}>Next</button>

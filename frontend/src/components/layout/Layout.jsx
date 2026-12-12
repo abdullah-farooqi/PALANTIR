@@ -92,6 +92,8 @@ export function TopBar({
 
   return (
     <div className={`app-shell ${collapsed ? 'is-collapsed' : ''}`}>
+      {/* A button, not a #link: the address bar's hash is the router. */}
+      <button type="button" className="skip-link" onClick={() => document.getElementById('main-content')?.focus()}>Skip to content</button>
       {mobileOpen && <button className="shell-mobile-scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
       <aside className={`shell-sidebar ${mobileOpen ? 'mobile-open' : ''}`} aria-label="Primary navigation">
         <div className="shell-brand-row">
@@ -173,7 +175,7 @@ export function TopBar({
             <span className="shell-clock"><Clock3 size={14} /><span>{formatClock(now)}</span></span>
           </div>
         </header>
-        <main className="term-main shell-content">
+        <main id="main-content" tabIndex={-1} className="term-main shell-content">
           {!OWN_HEADING.includes(view) && <h1 className="sr-only">{getPage(view)}</h1>}
           {connection === 'lost' && (
             <div role="alert" className="shell-offline">

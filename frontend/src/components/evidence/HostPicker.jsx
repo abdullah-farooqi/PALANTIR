@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
+import { hostEvidenceLabel, orderHosts } from '../../lib/snapshots';
 import { Empty } from '../ui/ui';
 
 const REACH = { reachable: 'green', stale: 'yellow', unreachable: 'red' };
 
 // A button that shows the current host and opens a searchable list of hosts that have a collector.
-export default function HostPicker({ current, hosts, onSelect }) {
+export default function HostPicker({ current, hosts, summary = null, onSelect }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const root = useRef(null);
@@ -21,7 +22,9 @@ export default function HostPicker({ current, hosts, onSelect }) {
   }, [open]);
 
   const needle = search.trim().toLowerCase();
-  const shown = needle ? hosts.filter((host) => host.hostname.toLowerCase().includes(needle)) : hosts;
+  const ordered = summary ? orderHosts(hosts, summary) : hosts;
+  const byNode = new Map((summary || []).map((row) => [row.node_id, row]));
+  const shown = needle ? ordered.filter((host) => host.hostname.toLowerCase().includes(needle)) : ordered;
 
   return (
     <div className="ev-picker" ref={root}>
@@ -47,7 +50,7 @@ export default function HostPicker({ current, hosts, onSelect }) {
                     <span className="ev-picker-host">{host.hostname}</span>
                     <span className={`ev-reach ${REACH[host.reachability] || ''}`}><i aria-hidden="true" className={`ev-dot-host ${REACH[host.reachability] || ''}`} />{host.reachability || 'unknown'}</span>
                   </span>
-                  <span className="ev-picker-meta">{host.os_type}</span>
+                  <span className="ev-picker-meta">{host.os_type}{summary ? ` · ${hostEvidenceLabel(byNode.get(host.id))}` : ''}</span>
                 </button>
               </li>
             ))}

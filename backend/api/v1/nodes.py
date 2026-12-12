@@ -3,14 +3,16 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, Field, computed_field, field_validator
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import String, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_session
 from services.heartbeat import HeartbeatRejected, apply_heartbeat
-from core.api_auth import require_admin, require_node_enrollment, require_read
+from core.api_auth import require_admin, require_node_enrollment, require_operator, require_read
 from core.security import redact_sensitive_message, validate_collector_url
 from integrations.agent.pcap_contract import validate_pcap_file_list
+from models.investigation_evidence import InvestigationEvidence
 from models.node import MonitoredNode
+from models.pcap_analysis import PcapAnalysisRuns, PcapSeverityScores
 from models.category_status import CategoryCollectionStatus
 from integrations.agent.client import AgentCollectorClient
 from services.node_diagnostics import diagnostics_view
@@ -77,10 +79,15 @@ class NodeResponse(BaseModel):
     pcap_max_size_mb: Optional[int] = None
     os_type: str
     active: bool
+    uses_shared_key: bool = False
     context_count: Optional[int] = None
     alert_count: Optional[int] = None
     last_seen_at: datetime
     last_collection_at: Optional[datetime] = None
+    collector_version: Optional[str] = None
+    # The collector's clock minus the master's at the last poll, and the round trip that bounds its accuracy.
+    clock_offset_seconds: Optional[float] = None
+    clock_offset_error_ms: Optional[int] = None
 
     active_alerts_count: int = 0
 
@@ -119,6 +126,37 @@ async def list_monitored_nodes(
 ):
     nodes = await NodeService.list_nodes(session, active_only=active_only)
     return nodes
+
+
+@router.get("/evidence-summary")
+async def hosts_evidence_summary(
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_read),
+) -> list[dict]:
+    """Per host: how many snapshots it has, when the last was taken, and the worst risk of any analysis. Hosts with no evidence have no row."""
+    captures = (await session.execute(
+        select(
+            InvestigationEvidence.node_id,
+            func.count(func.distinct(func.coalesce(InvestigationEvidence.capture_snapshot_id, func.cast(InvestigationEvidence.id, String)))),
+            func.max(InvestigationEvidence.captured_at),
+        ).where(InvestigationEvidence.status.in_(("complete", "unavailable")), InvestigationEvidence.node_id.is_not(None)).group_by(InvestigationEvidence.node_id)
+    )).all()
+    worst = {
+        node_id: (score, severity) for node_id, score, severity in (await session.execute(
+            select(PcapAnalysisRuns.node_id, PcapSeverityScores.overall_score, PcapSeverityScores.overall_severity)
+            .join(PcapAnalysisRuns, PcapAnalysisRuns.run_id == PcapSeverityScores.run_id)
+            .where(PcapAnalysisRuns.status == "complete")
+            .order_by(PcapSeverityScores.overall_score.asc())  # the last row written per node is the highest
+        )).all()
+    }
+    return [
+        {
+            "node_id": node_id, "snapshots": snapshots, "last_captured_at": last.isoformat() if last else None,
+            "worst_score": round(float(worst[node_id][0]) * 10) if node_id in worst else None,
+            "worst_severity": worst[node_id][1] if node_id in worst else None,
+        }
+        for node_id, snapshots, last in captures
+    ]
 
 
 @router.get("/search", response_model=NodeSearchResponse)
@@ -387,7 +425,7 @@ async def kill_node_process(
     signal_type: str = Query(default="SIGTERM", pattern="^(SIGTERM|SIGKILL|15|9)$"),
     tree: bool = Query(default=False, description="Also terminate every descendant process"),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -477,7 +515,7 @@ async def get_node_capture_files(
 async def start_node_capture(
     node_id: int = Path(..., ge=1),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -527,11 +565,41 @@ async def set_node_capture_settings(
     return {"history_minutes": req.history_minutes, "max_size_mb": req.max_size_mb, "applied": applied, "error": error}
 
 
+class CaptureFilterRequest(BaseModel):
+    filter: str = Field(default="", max_length=512)
+
+
+@router.put("/{node_id}/capture/filter")
+async def set_node_capture_filter(
+    req: CaptureFilterRequest,
+    node_id: int = Path(..., ge=1),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_admin),
+):
+    """Keep only the traffic that matches this BPF filter on the host (blank keeps everything). The host checks it and remembers it."""
+    node = await NodeService.get_node(node_id, session)
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    if not node.collector_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not have an active collector")
+    if not node.active:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
+    try:
+        return await AgentCollectorClient(node.collector_url, token=node.agent_token).set_pcap_filter(req.filter)
+    except Exception as exc:
+        message = redact_sensitive_message(str(exc))
+        if "HTTP 422" in message:  # the host compiled it and said no
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message) from exc
+        if "HTTP 404" in message or "HTTP 405" in message:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This host's collector is too old to change the capture filter. Update the collector on the host, then try again.") from exc
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"The filter was not set: {message}") from exc
+
+
 @router.post("/{node_id}/capture/stop")
 async def stop_node_capture(
     node_id: int = Path(..., ge=1),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -553,7 +621,7 @@ async def stop_node_container(
     container_id: str = Path(..., min_length=1, max_length=128, description="Container ID or name"),
     timeout_seconds: int = Query(default=10, ge=0, le=60),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -576,7 +644,7 @@ async def stop_node_vm(
     vm_id: str = Path(..., min_length=1, max_length=128, description="VM ID or name"),
     force: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -598,7 +666,7 @@ async def start_node_container(
     node_id: int = Path(..., ge=1, description="Monitored node ID"),
     container_id: str = Path(..., min_length=1, max_length=128, description="Container ID or name"),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -621,7 +689,7 @@ async def restart_node_container(
     container_id: str = Path(..., min_length=1, max_length=128, description="Container ID or name"),
     timeout_seconds: int = Query(default=10, ge=0, le=60),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -644,7 +712,7 @@ async def get_node_container_logs(
     container_id: str = Path(..., min_length=1, max_length=128, description="Container ID or name"),
     tail: int = Query(default=200, ge=1, le=5000),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -666,7 +734,7 @@ async def start_node_vm(
     node_id: int = Path(..., ge=1, description="Monitored node ID"),
     vm_id: str = Path(..., min_length=1, max_length=128, description="VM ID or name"),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:
@@ -689,7 +757,7 @@ async def restart_node_vm(
     vm_id: str = Path(..., min_length=1, max_length=128, description="VM ID or name"),
     force: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
-    _role: None = Depends(require_admin),
+    _role: None = Depends(require_operator),
 ):
     node = await NodeService.get_node(node_id, session)
     if not node:

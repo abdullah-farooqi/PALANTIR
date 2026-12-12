@@ -99,6 +99,13 @@ ensure_env_secret "AUTHENTIK_SECRET_KEY" "palantir-authentik"
 ensure_env_secret "AUTHENTIK_POSTGRES_PASSWORD" "palantir-auth-db"
 ensure_env_secret "AGENT_AUTH_TOKEN" "palantir-agent"
 
+# Key that encrypts each host's own key in the database. Made once and never replaced: without it those keys cannot be read.
+if ! grep -q '^PALANTIR_DATA_KEY=.\+' .env && command -v openssl >/dev/null 2>&1; then
+  DATA_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_')"  # a Fernet key: url-safe base64 of 32 bytes
+  if grep -q '^PALANTIR_DATA_KEY=' .env; then sed -i "s|^PALANTIR_DATA_KEY=.*|PALANTIR_DATA_KEY=${DATA_KEY}|" .env; else echo "PALANTIR_DATA_KEY=${DATA_KEY}" >> .env; fi
+  echo -e "${YELLOW}Made PALANTIR_DATA_KEY in .env. Keep a copy of it somewhere safe: without it the stored host keys cannot be read.${NC}"
+fi
+
 # The master's Docker network must not overlap the LAN it monitors, or hosts there become unreachable
 # from the containers. Pick a free /24 once and keep it in .env.
 ensure_env_subnet() {
@@ -148,20 +155,21 @@ save_setting() {
   export "${name}=${value}"
 }
 
-# Can other machines reach the API? Asked once: opening it also shows it to everyone else on the network.
+# Can other machines register? They do it over HTTPS through the "edge" front door; the API itself stays on this machine.
 choose_api_access() {
   local answer
-  if [ -n "${PALANTIR_API_BIND_IP:-}" ]; then  # given on the command line: keep it for later runs
+  if [ -n "${PALANTIR_API_BIND_IP:-}" ]; then  # given on the command line: the old plain-HTTP way, kept for later runs
     save_setting PALANTIR_API_BIND_IP "${PALANTIR_API_BIND_IP}"
     return 0
   fi
+  [ "$(setting PALANTIR_EDGE 0)" != "1" ] || return 0
   [ "$(setting PALANTIR_API_BIND_IP 127.0.0.1)" = "127.0.0.1" ] || return 0
   [ "$(setting PALANTIR_API_BIND_ASKED 0)" != "1" ] && [ -t 0 ] || return 0
-  echo -e "Hosts on other computers can only register if this master accepts connections from the network."
-  echo -e "${YELLOW}Everyone on that network can then reach the API. It needs a token, but it is plain HTTP, so use a network you trust.${NC}"
+  echo -e "Hosts on other computers register through a small HTTPS front door (port $(setting PALANTIR_EDGE_PORT 8444))."
+  echo -e "${YELLOW}Everyone on that network can reach the front door. It forwards only enrollment, which needs a token, and signed address reports.${NC}"
   read -r -p "Will other machines connect to this master? [Y/n] " answer || return 0
   case "${answer}" in
-    "" | [Yy]*) save_setting PALANTIR_API_BIND_IP 0.0.0.0 ;;
+    "" | [Yy]*) save_setting PALANTIR_EDGE 1 ;;
   esac
   save_setting PALANTIR_API_BIND_ASKED 1
 }
@@ -426,6 +434,26 @@ warn_network_overlap
 # shellcheck disable=SC2086  # one service name per word
 [ -z "$EXTRA_SERVICES" ] || docker compose up -d $EXTRA_SERVICES
 
+EDGE_URL="" EDGE_CA_SHA256=""
+start_edge() {
+  [ "$(setting PALANTIR_EDGE 0)" = "1" ] || return 0
+  local host port waited=0
+  host="$(setting PALANTIR_EDGE_HOST "")"
+  if [ -z "$host" ]; then
+    host="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+    [ -z "$host" ] || save_setting PALANTIR_EDGE_HOST "$host"
+  fi
+  port="$(setting PALANTIR_EDGE_PORT 8444)"
+  [ -n "$host" ] || { echo -e "${YELLOW}Could not find this machine's network address. Set PALANTIR_EDGE_HOST in .env, then run this script again.${NC}"; return 0; }
+  docker compose --profile edge up -d edge >/dev/null 2>&1 || { echo -e "${YELLOW}Could not start the HTTPS front door (docker compose --profile edge up -d edge).${NC}"; return 0; }
+  while [ "$waited" -lt 10 ] && [ -z "$EDGE_CA_SHA256" ]; do  # the certificate authority is made when the proxy starts
+    EDGE_CA_SHA256="$(docker exec palantir-edge cat /data/caddy/pki/authorities/local/root.crt 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/.*=//; s/://g')"
+    [ -n "$EDGE_CA_SHA256" ] || { sleep 1; waited=$((waited + 1)); }
+  done
+  [ -z "$EDGE_CA_SHA256" ] || EDGE_URL="https://${host}:${port}"
+}
+start_edge
+
 echo -e "${CYAN}Waiting for PostgreSQL database healthcheck...${NC}"
 waited=0
 until docker exec palantir-postgres pg_isready -U palantir -d palantir &>/dev/null; do
@@ -478,6 +506,11 @@ if [ -d frontend ]; then
     MASTER_API_HOST="${API_BIND_IP}"
   fi
   MASTER_API_URL="http://${MASTER_API_HOST:-127.0.0.1}:${PALANTIR_PORT_API}"
+  HOST_CA_ENV=""
+  if [ -n "${EDGE_URL}" ]; then  # hosts register over HTTPS and check the certificate authority by its fingerprint
+    MASTER_API_URL="${EDGE_URL}"
+    HOST_CA_ENV=" PALANTIR_MASTER_CA_SHA256=${EDGE_CA_SHA256}"
+  fi
 
   echo -e "${GREEN}=====================================================${NC}"
   echo -e "${GREEN}   ✓ PALANTIR MASTER SERVER INITIALIZED SUCCESSFULLY  ${NC}"
@@ -487,10 +520,13 @@ if [ -d frontend ]; then
   echo -e "Backend image      : ${YELLOW}${BACKEND_IMAGE}${NC}"
   if [ -n "${ENROLL_TOKEN_VALUE}" ]; then
     echo -e "On each host to monitor, run this one line. The host then registers itself and appears in the UI:"
-    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | env PALANTIR_MASTER_URL=${MASTER_API_URL} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
-    if [ "${MASTER_API_HOST}" = "127.0.0.1" ]; then
+    echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh | env PALANTIR_MASTER_URL=${MASTER_API_URL}${HOST_CA_ENV} PALANTIR_ENROLL_TOKEN=${ENROLL_TOKEN_VALUE} bash${NC}"
+    if [ -z "${EDGE_URL}" ] && [ "${MASTER_API_HOST}" = "127.0.0.1" ]; then
       echo -e "${YELLOW}The API only listens on this machine, so only a collector on this machine can register itself.${NC}"
-      echo -e "${YELLOW}For other machines, run this once: PALANTIR_API_BIND_IP=0.0.0.0 bash scripts/Automatic-Master-Server-Setup.sh${NC}"
+      echo -e "${YELLOW}For other machines, run this once: PALANTIR_EDGE=1 bash scripts/Automatic-Master-Server-Setup.sh${NC}"
+    fi
+    if [ -z "${EDGE_URL}" ] && [ "${MASTER_API_HOST}" != "127.0.0.1" ]; then
+      echo -e "${YELLOW}The API listens on the network over plain HTTP: tokens and captures can be read by anyone on it. Run PALANTIR_EDGE=1 bash scripts/Automatic-Master-Server-Setup.sh, then set PALANTIR_API_BIND_IP=127.0.0.1 in .env, to use HTTPS instead.${NC}"
     fi
   fi
   echo -e "=====================================================\n"

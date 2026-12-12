@@ -141,11 +141,7 @@ async def _resolve_node(session: AsyncSession, host: str | None) -> MonitoredNod
         if node is None:  # answering about a different host would look like an answer about this one
             raise HTTPException(status_code=404, detail=f"No registered host is named '{host}'")
         return node
-    return (
-        await session.execute(
-            select(MonitoredNode).where(MonitoredNode.active.is_(True)).order_by(MonitoredNode.id).limit(1)
-        )
-    ).scalar_one_or_none()
+    return None  # no host named: the question covers every host, and the answer says so
 
 
 @router.post("/query")
@@ -160,7 +156,7 @@ async def execute_copilot_query(
     preset_intent = next((PRESET_INTENTS[p["id"]] for p in PRESET_PROMPTS if p["prompt"] == prompt), None)
     intent = preset_intent or llm_intent or _keyword_intent(prompt)
     node = await _resolve_node(session, req.host)
-    target_node = node.hostname if node else (req.host or "unknown")
+    target_node = node.hostname if node else "all hosts"
 
     run_q = select(PcapAnalysisRuns).where(PcapAnalysisRuns.status == "complete")
     if node:
@@ -178,13 +174,17 @@ async def execute_copilot_query(
         )
     ).scalars().all()
 
+    hostnames = dict((await session.execute(
+        select(MonitoredNode.id, MonitoredNode.hostname).where(MonitoredNode.id.in_({a.node_id for a in alerts}))
+    )).all()) if alerts else {}
+
     matches: list[dict[str, Any]] = []
     sources = ["pcap_analysis_runs", "pcap_iocs", "pcap_cve_matches", "pcap_flows"]
 
     if intent == "alerts":
         crit = sum(1 for a in alerts if a.status == "CRITICAL")
         warn = sum(1 for a in alerts if a.status == "WARNING")
-        details = [f"{a.alert_name} node#{a.node_id} ({a.status})" for a in alerts[:5]]
+        details = [f"{a.alert_name} on {hostnames.get(a.node_id, f'host {a.node_id}')} ({a.status})" for a in alerts[:5]]
         narrative = (
             f"Newest {len(alerts)} WARNING/CRITICAL alert events fleet-wide (limit 10) "
             f"({crit} critical, {warn} warning); they may since have cleared. "
@@ -295,7 +295,7 @@ async def execute_copilot_query(
                 f"Latest {len(run_ids)} complete runs on {target_node}: "
                 f"flows={flow_count}, threat_iocs={ioc_threats}, cves={cve_count}. "
                 + (
-                    f"Highest risk score {top.overall_score} ({top.overall_severity}). {factor_txt}"
+                    f"Highest risk {round(float(top.overall_score) * 10)} of 100 ({top.overall_severity}). {factor_txt}"
                     if top
                     else "No severity score rows yet."
                 )

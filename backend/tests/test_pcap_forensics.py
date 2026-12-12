@@ -1,5 +1,6 @@
 """Parsers, reassembly, file carving, maintenance jobs and request guards."""
 
+import base64
 import gzip
 import hashlib
 import re
@@ -585,6 +586,13 @@ def _read_auth(monkeypatch) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _analyst_auth(monkeypatch) -> dict[str, str]:
+    """Downloads, streams and exports take evidence out of the system, so they need more than a read token."""
+    token = "n" * 40
+    monkeypatch.setattr(settings, "PALANTIR_API_ANALYST_TOKEN", token)
+    return {"Authorization": f"Bearer {token}"}
+
+
 @pytest.mark.asyncio
 async def test_analysis_detail_is_aggregated_and_download_is_never_rendered(tmp_path, monkeypatch):
     html = b"<!doctype html><script>alert(1)</script>"
@@ -598,7 +606,7 @@ async def test_analysis_detail_is_aggregated_and_download_is_never_rendered(tmp_
     record = lambda *args: queries.append(args[2])
     event.listen(async_engine.sync_engine, "before_cursor_execute", record)
     try:
-        async with _client(**_read_auth(monkeypatch)) as client:
+        async with _client(**_analyst_auth(monkeypatch)) as client:
             response = await client.get(
                 f"/api/v1/investigations/{inv_id}/analysis/{run_id}", params={"include_records": False}
             )
@@ -796,3 +804,52 @@ async def test_the_overview_counts_cleartext_logins_and_arp_dhcp_records(tmp_pat
 
     artifacts = response.json()["metrics_summary"]["artifacts"]
     assert (artifacts["total"], artifacts["cleartext_logins"], artifacts["local_network_records"], artifacts["windows_auth_records"]) == (8, 2, 2, 3)
+    assert artifacts["ssh_handshakes"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_session_stream_shows_what_each_side_sent_and_stays_inside_its_run(tmp_path, monkeypatch):
+    packets = _conversation(50300, 80, b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap(packets))
+    pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    base = f"/api/v1/investigations/{inv_id}/analysis/{run_id}"
+
+    async with _client(**_analyst_auth(monkeypatch)) as client:
+        listed = (await client.get(f"{base}/collections/sessions")).json()["items"]
+        session_id = listed[0]["id"]
+        view = await client.get(f"{base}/sessions/{session_id}/stream")
+        capped = await client.get(f"{base}/sessions/{session_id}/stream", params={"max_bytes": 10})
+        too_big = await client.get(f"{base}/sessions/{session_id}/stream", params={"max_bytes": 10**9})
+        unknown = await client.get(f"{base}/sessions/{session_id + 10**6}/stream")
+        other_run = await client.get(f"/api/v1/investigations/{inv_id}/analysis/{'0' * 32}/sessions/{session_id}/stream")
+
+    assert view.status_code == 200
+    body = view.json()
+    assert [segment["direction"] for segment in body["segments"]] == ["client", "server"]
+    assert base64.b64decode(body["segments"][0]["data_b64"]).startswith(b"GET /a")
+    assert view.headers["cache-control"] == "no-store"
+    assert capped.json()["shown_bytes"] == 10 and capped.json()["truncated"] is True
+    assert too_big.status_code == 422
+    assert unknown.status_code == 404 and other_run.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_the_host_summary_gives_each_host_its_snapshots_and_worst_score(tmp_path, monkeypatch):
+    ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
+    with get_sync_session() as session:
+        node_id = session.get(PcapAnalysisRuns, session.execute(select(PcapAnalysisRuns.id).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()).node_id
+        session.add(PcapSeverityScores(run_id=run_id, evidence_id=ev_id, investigation_id=inv_id, overall_score=7.0, overall_severity="high",
+                                       factors={}, top_risk_factors=[], composite_weights={}))
+        quiet = MonitoredNode(hostname=f"quiet-{uuid4().hex[:8]}", collector_url="http://127.0.0.1:20001", active=False)
+        session.add(quiet)
+        session.commit()
+        quiet_id = quiet.id
+
+    async with _client(**_read_auth(monkeypatch)) as client:
+        reply = await client.get("/api/v1/nodes/evidence-summary")
+
+    assert reply.status_code == 200
+    by_node = {row["node_id"]: row for row in reply.json()}
+    assert by_node[node_id]["snapshots"] == 1 and by_node[node_id]["worst_score"] == 70 and by_node[node_id]["worst_severity"] == "high"
+    assert by_node[node_id]["last_captured_at"] is not None
+    assert quiet_id not in by_node  # a host with no evidence has no row; the page says so instead of inventing a zero

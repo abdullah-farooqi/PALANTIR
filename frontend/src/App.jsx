@@ -308,14 +308,14 @@ function Dashboard() {
     body = <InvestigationsTab node={node} scope={scope} setScope={setScope} refreshMs={refreshMs} focusId={focusInv} onToast={notify} onBack={goBack} onChangeView={changeView} fleet={fleet} onPivot={openPivot} />;
   } else if (!node) {
     body = (
-      <div style={{ textAlign: 'center', padding: '48px 16px', background: '#14171B', border: '1px dashed #262B32', borderRadius: '6px', maxWidth: 640, margin: '40px auto' }}>
-        <p style={{ color: '#8B93A0', fontSize: '13px', marginBottom: '16px' }}>
+      <div style={{ textAlign: 'center', padding: '48px 16px', background: '#212121', border: '1px dashed #3C3C3C', borderRadius: '6px', maxWidth: 640, margin: '40px auto' }}>
+        <p style={{ color: '#B5B5B5', fontSize: '13px', marginBottom: '16px' }}>
           No target host node selected for deep telemetry investigation.
         </p>
         <button
           className="btn primary"
           onClick={() => navigateShell('fleet')}
-          style={{ background: '#C6FF00', color: '#0A0B0D', fontWeight: 600, padding: '7px 20px', borderRadius: '4px', fontSize: '12px' }}
+          style={{ background: '#2196F3', color: '#1E1E1E', fontWeight: 600, padding: '7px 20px', borderRadius: '4px', fontSize: '12px' }}
         >
           Select from Hosts Grid
         </button>
@@ -402,7 +402,7 @@ function Dashboard() {
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(10, 11, 13, 0.85)',
+            background: 'rgba(30, 30, 30, 0.85)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -422,21 +422,21 @@ function Dashboard() {
               maxWidth: 440,
               width: '90%',
               padding: '22px 20px',
-              background: '#14171B',
-              border: '1px solid #E5484D',
+              background: '#212121',
+              border: '1px solid #FF5252',
               borderRadius: 6,
               boxShadow: '0 10px 30px rgba(0,0,0,0.8)',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-              <AlertTriangle size={18} strokeWidth={1.5} color="#E5484D" aria-hidden="true" />
-              <h3 id="deactivate-dialog-title" style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#FFA4A7', fontFamily: 'Space Grotesk, sans-serif' }}>
+              <AlertTriangle size={18} strokeWidth={1.5} color="#FF5252" aria-hidden="true" />
+              <h3 id="deactivate-dialog-title" style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#FF8A80', fontFamily: 'Space Grotesk, sans-serif' }}>
                 Deactivate host node
               </h3>
             </div>
 
-            <p style={{ margin: '0 0 18px', fontSize: 13, color: '#E8EAED', lineHeight: 1.5, fontFamily: 'Space Grotesk, sans-serif' }}>
-              Deactivate host <b style={{ color: '#C6FF00', fontFamily: 'JetBrains Mono, monospace' }}>{pendingRemoveNode.hostname}</b>? Historical snapshots will be retained, but active polling and alert evaluation will stop.
+            <p style={{ margin: '0 0 18px', fontSize: 13, color: '#FFFFFF', lineHeight: 1.5, fontFamily: 'Space Grotesk, sans-serif' }}>
+              Deactivate host <b style={{ color: '#2196F3', fontFamily: 'JetBrains Mono, monospace' }}>{pendingRemoveNode.hostname}</b>? Historical snapshots will be retained, but active polling and alert evaluation will stop.
             </p>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
@@ -446,8 +446,8 @@ function Dashboard() {
                 onClick={() => setPendingRemoveNode(null)}
                 style={{
                   background: 'transparent',
-                  border: '1px solid #262B32',
-                  color: '#8B93A0',
+                  border: '1px solid #3C3C3C',
+                  color: '#B5B5B5',
                   padding: '6px 14px',
                   borderRadius: 4,
                   cursor: 'pointer',
@@ -472,9 +472,9 @@ function Dashboard() {
                   }
                 }}
                 style={{
-                  background: '#E5484D',
+                  background: '#FF5252',
                   border: 'none',
-                  color: '#0A0B0D',
+                  color: '#1E1E1E',
                   padding: '6px 16px',
                   borderRadius: 4,
                   cursor: 'pointer',

@@ -32,8 +32,10 @@ def _stop_pcap_manager() -> None:
 
 @app.on_event("startup")
 def _warn_open_collector() -> None:
-    if not agent_config.AGENT_TOKEN:
-        print("[palantir-collector] WARNING: PALANTIR_AGENT_TOKEN is unset; telemetry routes accept any caller", flush=True)
+    if not agent_config.AGENT_TOKEN and agent_config.ALLOW_ANONYMOUS_KILL:
+        print("[palantir-collector] WARNING: no key and PALANTIR_ALLOW_ANON_KILL=1: any caller can read this host and control it", flush=True)
+    elif not agent_config.AGENT_TOKEN:
+        print("[palantir-collector] PALANTIR_AGENT_TOKEN is unset: every route except /healthz answers 503 until host setup is run again", flush=True)
 
 
 @app.on_event("startup")

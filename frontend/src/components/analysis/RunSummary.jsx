@@ -4,11 +4,11 @@ import { ArrowRight, Check, Copy } from 'lucide-react';
 import { formatDuration, formatNumber } from '../../lib/format';
 import { fileCheckStatus, fileResult, intelStatus, notDecodedLabel, riskReason, sessionBreakdown } from '../../lib/analysis';
 
-export const PANEL = { background: '#14171B', border: '1px solid #262B32', borderRadius: 8, padding: 16 };
+export const PANEL = { background: '#212121', border: '1px solid #3C3C3C', borderRadius: 6, padding: 16 };
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
-const MUTED = { color: '#8B93A0', fontSize: 12, lineHeight: 1.45 };
+const MUTED = { color: '#B5B5B5', fontSize: 12, lineHeight: 1.45 };
 const HEADING = { margin: '0 0 10px', fontSize: 13, fontWeight: 600, color: '#FFFFFF' };
-const SEVERITY = { critical: '#E5484D', high: '#E5484D', medium: '#F5A524', low: '#8B93A0', info: '#4A515B' };
+const SEVERITY = { critical: '#FF5252', high: '#FF5252', medium: '#FB8C00', low: '#B5B5B5', info: '#5A5A5A' };
 export const grid = (min) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${min}px), 1fr))`, gap: 12 });
 
 export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
@@ -20,7 +20,7 @@ export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
     >
       <span style={{ ...MUTED, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         {label}
-        {onClick && <ArrowRight size={14} style={{ color: '#C6FF00' }} aria-hidden="true" />}
+        {onClick && <ArrowRight size={14} style={{ color: '#2196F3' }} aria-hidden="true" />}
       </span>
       <span style={{ ...MONO, fontSize: 24, fontWeight: 600, color }}>{value}</span>
       <span style={MUTED}>{note}</span>
@@ -29,16 +29,16 @@ export function Stat({ label, value, note, color = '#FFFFFF', onClick }) {
 }
 
 // Same cut-offs as compute_severity in the backend.
-const BANDS = [['Low', 0, 40, '#4a515b'], ['Medium', 40, 70, '#F5A524'], ['High', 70, 90, '#E5484D'], ['Critical', 90, 100, '#B4232A']];
+const BANDS = [['Low', 0, 40, '#5A5A5A'], ['Medium', 40, 70, '#FB8C00'], ['High', 70, 90, '#FF5252'], ['Critical', 90, 100, '#B71C1C']];
 
 // The verdict in one strip: the score, what it means, and where it sits on the scale.
 export function RiskSummary({ detail }) {
   const severity = detail?.severity;
-  const color = SEVERITY[severity?.overall_severity] || '#8B93A0';
+  const color = SEVERITY[severity?.overall_severity] || '#B5B5B5';
   const score = severity?.hero_score;
   const marker = Number.isFinite(Number(score)) ? Math.max(0, Math.min(100, Number(score))) : null;
   return (
-    <section aria-label="Risk summary" style={{ ...PANEL, borderLeft: `4px solid ${color}`, display: 'flex', gap: 24, alignItems: 'center', flexWrap: 'wrap', padding: '16px 20px' }}>
+    <section aria-label="Risk summary" style={{ ...PANEL, border: `1px solid ${color}`, background: `${color}14`, display: 'flex', gap: 24, alignItems: 'center', flexWrap: 'wrap', padding: '16px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
         <span style={{ ...MONO, fontSize: 40, fontWeight: 600, color: '#FFFFFF', lineHeight: 1 }}>{score ?? '—'}</span>
         <span style={MUTED}>/ 100 risk</span>
@@ -47,7 +47,7 @@ export function RiskSummary({ detail }) {
         </span>
       </div>
       <div style={{ flex: '1 1 320px', minWidth: 0 }}>
-        <p style={{ margin: 0, color: '#E8EAED', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
+        <p style={{ margin: 0, color: '#FFFFFF', fontSize: 13, lineHeight: 1.5 }}>{severity ? riskReason(detail) : 'This run has no risk score.'}</p>
         {marker !== null && (
           <div role="img" aria-label={`Risk ${marker} out of 100`} style={{ marginTop: 10 }}>
             <div style={{ position: 'relative', display: 'flex', height: 8, gap: 2 }}>
@@ -67,11 +67,11 @@ export function RiskSummary({ detail }) {
 export function Reasons({ detail, onOpen }) {
   const factors = detail?.severity?.top_risk_factors || [];
   const row = (factor) => (
-    <li key={factor.title} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderTop: '1px solid #1F2022' }}>
-      <span style={{ ...MONO, fontSize: 12, minWidth: 40, textAlign: 'right', color: factor.points ? SEVERITY[factor.severity] || '#F5A524' : '#8B93A0' }}>
+    <li key={factor.title} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderTop: '1px solid #212121' }}>
+      <span style={{ ...MONO, fontSize: 12, minWidth: 40, textAlign: 'right', color: factor.points ? SEVERITY[factor.severity] || '#FB8C00' : '#B5B5B5' }}>
         {factor.points ? `+${factor.points}` : '0'}
       </span>
-      <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.5, color: factor.points ? '#FFFFFF' : '#E8EAED', overflowWrap: 'anywhere' }}>{factor.title}</span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.5, color: factor.points ? '#FFFFFF' : '#FFFFFF', overflowWrap: 'anywhere' }}>{factor.title}</span>
       <button type="button" className="btn sm" aria-label={`View: ${factor.title}`} onClick={() => onOpen(factor.target_tab)} style={{ flexShrink: 0 }}>View</button>
     </li>
   );
@@ -83,16 +83,16 @@ export function Reasons({ detail, onOpen }) {
       <h3 style={HEADING}>How the score was reached</h3>
       {scored.length ? <ul style={list}>{scored.map(row)}</ul> : <p style={MUTED}>No factor added points.</p>}
       {context.length > 0 && (
-        <>
-          <h4 style={{ ...MUTED, margin: '14px 0 4px', fontWeight: 600 }}>Also observed (adds no points)</h4>
+        <details style={{ marginTop: 12 }}>
+          <summary style={{ ...MUTED, cursor: 'pointer', fontWeight: 600 }}>{context.length} more observation{context.length === 1 ? '' : 's'} that added no points</summary>
           <ul style={list}>{context.map(row)}</ul>
-        </>
+        </details>
       )}
     </section>
   );
 }
 
-export const TONE = { danger: '#E5484D', warn: '#F5A524', muted: '#E8EAED' };
+export const TONE = { danger: '#FF5252', warn: '#FB8C00', muted: '#FFFFFF' };
 
 const RESULT_TONE = { danger: 'bad', warn: 'warn', muted: 'off' };
 
@@ -168,7 +168,7 @@ export function CaptureFacts({ detail }) {
       {scope.sha256 && (
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
           <span style={MUTED}>SHA-256</span>
-          <code style={{ ...MONO, fontSize: 12, color: '#E8EAED', overflowWrap: 'anywhere' }}>{scope.sha256}</code>
+          <code style={{ ...MONO, fontSize: 12, color: '#FFFFFF', overflowWrap: 'anywhere' }}>{scope.sha256}</code>
           <button type="button" className="btn sm" onClick={() => { navigator.clipboard.writeText(scope.sha256); setCopied(true); setTimeout(() => setCopied(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy hash'}
           </button>
@@ -190,11 +190,11 @@ export function KeySignals({ detail, onOpen }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
     <div style={grid(190)}>
-      <Stat label="Attack signatures" value={count(cves)} color={cves ? '#E5484D' : '#FFFFFF'} note={cves ? (metrics.cve_matches.top_cves || [])[0] : 'No built-in CVE signature matched'} onClick={() => onOpen('cve_matches')} />
+      <Stat label="Attack signatures" value={count(cves)} color={cves ? '#FF5252' : '#FFFFFF'} note={cves ? (metrics.cve_matches.top_cves || [])[0] : 'No built-in CVE signature matched'} onClick={() => onOpen('cve_matches')} />
       <Stat label="Malware file check" value={fileCheck.value} color={fileCheck.tone === 'muted' ? '#FFFFFF' : TONE[fileCheck.tone]} note={fileCheck.note} onClick={() => onOpen('artifacts')} />
-      <Stat label="Threat lists and intel" value={intel.checked ? count(threats) : '—'} color={threats ? '#E5484D' : '#FFFFFF'} note={intel.short} onClick={() => onOpen('iocs')} />
+      <Stat label="Threat lists and intel" value={intel.checked ? count(threats) : '—'} color={threats ? '#FF5252' : '#FFFFFF'} note={intel.short} onClick={() => onOpen('iocs')} />
       <Stat label="HTTP requests" value={count(seen.http_requests)} note={seen.local_http_requests ? `plus ${count(seen.local_http_requests)} from PALANTIR itself` : 'Unencrypted HTTP only'} onClick={() => onOpen('http', 'all')} />
-      <Stat label="Rebuilt files" value={count(seen.files_recovered)} color={seen.files_recovered ? '#C6FF00' : '#FFFFFF'} note="Downloadable from HTTP transfers" onClick={() => onOpen('http', 'files')} />
+      <Stat label="Rebuilt files" value={count(seen.files_recovered)} color={seen.files_recovered ? '#4CAF50' : '#FFFFFF'} note="Downloadable from HTTP transfers" onClick={() => onOpen('http', 'files')} />
     </div>
       <p style={{ ...MUTED, margin: 0 }}>{intel.text}</p>
     </div>

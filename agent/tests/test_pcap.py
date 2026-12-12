@@ -1,4 +1,5 @@
 import hashlib
+import json
 import io
 import os
 import struct
@@ -12,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pcap import PCapError, PCapManager, build_bpf_filter
+from pcap import PCapError, PCapManager, build_bpf_filter, validate_user_filter
 from trim import Trimmer, iter_records, merge_connections, read_header
 
 NOW = time.time()
@@ -676,3 +677,137 @@ def test_saved_history_settings_survive_a_restart_and_a_damaged_file_is_ignored(
     for bad in ('{"history_seconds": 5, "max_total_mb": 400}', "not json", '{"history_seconds": 900}'):
         path.write_text(bad)
         assert routes._saved_settings() == {}
+
+
+def test_the_saved_settings_file_is_private_to_the_collector(tmp_path, monkeypatch):
+    from routes import capture as routes
+
+    path = tmp_path / "state" / "pcap-settings.json"
+    monkeypatch.setattr(routes, "_SETTINGS_FILE", path)
+    routes._save_settings(history_seconds=1800, max_total_mb=400)
+    assert (path.stat().st_mode & 0o777) == 0o600 and (path.parent.stat().st_mode & 0o777) == 0o700
+    path.chmod(0o644)  # a file left loose by an older version is tightened the next time it is saved
+    routes._save_settings(history_seconds=900)
+    assert (path.stat().st_mode & 0o777) == 0o600 and routes._saved_settings() == {"history_seconds": 900, "max_total_mb": 400}
+
+
+# ── a filter chosen by the person, on top of the one the collector keeps for itself ─────────────
+
+@pytest.mark.parametrize("expression", [
+    "tcp port 443", "host 10.0.0.5 and not port 22", "(udp port 53) or (tcp port 80)", "net 192.168.0.0/16",
+    "ip6 and tcp[tcpflags] & tcp-syn != 0", "vlan 100 and ether host aa:bb:cc:dd:ee:ff",
+])
+def test_ordinary_filters_pass_the_character_check(expression):
+    assert validate_user_filter(expression, compile_check=False) == expression
+
+
+@pytest.mark.parametrize("expression", [
+    "port 22; reboot", "port 22 `id`", "port $(id)", "port 22\nport 80", "port 22 && echo x > /etc/y".replace("&&", ";"),
+    "'port 22'", '"port 22"', "-w /tmp/x", "port 22 \\ x", "a" * 513, "port 22\x00",
+])
+def test_filters_that_could_carry_a_command_or_an_option_are_refused(expression):
+    with pytest.raises(ValueError):
+        validate_user_filter(expression, compile_check=False)
+
+
+def test_a_blank_filter_means_none_and_whitespace_is_tidied():
+    assert validate_user_filter("   ", compile_check=False) == ""
+    assert validate_user_filter("  tcp   port  80 ", compile_check=False) == "tcp port 80"
+
+
+def test_the_person_filter_is_and_ed_with_the_collector_exclusion():
+    assert build_bpf_filter("port 20000", "tcp port 443") == "(tcp port 443) and not (port 20000)"
+    assert build_bpf_filter("", "tcp port 443") == "(tcp port 443)"
+    assert build_bpf_filter("port 20000", "") == "not (port 20000)"
+    assert build_bpf_filter("", "") == ""
+
+
+def test_the_next_tcpdump_uses_the_filter_and_a_double_dash_keeps_it_from_being_an_option(tmp_path):
+    manager = manager_for(tmp_path, user_filter="tcp port 443")
+
+    command = manager._build_tcpdump_command(tmp_path / "capture.pcap")
+
+    assert command[-2:] == ["--", "(tcp port 443) and not (port 20000 or port 8000)"]
+
+
+def test_applying_a_filter_is_reported_as_pending_until_a_tcpdump_that_uses_it_has_started(tmp_path, monkeypatch):
+    manager = manager_for(tmp_path)
+    monkeypatch.setattr("pcap.validate_user_filter", lambda expression, **_: expression)
+
+    manager.apply_filter("tcp port 443")
+    status = manager.status()
+
+    assert status["user_filter"] == "tcp port 443"
+    assert status["filter"] == "(tcp port 443) and not (port 20000 or port 8000)"
+    assert status["running_filter"] is None  # nothing is recording yet, so nothing is using it
+
+
+def test_a_filter_tcpdump_cannot_compile_is_refused_with_its_own_message(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    class Failed:
+        returncode, stderr = 1, "tcpdump: syntax error\n"
+
+    monkeypatch.setattr("pcap.shutil.which", lambda _name: "/usr/sbin/tcpdump")
+    monkeypatch.setattr("pcap.subprocess.run", lambda *_a, **_k: Failed())
+
+    with pytest.raises(ValueError, match="syntax error"):
+        validate_user_filter("tcp prot 80", interface="lo")
+
+
+def test_the_saved_filter_is_kept_beside_the_history_settings_and_a_bad_one_is_dropped(tmp_path, monkeypatch):
+    from routes import capture as routes
+
+    path = tmp_path / "pcap-settings.json"
+    monkeypatch.setattr(routes, "_SETTINGS_FILE", path)
+    path.write_text('{"history_seconds": 1800, "max_total_mb": 400, "user_filter": "tcp port 443"}')
+    assert routes._saved_user_filter() == "tcp port 443"
+    assert routes._saved_settings() == {"history_seconds": 1800, "max_total_mb": 400}
+    for bad in ('{"user_filter": "port 22; reboot"}', '{"user_filter": 5}', "not json"):
+        path.write_text(bad)
+        assert routes._saved_user_filter() == ""
+
+
+def test_the_filter_route_applies_saves_and_leaves_history_settings_alone(tmp_path, monkeypatch):
+    from routes import capture as routes
+
+    path = tmp_path / "pcap-settings.json"
+    path.write_text('{"history_seconds": 1800, "max_total_mb": 400}')
+    monkeypatch.setattr(routes, "_SETTINGS_FILE", path)
+    monkeypatch.setattr(routes.agent_config, "AGENT_TOKEN", "t")
+    manager = manager_for(tmp_path)
+    monkeypatch.setattr(routes, "_PCAP_MANAGER", manager)
+    monkeypatch.setattr("pcap.validate_user_filter", lambda expression, **_: " ".join(expression.split()))
+
+    reply = routes.capture_filter(routes._FilterSettings(filter="tcp  port 443"), "t")
+
+    assert reply["user_filter"] == "tcp port 443"
+    assert json.loads(path.read_text()) == {"history_seconds": 1800, "max_total_mb": 400, "user_filter": "tcp port 443"}
+    routes.capture_settings(routes._HistorySettings(history_seconds=900, max_total_mb=300), "t")
+    assert json.loads(path.read_text())["user_filter"] == "tcp port 443"  # saving history keeps the filter
+
+
+def test_a_refused_filter_changes_nothing_and_needs_the_token(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from routes import capture as routes
+
+    monkeypatch.setattr(routes, "_SETTINGS_FILE", tmp_path / "pcap-settings.json")
+    monkeypatch.setattr(routes.agent_config, "AGENT_TOKEN", "t")
+    manager = manager_for(tmp_path, user_filter="tcp port 80")
+    monkeypatch.setattr(routes, "_PCAP_MANAGER", manager)
+
+    with pytest.raises(HTTPException) as refused:
+        routes.capture_filter(routes._FilterSettings(filter="port 22; reboot"), "t")
+    with pytest.raises(HTTPException) as no_token:
+        routes.capture_filter(routes._FilterSettings(filter="tcp port 80"), None)
+
+    assert refused.value.status_code == 422 and no_token.value.status_code == 403
+    assert manager.user_filter == "tcp port 80" and not (tmp_path / "pcap-settings.json").exists()
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tcpdump"), reason="tcpdump is not installed")
+@pytest.mark.parametrize("interface", ["any", "eth0"])
+def test_real_tcpdump_accepts_a_good_filter_and_refuses_a_bad_one_without_opening_the_interface(interface):
+    assert validate_user_filter("tcp port 443 and host 10.0.0.5", interface=interface) == "tcp port 443 and host 10.0.0.5"
+    with pytest.raises(ValueError, match="syntax error"):
+        validate_user_filter("tcp prot 80", interface=interface)

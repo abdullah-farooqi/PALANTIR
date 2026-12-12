@@ -110,7 +110,8 @@ export function formatSpan(seconds) {
   return seconds < 120 ? `${seconds.toFixed(1)} s` : `${Math.round(seconds / 60)} min`;
 }
 
-const plural = (count, word) => `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`;
+const pluralWord = (word) => (/(ch|sh|s|x|z)$/.test(word) ? `${word}es` : /[^aeiou]y$/.test(word) ? `${word.slice(0, -1)}ies` : `${word}s`);
+const plural = (count, word) => `${count.toLocaleString('en-US')} ${count === 1 ? word : pluralWord(word)}`;
 
 // The things an analyst should know first, most serious first. Only facts from the run detail.
 export function captureFindings(detail) {
@@ -142,7 +143,7 @@ export function captureFindings(detail) {
   }
   if (seen.unanswered_connections) add('warn', plural(seen.unanswered_connections, 'TCP connection') + ' got no reply', 'Possible blocked port, offline service, scan, or a capture that only saw one direction.', 'connections', 'problems');
   if (seen.internal_flows) add('muted', `${seen.internal_flows.toLocaleString('en-US')} of ${(detail.counts?.flows || 0).toLocaleString('en-US')} flows look like PALANTIR's own local traffic`, 'Hidden by default in Connections and HTTP; nothing is deleted.', 'connections');
-  if (capture?.duplicate_copies_removed) add('muted', `${plural(capture.duplicate_copies_removed, 'duplicate packet copy').replace('copys', 'copies')} ignored`, 'Capturing on "any" interface records a packet once per interface it crosses.');
+  if (capture?.duplicate_copies_removed) add('muted', `${plural(capture.duplicate_copies_removed, 'duplicate packet copy')} ignored`, 'Capturing on "any" interface records a packet once per interface it crosses.');
   return findings;
 }
 
@@ -235,18 +236,18 @@ export function trimNote(trim) {
 export function historySummary(history) {
   if (!history) return null;
   const minutes = (seconds) => (seconds < 60 ? `${Math.round(seconds)} s` : `${Math.floor(seconds / 60)} min`);
-  const megabytes = (bytes) => `${Math.round(bytes / 1048576)} MB`;
+  const nearLimit = history.limit_bytes > 0 && history.stored_bytes / history.limit_bytes >= 0.9;
   return {
     kept: `${minutes(history.covered_seconds)} of ${minutes(history.target_seconds)}`,
     full: history.trim_enabled
       ? `${minutes(history.full_covered_seconds)} in full detail, older traffic trimmed`
       : 'all in full detail (trimming is off)',
-    space: `${megabytes(history.stored_bytes)} of ${megabytes(history.limit_bytes)}`,
+    space: `${formatBytes(history.stored_bytes)} of ${formatBytes(history.limit_bytes)}`,
     dropped: history.dropped_packets > 0
       ? `The host dropped ${history.dropped_packets.toLocaleString('en-US')} packets while recording this history (it could not keep up with the traffic), so captures from it are incomplete.`
       : null,
-    warning: history.removed_for_space > 0
-      ? 'This host hit its space limit and removed its oldest minutes early, so it keeps less history than configured. Raise its size limit in Settings, under Collector, to keep more.'
+    warning: history.removed_for_space > 0 && nearLimit
+      ? 'This host is at its space limit and has removed its oldest minutes early, so it keeps less history than configured. Raise its size limit in Settings, under Collector, to keep more.'
       : null,
   };
 }
@@ -275,7 +276,7 @@ export const STAGES = [
   { key: 'parse', label: 'Parse packets and flows', steps: ['validate', 'extract_flows'], tabs: ['flows', 'connections'], explainer: 'Packets are read and grouped into flows: who talked to whom, over which protocol, and how much.' },
   { key: 'rebuild', label: 'Rebuild sessions and files', steps: ['reconstruct_sessions', 'carve_artifacts'], tabs: ['sessions', 'http', 'artifacts'], explainer: 'TCP streams are put back in order, then HTTP requests, DNS answers, TLS server names and files are pulled out of them.' },
   { key: 'intel', label: 'Threat intelligence', steps: ['extract_iocs', 'enrich_iocs', 'match_cve'], tabs: ['iocs', 'cve_matches'], explainer: 'Addresses, domains and file hashes are checked against threat lists, and payloads against built-in attack signatures.' },
-  { key: 'score', label: 'Score and verdict', steps: ['score_severity'], tabs: [], explainer: 'Everything found is weighed into one risk score, with the reasons that added points.' },
+  { key: 'score', label: 'Detect and score', steps: ['score_severity'], tabs: [], explainer: 'Behavioural detections (scans, floods, beaconing, tunnelling, lateral movement) run here, then everything found is weighed into one risk score with the reasons that added points.' },
 ];
 const STEP_LABEL = Object.fromEntries(PIPELINE_STEPS.map((s) => [s.key, s.label]));
 
@@ -312,12 +313,39 @@ export function buildStages({ evidence, run, detail }) {
     const measured = substeps.every((s) => s.seconds != null);
     return { ...stage, state, substeps, seconds: measured ? substeps.reduce((sum, s) => sum + s.seconds, 0) : null };
   });
+  // A finished analysis proves the file was captured and moved, even if the stored copy has since gone.
+  if (status === 'complete') {
+    for (const stage of stages) {
+      if (stage.key === 'capture' && stage.state !== 'done') stage.state = 'done';
+      if (stage.key === 'transfer' && stage.state !== 'done') { stage.state = 'done'; stage.fileLost = true; }
+    }
+  }
   // A failure outside the worker steps (e.g. the queue refused the job) stops at the first worker stage that never ran.
   if (['failed', 'rolled_back'].includes(status) && !stages.some((s) => s.state === 'failed')) {
     const stopped = stages.find((s) => s.steps.length && s.state !== 'done');
     if (stopped) stopped.state = 'failed';
   }
   return stages;
+}
+
+/** One plain sentence for the pipeline, and how loud it should be: idle, live, ok, warn or bad. */
+export function pipelineHeadline({ stages, run, evidence, detail }) {
+  const failed = stages.find((s) => s.state === 'failed');
+  const active = stages.find((s) => s.state === 'active');
+  const lost = stages.some((s) => s.fileLost);
+  const total = detail?.duration_seconds;
+  if (failed) {
+    if (!run && failed.key === 'capture') return { text: 'Capture failed on the host', tone: 'bad' };
+    return { text: `${run?.status === 'rolled_back' ? 'Rolled back' : 'Failed'} at ${failed.label.toLowerCase()}`, tone: 'bad' };
+  }
+  if (run?.status === 'pending') return { text: 'Queued, waiting for a worker', tone: 'live' };
+  if (active) return { text: `${active.label} in progress`, tone: 'live' };
+  if (run?.status === 'running') return { text: 'Finalising results', tone: 'live' };
+  if (run?.status === 'complete') {
+    const base = `Analysis complete${total != null ? ` in ${formatStepSeconds(Number(total))}` : ''}`;
+    return lost ? { text: `${base} · the stored capture file is no longer on the master`, tone: 'warn' } : { text: base, tone: 'ok' };
+  }
+  return { text: stages[1]?.state === 'done' ? 'Capture stored · analysis not started' : 'Waiting for capture evidence', tone: 'idle' };
 }
 
 // Open where the operator has something to look at: the first stage not done, or the verdict.
@@ -384,4 +412,13 @@ const FILTER_HINTS = {
 // The empty-list message for the chosen artifact filter; the general carving hint fits only HTTP, DNS and TLS.
 export function artifactEmptyHint(filter, general) {
   return FILTER_HINTS[filter] || general;
+}
+
+// The allowlist API takes only these types; anything else is shown without an allowlist action.
+const ALLOWLIST_TYPES = ['ipv4', 'ipv6', 'domain', 'port', 'sha256'];
+
+/** What to send to add an indicator to the allowlist, or null when it cannot be (already allowed, or a type the list does not take). */
+export function allowlistRequest(ioc) {
+  if (ioc.is_allowlisted || !ALLOWLIST_TYPES.includes(ioc.ioc_type)) return null;
+  return { pattern: String(ioc.ioc_value), iocType: ioc.ioc_type };
 }

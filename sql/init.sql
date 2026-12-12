@@ -757,3 +757,31 @@ CREATE TABLE IF NOT EXISTS pcap_detections (
 
 CREATE INDEX IF NOT EXISTS idx_pcap_detections_run_sev ON pcap_detections(run_id, severity);
 CREATE INDEX IF NOT EXISTS idx_pcap_detections_category ON pcap_detections(category);
+
+-- Audit trail (also applied to existing installs by sql/migrations/20261212_audit_log.sql)
+CREATE TABLE IF NOT EXISTS audit_log (
+    id          BIGSERIAL PRIMARY KEY,
+    at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    actor       TEXT,
+    role        VARCHAR(16),
+    client_ip   TEXT,
+    method      VARCHAR(8) NOT NULL,
+    route       TEXT NOT NULL,
+    target      TEXT,
+    status      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_log_at ON audit_log (at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log (actor, at DESC);
+
+CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND OLD.at < NOW() - INTERVAL '30 days' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'audit_log is append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_audit_log_append_only ON audit_log;
+CREATE TRIGGER trg_audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log
+    FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();

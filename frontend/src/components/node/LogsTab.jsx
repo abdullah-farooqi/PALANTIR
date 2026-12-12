@@ -84,7 +84,6 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
       {scope === 'node' && node && <NodeHeaderNav node={node} currentView="logs" onViewChange={onChangeView} onBack={onBack} />}
 
       <Box
-        n={4}
         title="System logs"
         hot
         controls={
@@ -106,7 +105,7 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
           </div>
         }
         right={
-          <span className="cell-mono" style={{ color: '#8B93A0' }}>
+          <span className="cell-mono" style={{ color: '#B5B5B5' }}>
             {paused ? 'Paused · ' : 'Live · '}{all.length}{hasMore ? '+' : ''} lines · kept {first.data ? first.data.retention_days : '?'} days
           </span>
         }
@@ -151,7 +150,7 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
                       <td><span className={`log-sev ${tone}`}>{e.severity || '—'}</span></td>
                       {fleet && <td className="cell-mono">{e.hostname}</td>}
                       <td>
-                        <span className="cell-mono clip" title={e.service || ''} style={{ maxWidth: 190 }}>{e.service || '—'}{e.pid ? <span style={{ color: '#8B93A0' }}>[{e.pid}]</span> : null}</span>
+                        <span className="cell-mono clip" title={e.service || ''} style={{ maxWidth: 190 }}>{e.service || '—'}{e.pid ? <span style={{ color: '#B5B5B5' }}>[{e.pid}]</span> : null}</span>
                         <span className="cell-sub">{e.source}</span>
                       </td>
                       <td className="log-msg">

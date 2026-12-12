@@ -8,7 +8,13 @@ import agent_config
 
 
 def _guard(token: str | None) -> None:
-    if agent_config.AGENT_TOKEN and not (token and hmac.compare_digest(token.encode(), agent_config.AGENT_TOKEN.encode())):
+    if not agent_config.AGENT_TOKEN:
+        # Fails closed: a collector that lost its key answers nobody, instead of everybody. Only the "anyone can
+        # reach this host" install choice (PALANTIR_ALLOW_ANON_KILL=1) opens it, on purpose.
+        if agent_config.ALLOW_ANONYMOUS_KILL:
+            return
+        raise HTTPException(status_code=503, detail="This collector needs PALANTIR_AGENT_TOKEN; run host setup again")
+    if not (token and hmac.compare_digest(token.encode(), agent_config.AGENT_TOKEN.encode())):
         raise HTTPException(status_code=403, detail="Invalid agent token")
 
 

@@ -35,6 +35,18 @@ class MetricSnapshot(Base):
     swap_used_mb = Column(Float, nullable=True)
     top_processes = Column(JSONB, nullable=True)
 
+    # Charted values. NULL means the collector did not report the value, never zero.
+    cpu_user_pct = Column(Float, nullable=True)
+    cpu_system_pct = Column(Float, nullable=True)
+    cpu_iowait_pct = Column(Float, nullable=True)
+    cpu_steal_pct = Column(Float, nullable=True)
+    ram_cached_mb = Column(Float, nullable=True)
+    net_rx_bps = Column(Float, nullable=True)
+    net_tx_bps = Column(Float, nullable=True)
+    disk_read_bps = Column(Float, nullable=True)
+    disk_write_bps = Column(Float, nullable=True)
+    disk_busy_pct = Column(Float, nullable=True)
+
     __table_args__ = (
         PrimaryKeyConstraint("id", "collected_at"),
         Index("idx_snapshots_node_cat_time", "node_id", "category", "collected_at"),

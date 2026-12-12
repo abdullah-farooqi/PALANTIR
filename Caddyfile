@@ -7,10 +7,22 @@ palantir.home.arpa {
 	tls internal
 
 	route {
+		header {
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+			# Report-only first: it shows what a strict policy would block without breaking the page.
+			Content-Security-Policy-Report-Only "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+			Strict-Transport-Security "max-age=31536000"
+		}
+
 		# The embedded Authentik outpost needs its callback paths without auth.
 		reverse_proxy /outpost.goauthentik.io/* http://authentik-server:9000 {
 			header_up -Authorization
 			header_up -X-Authentik-Groups
+			header_up -X-Authentik-Username
+			header_up -X-Palantir-Actor
 		}
 
 		# Keep the process health probe available on the LAN.
@@ -19,6 +31,8 @@ palantir.home.arpa {
 			reverse_proxy backend:8000 {
 				header_up -Authorization
 				header_up -X-Authentik-Groups
+				header_up -X-Authentik-Username
+				header_up -X-Palantir-Actor
 			}
 		}
 
@@ -32,6 +46,8 @@ palantir.home.arpa {
 			reverse_proxy backend:8000 {
 				header_up -Authorization
 				header_up -X-Authentik-Groups
+				header_up -X-Authentik-Username
+				header_up -X-Palantir-Actor
 			}
 		}
 
@@ -46,6 +62,8 @@ palantir.home.arpa {
 			reverse_proxy backend:8000 {
 				header_up Authorization "Bearer {$PALANTIR_API_ENROLL_TOKEN}"
 				header_up -X-Authentik-Groups
+				header_up -X-Authentik-Username
+				header_up -X-Palantir-Actor
 			}
 		}
 
@@ -58,13 +76,24 @@ palantir.home.arpa {
 			reverse_proxy backend:8000 {
 				header_up -Authorization
 				header_up -X-Authentik-Groups
+				header_up -X-Authentik-Username
+				header_up -X-Palantir-Actor
 			}
 		}
+
+		# CSRF: a page on another site must not act with this person's SSO session. Browsers send Origin on every
+		# change and Sec-Fetch-Site on every request; scripts and curl send neither, and have no session to abuse.
+		@csrf {
+			method POST PUT PATCH DELETE
+			expression `({http.request.header.Origin} != '' && {http.request.header.Origin} != 'https://' + {http.request.host} && !{http.request.header.Origin}.startsWith('https://' + {http.request.host} + ':')) || {http.request.header.Sec-Fetch-Site} == 'cross-site'`
+		}
+		respond @csrf "Forbidden: this request did not come from the PALANTIR dashboard" 403
 
 		# Strip browser-supplied credentials and Authentik claims before checking
 		# the session. Only the forward-auth response may restore the group claim.
 		request_header -Authorization
 		request_header -X-Authentik-Groups
+		request_header -X-Palantir-Actor
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Entitlements
 		request_header -X-Authentik-Email
@@ -79,73 +108,77 @@ palantir.home.arpa {
 
 		forward_auth http://authentik-server:9000 {
 			uri /outpost.goauthentik.io/auth/caddy
-			copy_headers X-Authentik-Groups
+			copy_headers X-Authentik-Groups X-Authentik-Username
 			trusted_proxies private_ranges
 		}
 
-		@api_read {
-			path /api/v1/*
-			method GET HEAD
-		}
-		@api_register {
+		@api path /api/v1/*
+		@enroll_register {
 			path /api/v1/nodes /api/v1/nodes/
 			method POST
+			header_regexp X-Authentik-Groups `(^|\|)palantir-enroll(\||$)`
 		}
-		@api_write {
-			path /api/v1/*
-			method POST PUT PATCH DELETE
-		}
-		@role_read header_regexp X-Authentik-Groups `(^|\|)(palantir-read|palantir-admin)(\||$)`
+		# The highest group a person belongs to picks the token. The backend decides what that role may do, so a
+		# route's permission is written in one place (backend/core/api_auth.py) and not repeated here.
 		@role_admin header_regexp X-Authentik-Groups `(^|\|)palantir-admin(\||$)`
-		@role_enroll header_regexp X-Authentik-Groups `(^|\|)palantir-enroll(\||$)`
+		@role_operator header_regexp X-Authentik-Groups `(^|\|)palantir-operator(\||$)`
+		@role_analyst header_regexp X-Authentik-Groups `(^|\|)palantir-analyst(\||$)`
+		@role_read header_regexp X-Authentik-Groups `(^|\|)palantir-read(\||$)`
+		@any_role header_regexp X-Authentik-Groups `(^|\|)(palantir-read|palantir-analyst|palantir-operator|palantir-admin)(\||$)`
 
-		handle @api_read {
+		handle @api {
+			handle @role_admin {
+				reverse_proxy backend:8000 {
+					header_up Authorization "Bearer {$PALANTIR_API_ADMIN_TOKEN}"
+					header_up -X-Authentik-Groups
+					header_up X-Palantir-Actor {http.request.header.X-Authentik-Username}
+					header_up -X-Authentik-Username
+				}
+			}
+			handle @role_operator {
+				reverse_proxy backend:8000 {
+					header_up Authorization "Bearer {$PALANTIR_API_OPERATOR_TOKEN}"
+					header_up -X-Authentik-Groups
+					header_up X-Palantir-Actor {http.request.header.X-Authentik-Username}
+					header_up -X-Authentik-Username
+				}
+			}
+			handle @role_analyst {
+				reverse_proxy backend:8000 {
+					header_up Authorization "Bearer {$PALANTIR_API_ANALYST_TOKEN}"
+					header_up -X-Authentik-Groups
+					header_up X-Palantir-Actor {http.request.header.X-Authentik-Username}
+					header_up -X-Authentik-Username
+				}
+			}
 			handle @role_read {
 				reverse_proxy backend:8000 {
 					header_up Authorization "Bearer {$PALANTIR_API_READ_TOKEN}"
 					header_up -X-Authentik-Groups
+					header_up X-Palantir-Actor {http.request.header.X-Authentik-Username}
+					header_up -X-Authentik-Username
 				}
 			}
-			handle {
-				respond "Read access required" 403
-			}
-		}
-
-		handle @api_register {
-			handle @role_admin {
-				reverse_proxy backend:8000 {
-					header_up Authorization "Bearer {$PALANTIR_API_ADMIN_TOKEN}"
-					header_up -X-Authentik-Groups
-				}
-			}
-			handle @role_enroll {
+			handle @enroll_register {
 				reverse_proxy backend:8000 {
 					header_up Authorization "Bearer {$PALANTIR_API_ENROLL_TOKEN}"
 					header_up -X-Authentik-Groups
+					header_up -X-Authentik-Username
+					header_up -X-Palantir-Actor
 				}
 			}
 			handle {
-				respond "Node enrollment access required" 403
+				respond "Access denied" 403
 			}
 		}
 
-		handle @api_write {
-			handle @role_admin {
-				reverse_proxy backend:8000 {
-					header_up Authorization "Bearer {$PALANTIR_API_ADMIN_TOKEN}"
-					header_up -X-Authentik-Groups
-				}
-			}
-			handle {
-				respond "Admin access required" 403
-			}
-		}
-
-		# Protect API docs and other non-API backend routes with the read role.
-		handle @role_read {
+		# Protect API docs and other non-API backend routes with any read-or-better role.
+		handle @any_role {
 			reverse_proxy backend:8000 {
 				header_up -Authorization
 				header_up -X-Authentik-Groups
+				header_up -X-Authentik-Username
+				header_up -X-Palantir-Actor
 			}
 		}
 		handle {

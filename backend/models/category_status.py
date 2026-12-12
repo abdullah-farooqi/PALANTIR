@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     PrimaryKeyConstraint,
@@ -26,6 +27,12 @@ class CategoryCollectionStatus(Base):
     last_success_at = Column(DateTime(timezone=True), nullable=True)
     error_code = Column(String(64), nullable=True)
     error_message = Column(String(300), nullable=True)
+    # What the collector itself said on the last poll (available, partial, stale, permission_denied ...),
+    # why, how long the poll took, and how old the readings were when it served them.
+    collector_state = Column(String(32), nullable=True)
+    collector_reason = Column(String(300), nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    data_age_seconds = Column(Float, nullable=True)
     updated_at = Column(
         DateTime(timezone=True),
         nullable=False,

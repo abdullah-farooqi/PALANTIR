@@ -1,36 +1,57 @@
+import { useState } from 'react';
 import { Flag, Lock, ShieldCheck } from 'lucide-react';
+import { api } from '../../api';
+import { allowlistRequest } from '../../lib/analysis';
+import { CAN_WRITE } from '../../lib/role';
+import ConfirmDialog from '../ui/ConfirmDialog';
 import { Empty } from '../ui/ui';
-import { clickable, rowKeys } from '../../lib/a11y';
+import { rowKeys } from '../../lib/a11y';
 import { stamp, defang } from './analysisShared';
 
 export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, detail, emptyCollection, filter, hasMore, loadMore, loadingMore, onPivot, selectedRecord, selectedRun, setDefangActive, setFilter, setSelectedRecord }) {
+  const [toAllow, setToAllow] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [allowError, setAllowError] = useState('');
+  async function confirmAllow() {
+    const request = allowlistRequest(toAllow);
+    if (!request) return;
+    setBusy(true); setAllowError('');
+    try {
+      await api.addIocAllowlist(request.pattern, request.iocType, `Allowed from analysis ${selectedRun?.run_id?.slice(0, 8) || ''}`.trim());
+      setToAllow(null);
+    } catch (error) {
+      setAllowError(error.message || 'The allowlist did not accept this indicator.');
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div className="analysis-records" style={{ marginTop: 14 }}>
                   {/* Summary Strip */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: 12, background: '#14171B', border: '1px solid #262B32', borderRadius: 8, marginBottom: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: 12, background: '#212121', border: '1px solid #3C3C3C', borderRadius: 8, marginBottom: 12 }}>
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <div style={{ background: '#0D0E10', border: '1px solid #343537', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <div style={{ background: '#12110D', border: '1px solid #3C3C3C', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF' }}>{detail?.metrics_summary?.iocs?.total ?? selectedRun?.ioc_count ?? 0} IOCs</span>
-                        <span style={{ fontSize: 12, color: '#8B93A0', }}>Detected</span>
+                        <span style={{ fontSize: 12, color: '#B5B5B5', }}>Detected</span>
                       </div>
                       {(detail?.metrics_summary?.iocs?.threats ?? 0) > 0 ? (
-                        <div style={{ background: 'rgba(229, 72, 77, 0.2)', border: '1px solid rgba(229, 72, 77, 0.5)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#FFA4A7' }}>
-                          <Flag size={12} style={{ color: '#E5484D' }} />
+                        <div style={{ background: 'rgba(255, 82, 82, 0.2)', border: '1px solid rgba(255, 82, 82, 0.5)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#FF8A80' }}>
+                          <Flag size={12} style={{ color: '#FF5252' }} />
                           <span style={{ fontSize: 12, fontWeight: 600 }}>{detail.metrics_summary.iocs.threats} threat{detail.metrics_summary.iocs.threats === 1 ? '' : 's'}</span>
                         </div>
                       ) : (
-                        <div title="No indicator matched a threat list" style={{ background: 'rgba(76, 195, 138, 0.1)', border: '1px solid rgba(76, 195, 138, 0.4)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#4CC38A' }}>
+                        <div title="No indicator matched a threat list" style={{ background: 'rgba(76, 175, 80, 0.1)', border: '1px solid rgba(76, 175, 80, 0.4)', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6, color: '#4CAF50' }}>
                           <ShieldCheck size={12} aria-hidden="true" />
                           <span style={{ fontSize: 12, fontWeight: 600 }}>No threats found</span>
                         </div>
                       )}
-                      <div style={{ background: '#0D0E10', border: '1px solid #343537', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: '#C6FF00' }}>{detail?.metrics_summary?.iocs?.allowlisted ?? 0} allowlisted</span>
-                        <span style={{ fontSize: 12, color: '#8B93A0', }}>Suppressed</span>
+                      <div style={{ background: '#12110D', border: '1px solid #3C3C3C', borderRadius: 6, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: '#2196F3' }}>{detail?.metrics_summary?.iocs?.allowlisted ?? 0} allowlisted</span>
+                        <span style={{ fontSize: 12, color: '#B5B5B5', }}>Suppressed</span>
                       </div>
                     </div>
     
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#8B93A0', fontFamily: "'JetBrains Mono', monospace" }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#B5B5B5', fontFamily: "'JetBrains Mono', monospace" }}>
                       <Lock size={13} />
                       <span>Manage the allowlist in Settings (Alt+8). Changes apply to later analyses.</span>
                     </div>
@@ -45,9 +66,9 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                         style={{
                           padding: '4px 10px',
                           borderRadius: 4,
-                          border: filter === 'threats' ? '1px solid #E5484D' : '1px solid #343537',
-                          background: filter === 'threats' ? 'rgba(229, 72, 77, 0.15)' : 'transparent',
-                          color: filter === 'threats' ? '#FFA4A7' : '#8B93A0',
+                          border: filter === 'threats' ? '1px solid #FF5252' : '1px solid #3C3C3C',
+                          background: filter === 'threats' ? 'rgba(255, 82, 82, 0.15)' : 'transparent',
+                          color: filter === 'threats' ? '#FF8A80' : '#B5B5B5',
                           fontSize: 12,
                           fontWeight: 600,
                           cursor: 'pointer',
@@ -61,9 +82,9 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                         style={{
                           padding: '4px 10px',
                           borderRadius: 4,
-                          border: filter === 'allowlisted' ? '1px solid #C6FF00' : '1px solid #343537',
-                          background: filter === 'allowlisted' ? '#1F2022' : 'transparent',
-                          color: filter === 'allowlisted' ? '#C6FF00' : '#8B93A0',
+                          border: filter === 'allowlisted' ? '1px solid #2196F3' : '1px solid #3C3C3C',
+                          background: filter === 'allowlisted' ? '#212121' : 'transparent',
+                          color: filter === 'allowlisted' ? '#2196F3' : '#B5B5B5',
                           fontSize: 12,
                           fontWeight: 600,
                           cursor: 'pointer',
@@ -77,9 +98,9 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                         style={{
                           padding: '4px 10px',
                           borderRadius: 4,
-                          border: !filter ? '1px solid #C6FF00' : '1px solid #343537',
-                          background: !filter ? '#1F2022' : 'transparent',
-                          color: !filter ? '#C6FF00' : '#8B93A0',
+                          border: !filter ? '1px solid #2196F3' : '1px solid #3C3C3C',
+                          background: !filter ? '#212121' : 'transparent',
+                          color: !filter ? '#2196F3' : '#B5B5B5',
                           fontSize: 12,
                           fontWeight: 600,
                           cursor: 'pointer',
@@ -89,14 +110,14 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                       </button>
                     </div>
     
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#E8EAED', cursor: 'pointer', fontFamily: "'JetBrains Mono', monospace" }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#FFFFFF', cursor: 'pointer', fontFamily: "'JetBrains Mono', monospace" }}>
                       <input
                         type="checkbox"
                         checked={defangActive}
                         onChange={(e) => setDefangActive(e.target.checked)}
-                        style={{ accentColor: '#C6FF00' }}
+                        style={{ accentColor: '#2196F3' }}
                       />
-                      <span>Defanged display (<span style={{ color: '#C6FF00' }}>[.]</span>)</span>
+                      <span>Defanged display (<span style={{ color: '#2196F3' }}>[.]</span>)</span>
                     </label>
                   </div>
     
@@ -125,26 +146,26 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                               {...rowKeys(() => setSelectedRecord(ioc))}
                             >
                               <td>
-                                <span style={{ padding: '2px 6px', borderRadius: 3, background: '#1F2022', border: '1px solid #343537', color: '#8B93A0', fontSize: 12, }}>
+                                <span style={{ padding: '2px 6px', borderRadius: 3, background: '#212121', border: '1px solid #3C3C3C', color: '#B5B5B5', fontSize: 12, }}>
                                   {ioc.ioc_type}
                                 </span>
                               </td>
                               <td>
                                 <span
-                                  style={{ color: '#C6FF00', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                                  {...clickable((e) => { e.stopPropagation(); onPivot?.(ioc.ioc_value, ioc.ioc_type); })}
+                                  style={{ color: '#FFFFFF', fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
+                                  onClick={(e) => { e.stopPropagation(); onPivot?.(ioc.ioc_value, ioc.ioc_type); }}
                                   title="Pivot in Forensic Drawer"
                                 >
                                   {displayVal}
                                 </span>
                               </td>
                               <td>
-                                <span style={{ padding: '2px 6px', borderRadius: 3, background: ioc.is_allowlisted ? 'rgba(198, 255, 0, 0.1)' : 'rgba(229, 72, 77, 0.2)', color: ioc.is_allowlisted ? '#C6FF00' : '#FFA4A7', fontSize: 12, fontWeight: 600 }}>
-                                  {ioc.is_allowlisted ? 'ALLOWLISTED' : (isThreat ? 'INTEL MATCH' : 'OPEN')}
+                                <span style={{ padding: '2px 6px', borderRadius: 3, background: ioc.is_allowlisted ? 'rgba(33, 150, 243, 0.1)' : 'rgba(255, 82, 82, 0.2)', color: ioc.is_allowlisted ? '#2196F3' : '#FF8A80', fontSize: 12, fontWeight: 600 }}>
+                                  {ioc.is_allowlisted ? 'ALLOWLISTED' : (isThreat ? 'THREAT-LIST MATCH' : 'NOT ON A THREAT LIST')}
                                 </span>
                               </td>
                               <td>
-                                <span style={{ color: isThreat ? '#FFA4A7' : '#8B93A0' }}>
+                                <span style={{ color: isThreat ? '#FF8A80' : '#B5B5B5' }}>
                                   {isThreat
                                     ? (ioc.threat_intel_match?.description
                                       || (Array.isArray(ioc.threat_intel_match?.providers)
@@ -158,10 +179,20 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                                 <button
                                   type="button"
                                   onClick={(e) => { e.stopPropagation(); onPivot?.(ioc.ioc_value, ioc.ioc_type); }}
-                                  style={{ background: 'transparent', border: 0, color: '#C6FF00', fontSize: 12, cursor: 'pointer', textDecoration: 'underline' }}
+                                  style={{ background: 'transparent', border: 0, color: '#FFFFFF', fontSize: 12, cursor: 'pointer', textDecoration: 'underline' }}
                                 >
                                   Pivot
                                 </button>
+                                {CAN_WRITE && allowlistRequest(ioc) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); setAllowError(''); setToAllow(ioc); }}
+                                    style={{ marginLeft: 10, background: 'transparent', border: 0, color: '#FFFFFF', fontSize: 12, cursor: 'pointer', textDecoration: 'underline' }}
+                                    aria-label={`Allowlist ${ioc.ioc_value}`}
+                                  >
+                                    Allowlist
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
@@ -185,6 +216,16 @@ export default function IocsTab({ EMPTY_HINTS, collectionItems, defangActive, de
                       </div>
                       <pre>{JSON.stringify(selectedRecord, null, 2)}</pre>
                     </div>
+                  )}
+                  {toAllow && (
+                    <ConfirmDialog
+                      title="Allowlist this indicator?" danger={false} confirmLabel="Add to allowlist" busyLabel="Adding…" busy={busy}
+                      facts={[['Type', toAllow.ioc_type], ['Indicator', toAllow.ioc_value]]}
+                      onConfirm={confirmAllow} onClose={() => setToAllow(null)}
+                    >
+                      <p>Later analyses will stop flagging this indicator, on every host. This analysis keeps its findings; re-run it to apply the change. You can remove the entry in Settings.</p>
+                      {allowError && <p role="alert" className="ev-crit-text">{allowError}</p>}
+                    </ConfirmDialog>
                   )}
                 </div>
   );

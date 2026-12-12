@@ -1,7 +1,6 @@
 import { CAN_WRITE } from '../../lib/role';
 import { captureFindings, fileCheckStatus } from '../../lib/analysis';
 import { Empty, Spinner } from '../ui/ui';
-import PipelineTracker from '../analysis/PipelineTracker';
 import AnalysisOverviewLifecycle from '../analysis/AnalysisOverviewLifecycle';
 import AttentionPanel from '../analysis/AttentionPanel';
 import { CaptureFacts, DataCounts, FileChecks, KeySignals, Reasons, RiskSummary } from '../analysis/RunSummary';
@@ -15,7 +14,6 @@ export default function OverviewPanel({ data, onOpen, onReRun, onAnalyse }) {
   if (['running', 'pending', 'rolled_back', 'failed'].includes(run.status)) {
     return (
       <div className="ev-stack">
-        <PipelineTracker evidence={data.selectedEvidence || data.evidence[0]} run={run} detail={detail} canWrite={CAN_WRITE} onReRun={onReRun} />
         <AnalysisOverviewLifecycle
           status={run.status} runId={run.run_id} currentStep={run.current_step} errorStep={run.error_step}
           stepDurations={detail?.step_durations} stepProgress={detail?.step_progress} rollbackInfo={detail?.rollback_info}
@@ -35,14 +33,13 @@ export default function OverviewPanel({ data, onOpen, onReRun, onAnalyse }) {
         <Reasons detail={detail} onOpen={onOpen} />
       </div>
 
-      <h3 className="ev-section">Key checks</h3>
+      <h2 className="ev-section">Key checks</h2>
       <KeySignals detail={detail} onOpen={onOpen} />
       <FileChecks check={fileCheckStatus(detail)} />
 
-      <h3 className="ev-section">What was captured</h3>
+      <h2 className="ev-section">What was captured</h2>
       <DataCounts detail={detail} onOpen={onOpen} />
 
-      <h3 className="ev-section">About this capture</h3>
       <CaptureFacts detail={detail} />
     </div>
   );

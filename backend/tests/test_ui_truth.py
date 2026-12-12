@@ -121,3 +121,13 @@ async def test_allowlist_can_be_listed_added_and_removed(api):
     api.role["value"] = "admin"
     assert (await api.delete(entry)).status_code == 204
     assert (await api.get("/api/v1/investigations/999999999")).status_code == 404
+
+
+async def test_query_console_without_a_host_says_it_looked_across_all_hosts(api, alert):
+    _node_id, _alert_id, hostname = alert
+    answer = (await api.post("/api/v1/copilot/query", json={"prompt": "show CVE matches"})).json()
+    assert answer["target_host"] == "all hosts"  # it must not quietly pick one host and label the answer with it
+
+    alerts = (await api.post("/api/v1/copilot/query", json={"prompt": "summarize alerts"})).json()
+    assert alerts["target_host"] == "all hosts"
+    assert hostname in alerts["narrative"]  # names the machine, not "node#3"

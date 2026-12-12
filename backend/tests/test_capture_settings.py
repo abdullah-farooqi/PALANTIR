@@ -15,10 +15,17 @@ from tests.test_api import client, existing_node  # noqa: F401  (fixtures)
 
 class FakeCollector:
     calls: list = []
+    filters: list = []
     fail: Exception | None = None
 
     def __init__(self, *_args, **_kwargs):
         pass
+
+    async def set_pcap_filter(self, expression):
+        if FakeCollector.fail:
+            raise FakeCollector.fail
+        FakeCollector.filters.append(expression)
+        return {"user_filter": expression, "filter": f"({expression})" if expression else ""}
 
     async def set_pcap_history(self, seconds, megabytes):
         if FakeCollector.fail:
@@ -29,7 +36,7 @@ class FakeCollector:
 
 @pytest.fixture(autouse=True)
 def fake_collector(monkeypatch):
-    FakeCollector.calls, FakeCollector.fail = [], None
+    FakeCollector.calls, FakeCollector.filters, FakeCollector.fail = [], [], None
     monkeypatch.setattr(nodes_api, "AgentCollectorClient", FakeCollector)
 
 
@@ -103,3 +110,42 @@ async def test_alert_captures_ask_for_what_the_host_is_set_to_keep(existing_node
         await session.commit()
         await investigation_service.capture_trigger_evidence(session, node_id=existing_node.id, investigation_id=1, trigger_type="alert", followup=True)
     assert abs(asked["window_seconds"] - settings.PCAP_ALERT_HISTORY_MINUTES * 60) <= 10
+
+
+@pytest.mark.asyncio
+async def test_a_capture_filter_is_sent_to_the_host_and_its_answer_returned(client, existing_node):  # noqa: F811
+    reply = await client.put(f"/api/v1/nodes/{existing_node.id}/capture/filter", json={"filter": "tcp port 443"})
+    assert reply.status_code == 200 and reply.json()["user_filter"] == "tcp port 443"
+    assert FakeCollector.filters == ["tcp port 443"]
+
+
+@pytest.mark.asyncio
+async def test_a_filter_the_host_refuses_comes_back_as_422_with_its_reason(client, existing_node):  # noqa: F811
+    FakeCollector.fail = RuntimeError("Host collector request failed (HTTP 422): tcpdump: syntax error")
+    reply = await client.put(f"/api/v1/nodes/{existing_node.id}/capture/filter", json={"filter": "tcp prot 80"})
+    assert reply.status_code == 422 and "syntax error" in reply.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_an_old_collector_without_the_route_is_named_as_too_old_not_as_a_failure(client, existing_node):  # noqa: F811
+    FakeCollector.fail = RuntimeError("Host collector request failed (HTTP 404): Not Found")
+    reply = await client.put(f"/api/v1/nodes/{existing_node.id}/capture/filter", json={"filter": "tcp port 443"})
+    assert reply.status_code == 409 and "update the collector" in reply.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_host_does_not_pretend_the_filter_was_set(client, existing_node):  # noqa: F811
+    FakeCollector.fail = RuntimeError("Host collector request failed: timed out")
+    reply = await client.put(f"/api/v1/nodes/{existing_node.id}/capture/filter", json={"filter": "tcp port 443"})
+    assert reply.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_a_filter_too_long_or_set_by_a_reader_never_reaches_the_host(client, existing_node):  # noqa: F811
+    assert (await client.put(f"/api/v1/nodes/{existing_node.id}/capture/filter", json={"filter": "a" * 513})).status_code == 422
+    app.dependency_overrides[get_api_role] = lambda: "read"
+    try:
+        reply = await client.put(f"/api/v1/nodes/{existing_node.id}/capture/filter", json={"filter": "tcp"})
+    finally:
+        app.dependency_overrides[get_api_role] = lambda: "admin"
+    assert reply.status_code == 403 and FakeCollector.filters == []

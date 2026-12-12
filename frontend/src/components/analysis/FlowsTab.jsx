@@ -2,7 +2,7 @@ import { Filter, Search } from 'lucide-react';
 import { formatBytes, formatNumber } from '../../lib/format';
 import { formatSpan } from '../../lib/analysis';
 import { Empty } from '../ui/ui';
-import { clickable, rowKeys } from '../../lib/a11y';
+import { rowKeys } from '../../lib/a11y';
 import { stamp, formatFlags } from './analysisShared';
 
 export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState, detail, emptyCollection, filter, hasMore, loadMore, loadingMore, onPivot, searchText, selectedRecord, setFilter, setSearchText, setSelectedRecord, submitSearch }) {
@@ -28,9 +28,9 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                         style={{
                           padding: '4px 8px',
                           borderRadius: 4,
-                          border: !filter ? '1px solid #C6FF00' : '1px solid #343537',
-                          background: !filter ? '#1F2022' : 'transparent',
-                          color: !filter ? '#C6FF00' : '#8B93A0',
+                          border: !filter ? '1px solid #2196F3' : '1px solid #3C3C3C',
+                          background: !filter ? '#212121' : 'transparent',
+                          color: !filter ? '#2196F3' : '#B5B5B5',
                           fontSize: 12,
                           fontFamily: "'JetBrains Mono', monospace",
                           cursor: 'pointer',
@@ -44,9 +44,9 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                         style={{
                           padding: '4px 8px',
                           borderRadius: 4,
-                          border: filter === 'tcp' ? '1px solid #C6FF00' : '1px solid #343537',
-                          background: filter === 'tcp' ? '#1F2022' : 'transparent',
-                          color: filter === 'tcp' ? '#C6FF00' : '#8B93A0',
+                          border: filter === 'tcp' ? '1px solid #2196F3' : '1px solid #3C3C3C',
+                          background: filter === 'tcp' ? '#212121' : 'transparent',
+                          color: filter === 'tcp' ? '#2196F3' : '#B5B5B5',
                           fontSize: 12,
                           fontFamily: "'JetBrains Mono', monospace",
                           cursor: 'pointer',
@@ -60,9 +60,9 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                         style={{
                           padding: '4px 8px',
                           borderRadius: 4,
-                          border: filter === 'udp' ? '1px solid #C6FF00' : '1px solid #343537',
-                          background: filter === 'udp' ? '#1F2022' : 'transparent',
-                          color: filter === 'udp' ? '#C6FF00' : '#8B93A0',
+                          border: filter === 'udp' ? '1px solid #2196F3' : '1px solid #3C3C3C',
+                          background: filter === 'udp' ? '#212121' : 'transparent',
+                          color: filter === 'udp' ? '#2196F3' : '#B5B5B5',
                           fontSize: 12,
                           fontFamily: "'JetBrains Mono', monospace",
                           cursor: 'pointer',
@@ -99,24 +99,24 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                             {...rowKeys(() => setSelectedRecord(row))}
                           >
                             <td>
-                              <span style={{ padding: '2px 6px', borderRadius: 3, background: '#1F2022', border: '1px solid #343537', color: row.protocol?.toLowerCase() === 'tcp' ? '#C6FF00' : '#E8EAED', fontWeight: 600 }}>
+                              <span style={{ padding: '2px 6px', borderRadius: 3, background: '#212121', border: '1px solid #3C3C3C', color: row.protocol?.toLowerCase() === 'tcp' ? '#2196F3' : '#FFFFFF', fontWeight: 600 }}>
                                 {row.protocol?.toUpperCase()}
                               </span>
                             </td>
                             <td>
                               <span style={{ fontFamily: 'JetBrains Mono, monospace' }}>
                                 <span
-                                  style={{ color: '#C6FF00', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                                  {...clickable((e) => { e.stopPropagation(); onPivot?.(row.src_ip, 'IPv4'); })}
+                                  style={{ color: '#FFFFFF', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
+                                  onClick={(e) => { e.stopPropagation(); onPivot?.(row.src_ip, 'IPv4'); }}
                                   title="Correlate in Pivot Forensic Drawer"
                                 >
                                   {row.src_ip}
                                 </span>
                                 {row.src_port != null ? `:${row.src_port}` : ''}
-                                <span style={{ color: '#8B93A0', margin: '0 6px' }}>→</span>
+                                <span style={{ color: '#B5B5B5', margin: '0 6px' }}>→</span>
                                 <span
-                                  style={{ color: '#C6FF00', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                                  {...clickable((e) => { e.stopPropagation(); onPivot?.(row.dst_ip, 'IPv4'); })}
+                                  style={{ color: '#FFFFFF', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
+                                  onClick={(e) => { e.stopPropagation(); onPivot?.(row.dst_ip, 'IPv4'); }}
                                   title="Correlate in Pivot Forensic Drawer"
                                 >
                                   {row.dst_ip}
@@ -126,14 +126,14 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                             </td>
                             <td>
                               <span style={{ color: '#FFFFFF' }}>→ {formatNumber(row.packet_count, 0)}</span>
-                              <span style={{ color: '#8B93A0', marginLeft: 6 }}>← {formatNumber(row.reverse_packet_count || 0, 0)}</span>
+                              <span style={{ color: '#B5B5B5', marginLeft: 6 }}>← {formatNumber(row.reverse_packet_count || 0, 0)}</span>
                             </td>
                             <td>
                               <span style={{ color: '#FFFFFF' }}>→ {formatBytes(row.byte_count)}</span>
-                              <span style={{ color: '#8B93A0', marginLeft: 6 }}>← {formatBytes(row.reverse_byte_count || 0)}</span>
+                              <span style={{ color: '#B5B5B5', marginLeft: 6 }}>← {formatBytes(row.reverse_byte_count || 0)}</span>
                             </td>
                             <td>
-                              <span style={{ color: '#8B93A0', fontSize: 12 }}>
+                              <span style={{ color: '#B5B5B5', fontSize: 12 }}>
                                 {formatFlags(row.flags)}
                               </span>
                             </td>
@@ -157,6 +157,10 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                       <div>
                         <strong>Flow Record #{selectedRecord.id}</strong>
                         <button type="button" onClick={() => setSelectedRecord(null)}>Close</button>
+                      </div>
+                      <div className="ev-actions">
+                        {selectedRecord.src_ip && <button type="button" className="btn sm" onClick={() => onPivot?.(selectedRecord.src_ip, 'IPv4')}>Pivot on {selectedRecord.src_ip}</button>}
+                        {selectedRecord.dst_ip && <button type="button" className="btn sm" onClick={() => onPivot?.(selectedRecord.dst_ip, 'IPv4')}>Pivot on {selectedRecord.dst_ip}</button>}
                       </div>
                       <pre>{JSON.stringify(selectedRecord, null, 2)}</pre>
                     </div>

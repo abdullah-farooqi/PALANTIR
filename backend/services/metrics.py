@@ -1,5 +1,7 @@
 import logging
 import math
+import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -61,12 +63,76 @@ def system_typed_values(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
     load = data.get("load_average")
     load1 = _finite(load[0]) if isinstance(load, list) and load else None
     swap_total = _finite(swap.get("total_bytes"))
+    times = data.get("cpu_times") if isinstance(data.get("cpu_times"), dict) else {}
+    cache_parts = [_finite(memory.get("cached_bytes")), _finite(memory.get("buffers_bytes"))]
     return {
         "cpu_pct": _finite(data.get("cpu_pct")),
         "ram_used_mb": _mb(memory.get("used_bytes")),
         "ram_total_mb": _mb(memory.get("total_bytes")),
         "load_avg": load1,
         "swap_used_mb": _mb(swap.get("used_bytes")) if swap_total else None,
+        "ram_cached_mb": _mb(sum(part for part in cache_parts if part is not None)) if any(p is not None for p in cache_parts) else None,
+        **cpu_breakdown(times),
+    }
+
+
+def cpu_breakdown(times: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    """User, system, iowait and steal shares (%) from a collector's CPU time percentages; None when not reported."""
+    def share(*keys: str) -> Optional[float]:
+        parts = [_finite(times.get(key)) for key in keys]
+        parts = [part for part in parts if part is not None]
+        return round(sum(parts), 2) if parts else None
+
+    return {
+        "cpu_user_pct": share("user", "nice"),
+        "cpu_system_pct": share("system", "irq", "softirq"),
+        "cpu_iowait_pct": share("iowait"),
+        "cpu_steal_pct": share("steal"),
+    }
+
+
+# Bridges, veth pairs and tunnels count the same traffic again, so host traffic is the physical interfaces only.
+_VIRTUAL_INTERFACE = re.compile(r"^(veth|vnet|br-|docker|virbr|cni|flannel|cali|tun|tap)")
+# Partitions and ram-backed devices repeat their parent disk's I/O.
+_IGNORED_DISK = re.compile(r"^(zram|loop|ram)")
+_DISK_PARTITION = re.compile(r"^([a-z]+|nvme\d+n\d+)p?\d+$")
+
+
+def _sum_reported(values: List[Optional[float]]) -> Optional[float]:
+    reported = [value for value in values if value is not None]
+    return sum(reported) if reported else None
+
+
+def network_typed_values(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    """Host traffic in bytes/s: the physical interfaces added together. None when none is reported."""
+    interfaces = data.get("interfaces") if isinstance(data.get("interfaces"), dict) else {}
+    physical = [
+        info for name, info in interfaces.items()
+        if isinstance(info, dict) and name != "lo" and not info.get("is_loopback")
+        and (info.get("kind") in {"ethernet", "wireless"} or (info.get("kind") is None and not _VIRTUAL_INTERFACE.match(name)))
+    ]
+    return {
+        "net_rx_bps": _sum_reported([_finite(info.get("rx_bytes_per_sec")) for info in physical]),
+        "net_tx_bps": _sum_reported([_finite(info.get("tx_bytes_per_sec")) for info in physical]),
+    }
+
+
+def storage_typed_values(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    """Disk throughput in bytes/s over whole disks (not partitions), and the busiest disk's utilisation."""
+    rows = [row for row in data.get("disk_io") or [] if isinstance(row, dict)]
+    names = {row.get("device") or row.get("name") for row in rows} - {None, ""}
+    disks = []
+    for row in rows:
+        name = row.get("device") or row.get("name") or ""
+        parent = _DISK_PARTITION.match(name)
+        if not name or _IGNORED_DISK.match(name) or (parent and parent.group(1) != name and parent.group(1) in names):
+            continue
+        disks.append(row)
+    busy = [value for value in (_finite(row.get("busy_pct")) for row in disks) if value is not None]
+    return {
+        "disk_read_bps": _sum_reported([_finite(row.get("read_bytes_per_sec")) for row in disks]),
+        "disk_write_bps": _sum_reported([_finite(row.get("write_bytes_per_sec")) for row in disks]),
+        "disk_busy_pct": max(busy) if busy else None,
     }
 
 
@@ -178,6 +244,9 @@ class MetricsService:
         # `node_url` is accepted for backwards compatibility with older callers and ignored.
         self.collector: Optional[AgentCollectorClient] = None
         self.contact_successful = False
+        # (round trip in ms, collector clock minus ours in s) for each category answered this poll.
+        self.clock_samples: List[tuple] = []
+        self.collector_version: Optional[str] = None
 
     def use_collector(self, collector_url: Optional[str], token: Optional[str] = None) -> None:
         self.collector = AgentCollectorClient(collector_url, token=token) if collector_url else None
@@ -207,6 +276,11 @@ class MetricsService:
             node.last_collection_at = now
             if self.contact_successful:
                 node.last_seen_at = now
+                if self.clock_samples:
+                    # The answer with the shortest round trip pins the offset most tightly.
+                    node.clock_offset_error_ms, node.clock_offset_seconds = min(self.clock_samples)
+                if self.collector_version:
+                    node.collector_version = self.collector_version
         try:
             if hasattr(session, "commit"):
                 await _maybe_await(session.commit())
@@ -229,7 +303,9 @@ class MetricsService:
         succeeded_at: Optional[datetime] = None,
         error_code: Optional[str] = None,
         error_message: Optional[str] = None,
+        report: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """`report` carries what this poll learned: collector_state, collector_reason, duration_ms, data_age_seconds."""
         result = await _maybe_await(session.execute(
             select(CategoryCollectionStatus).where(
                 CategoryCollectionStatus.node_id == node_id,
@@ -244,6 +320,9 @@ class MetricsService:
             )
             session.add(record)
         record.status = status
+        for field in ("collector_state", "collector_reason", "duration_ms", "data_age_seconds"):
+            if report is not None:  # a poll that learned nothing clears the old reading instead of keeping it
+                setattr(record, field, report.get(field))
         if attempted_at is not None:
             record.last_attempt_at = attempted_at
         if succeeded_at is not None:
@@ -328,6 +407,7 @@ class MetricsService:
                     "data": {"t": t, "cpu_pct": cpu},
                 },
                 cpu_pct=cpu,
+                **(cpu_breakdown(sample["times"]) if isinstance(sample.get("times"), dict) else {}),  # absent on older collectors
             ))
         return rows
 
@@ -339,10 +419,12 @@ class MetricsService:
         # load the host with the heavier process / socket / container scans.
         for category in KNOWN_CATEGORIES:
             attempted_at = datetime.now(timezone.utc)
+            started = time.monotonic()
             try:
                 payload = await self.collector.get_metrics(category)
                 self.contact_successful = True
-                await self._persist_category(node_id, session, category, payload, attempted_at)
+                report = self._poll_report(payload, int((time.monotonic() - started) * 1000), datetime.now(timezone.utc))
+                await self._persist_category(node_id, session, category, payload, attempted_at, report)
                 # Save each category as soon as it is collected: a slow later category must never
                 # throw away the CPU/memory data already gathered in this poll.
                 await _maybe_await(session.commit())
@@ -354,6 +436,8 @@ class MetricsService:
                     attempted_at=attempted_at,
                     error_code="collector_request_failed",
                     error_message="The host collector category request failed.",
+                    report={"collector_state": "unreachable", "collector_reason": (str(exc) or type(exc).__name__)[:300],
+                            "duration_ms": int((time.monotonic() - started) * 1000), "data_age_seconds": None},
                 )
                 await _maybe_await(session.commit())  # or the next category's rollback discards it
                 logger.info("Host collector %s category unavailable for node %s: %s", category, node_id, exc)
@@ -361,8 +445,28 @@ class MetricsService:
         await self._refresh_capabilities(node_id, session)
         await self._collect_logs(node_id, session)
 
+    def _poll_report(self, payload: Dict[str, Any], duration_ms: int, received_at: datetime) -> Dict[str, Any]:
+        """What one category answer says about the pipeline: the collector's own state and reason, the poll's
+        duration, how old the readings were when served, and (for the clock) served time against our receive time."""
+        detail = payload.get("status_detail") if isinstance(payload.get("status_detail"), dict) else {}
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        state = detail.get("state") or str(payload.get("status") or "unavailable")  # an older collector sends only the legacy word
+        reason = detail.get("reason") or data.get("reason")
+        age = None
+        try:
+            served = datetime.fromisoformat(str(payload["served_at"]).replace("Z", "+00:00"))
+            taken = datetime.fromisoformat(str(payload["collected_at"]).replace("Z", "+00:00"))
+            age = round(max(0.0, (served - taken).total_seconds()), 1)
+            self.clock_samples.append((duration_ms, round((served - received_at).total_seconds(), 3)))
+        except (KeyError, ValueError, TypeError):
+            pass
+        if payload.get("collector_version"):
+            self.collector_version = str(payload["collector_version"])[:32]
+        return {"collector_state": str(state)[:32], "collector_reason": str(reason)[:300] if reason else None,
+                "duration_ms": duration_ms, "data_age_seconds": age}
+
     async def _persist_category(self, node_id: int, session, category: str, payload: Dict[str, Any],
-                                attempted_at: datetime) -> None:
+                                attempted_at: datetime, report: Optional[Dict[str, Any]] = None) -> None:
         payload_status = str(payload.get("status", "unavailable"))
         payload_data = payload.get("data")
 
@@ -382,6 +486,10 @@ class MetricsService:
                     floor = max(row.collected_at for row in sample_rows) + timedelta(milliseconds=1)
                 # Keep os_type as the platform family accepted by the node
                 # registry. Distro details remain in this JSONB snapshot.
+            elif category == "network":
+                typed = network_typed_values(payload_data)
+            elif category == "storage":
+                typed = storage_typed_values(payload_data)
             elif category == "processes":
                 top_processes = top_processes_from_payload(payload_data)
 
@@ -393,17 +501,13 @@ class MetricsService:
                 category=category,
                 collected_at=collected_at,
                 data=payload,
-                cpu_pct=typed.get("cpu_pct"),
-                ram_used_mb=typed.get("ram_used_mb"),
-                ram_total_mb=typed.get("ram_total_mb"),
-                load_avg=typed.get("load_avg"),
-                swap_used_mb=typed.get("swap_used_mb"),
                 top_processes=top_processes,
+                **typed,
             ))
             await self._evaluate_alerts(node_id, session, alert_values(category, payload_data, typed))
             await self._record_category_status(
                 session, node_id, category, SOURCE, "available",
-                attempted_at=attempted_at, succeeded_at=datetime.now(timezone.utc),
+                attempted_at=attempted_at, succeeded_at=datetime.now(timezone.utc), report=report,
             )
         elif payload_status == "not_configured":
             await self._record_category_status(
@@ -411,6 +515,7 @@ class MetricsService:
                 attempted_at=attempted_at,
                 error_code="integration_not_configured",
                 error_message="The host collector integration required for this category is not configured.",
+                report=report,
             )
         elif payload_status in {"unsupported", "unavailable"}:
             await self._record_category_status(
@@ -418,6 +523,7 @@ class MetricsService:
                 attempted_at=attempted_at,
                 error_code="category_unavailable",
                 error_message="No supported host source is available for this category.",
+                report=report,
             )
         elif payload_status == "permission_denied":
             await self._record_category_status(
@@ -425,6 +531,7 @@ class MetricsService:
                 attempted_at=attempted_at,
                 error_code="permission_denied",
                 error_message="The host collector lacks permission to read this category.",
+                report=report,
             )
         else:
             await self._record_category_status(
@@ -432,6 +539,7 @@ class MetricsService:
                 attempted_at=attempted_at,
                 error_code="invalid_collector_response",
                 error_message="The host collector returned an invalid category response.",
+                report=report,
             )
 
     async def _refresh_capabilities(self, node_id: int, session) -> None:

@@ -1,3 +1,5 @@
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, field_validator, model_validator
 from urllib.parse import urlsplit
@@ -13,6 +15,14 @@ class Settings(BaseSettings):
         default="",
         description="Bearer token for read-only API access; inject through the trusted proxy",
     )
+    PALANTIR_API_ANALYST_TOKEN: str = Field(
+        default="",
+        description="Optional bearer token that adds evidence download (captures, carved files, streams, reports) to read access",
+    )
+    PALANTIR_API_OPERATOR_TOKEN: str = Field(
+        default="",
+        description="Optional bearer token that adds acting on hosts (kill, stop, start, capture control) to analyst access",
+    )
     PALANTIR_API_ADMIN_TOKEN: str = Field(
         default="",
         description="Bearer token for node-management and investigation API access",
@@ -21,6 +31,16 @@ class Settings(BaseSettings):
         default="",
         description="Optional least-privilege token for new, create-only node enrollment",
     )
+    PALANTIR_DATA_KEY: str = Field(
+        default="",
+        description="Fernet key(s), comma-separated, that encrypt secrets stored in the database. The first one encrypts, "
+                    "all decrypt. Empty keeps the old plain-text storage. Losing it loses the stored host keys",
+    )
+    PALANTIR_API_PREVIOUS_TOKENS: str = Field(
+        default="",
+        description="Comma-separated role:token pairs of tokens being retired. They keep working for their role until "
+                    "removed, so a token can be rotated without a moment where callers are refused",
+    )
     CORS_ALLOWED_ORIGINS: str = Field(
         default="",
         description="Comma-separated explicit browser origins allowed to call the API",
@@ -28,6 +48,8 @@ class Settings(BaseSettings):
 
     @field_validator(
         "PALANTIR_API_READ_TOKEN",
+        "PALANTIR_API_ANALYST_TOKEN",
+        "PALANTIR_API_OPERATOR_TOKEN",
         "PALANTIR_API_ADMIN_TOKEN",
         "PALANTIR_API_ENROLL_TOKEN",
         "AGENT_AUTH_TOKEN",
@@ -40,12 +62,63 @@ class Settings(BaseSettings):
             )
         return value
 
+    @field_validator("COPILOT_LLM_URL")
+    @classmethod
+    def validate_model_url(cls, value: str) -> str:
+        if not value:
+            return value
+        parts = urlsplit(value)
+        try:
+            host = parts.hostname
+        except ValueError:
+            host = None
+        if parts.scheme not in ("http", "https") or not host or parts.username or parts.password or host in ("169.254.169.254", "fd00:ec2::254"):
+            raise ValueError("COPILOT_LLM_URL must be an http(s) address without a login in it, and not the cloud metadata address")
+        return value
+
+    @field_validator("PALANTIR_DATA_KEY")
+    @classmethod
+    def validate_data_key(cls, value: str) -> str:
+        try:
+            if value.strip():
+                from cryptography.fernet import Fernet  # lazy: only when a data key is configured
+
+                for part in value.split(","):
+                    if part.strip():
+                        Fernet(part.strip().encode())
+        except (ValueError, TypeError) as exc:
+            raise ValueError("PALANTIR_DATA_KEY must be Fernet keys (url-safe base64, 32 bytes), separated by commas") from exc
+        return value
+
+    @property
+    def previous_tokens(self) -> list[tuple[str, str]]:
+        """(role, token) pairs from PALANTIR_API_PREVIOUS_TOKENS; checked when settings load."""
+        pairs = (item.strip() for item in self.PALANTIR_API_PREVIOUS_TOKENS.split(",") if item.strip())
+        return [tuple(pair.split(":", 1)) if ":" in pair else ("", pair) for pair in pairs]  # type: ignore[misc]
+
+    @model_validator(mode="after")
+    def validate_previous_tokens(self):
+        current = {t for t in (self.PALANTIR_API_READ_TOKEN, self.PALANTIR_API_ANALYST_TOKEN, self.PALANTIR_API_OPERATOR_TOKEN,
+                               self.PALANTIR_API_ADMIN_TOKEN, self.PALANTIR_API_ENROLL_TOKEN, self.AGENT_AUTH_TOKEN) if t}
+        seen: set[str] = set()
+        for role, token in self.previous_tokens:
+            if role not in ("read", "analyst", "operator", "admin", "enroll"):
+                raise ValueError("PALANTIR_API_PREVIOUS_TOKENS entries look like role:token, with a real role")
+            if len(token) < 32 or any(char.isspace() for char in token):
+                raise ValueError("A previous token must be at least 32 characters and contain no whitespace")
+            if token in current or token in seen:
+                raise ValueError("A previous token must be distinct from every current and other previous token")
+            seen.add(token)
+        return self
+
     @model_validator(mode="after")
     def validate_secrets_are_distinct(self):
         configured = [
             token
             for token in (
                 self.PALANTIR_API_READ_TOKEN,
+                self.PALANTIR_API_ANALYST_TOKEN,
+                self.PALANTIR_API_OPERATOR_TOKEN,
                 self.PALANTIR_API_ADMIN_TOKEN,
                 self.PALANTIR_API_ENROLL_TOKEN,
                 self.AGENT_AUTH_TOKEN,
@@ -97,6 +170,16 @@ class Settings(BaseSettings):
         description="Per-client request ceiling per minute; 0 disables rate limiting",
     )
 
+    HEARTBEAT_RATE_LIMIT_PER_MINUTE: int = Field(
+        default=30, ge=0, le=100000, description="Address reports per caller per minute; a host sends one a minute. 0 disables",
+    )
+    ENROLL_RATE_LIMIT_PER_MINUTE: int = Field(
+        default=10, ge=0, le=100000, description="Host registrations per caller per minute. 0 disables",
+    )
+    FAILED_AUTH_LIMIT_PER_MINUTE: int = Field(
+        default=20, ge=0, le=100000, description="Requests refused for a missing or wrong token, per caller per minute, before the caller is slowed down. 0 disables",
+    )
+
     # Database
     DATABASE_URL: str = Field(
         default="postgresql+asyncpg://palantir:palantir@localhost:5432/palantir",
@@ -125,10 +208,16 @@ class Settings(BaseSettings):
         default="",
         description="Optional shared token sent to PALANTIR host collector endpoints",
     )
+    ALLOW_SHARED_AGENT_TOKEN: bool = Field(
+        default=True,
+        description="Hosts without a key of their own are called, and their address reports checked, with AGENT_AUTH_TOKEN. "
+                    "Set false once every host has its own key (the node list shows which still do not)",
+    )
     AGENT_CA_FILE: str = Field(
         default="",
         description="Optional CA bundle used to verify https collectors; empty uses the system trust store",
     )
+    AUDIT_RETENTION_DAYS: int = Field(default=365, ge=30, le=3650, description="How long the audit trail is kept; the database refuses to delete rows younger than 30 days")
     METRICS_RETENTION_HOURS: int = Field(default=24, ge=1)
     LOG_RETENTION_DAYS: int = Field(default=7, ge=1)
     PCAP_STORAGE_DIR: Path = Field(default=Path("/var/lib/palantir-evidence"))
@@ -157,6 +246,9 @@ class Settings(BaseSettings):
     VIRUSTOTAL_API_KEY: str = Field(
         default="", description="Optional VirusTotal key; sends SHA-256 hashes of rebuilt files to VirusTotal"
     )
+    PCAP_HASH_LOOKUP_ENABLED: bool = Field(
+        default=True, description="False never sends file hashes to MalwareBazaar or VirusTotal, whatever keys are set"
+    )
     PCAP_HASH_LOOKUP_MAX_FILES: int = Field(default=25, ge=1, le=200)
     COPILOT_LLM_URL: str = Field(
         default="", description="Optional OpenAI-compatible chat completions URL; empty keeps keyword routing"
@@ -175,6 +267,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
+        # Docker secrets / mounted files: a file named like the setting holds its value; the environment still wins.
+        secrets_dir="/run/secrets" if os.path.isdir("/run/secrets") else None,
     )
 
 

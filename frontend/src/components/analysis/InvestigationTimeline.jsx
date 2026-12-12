@@ -6,11 +6,11 @@ import { offsetLabel, sampleGapNote } from '../../lib/analysis';
 import { ErrorLine, Spinner } from '../ui/ui';
 
 const KINDS = {
-  alert: { label: 'Alert', color: '#E5484D' },
-  anomaly: { label: 'Anomaly', color: '#F5A524' },
-  process: { label: 'Process', color: '#C6FF00' },
+  alert: { label: 'Alert', color: '#FF5252' },
+  anomaly: { label: 'Anomaly', color: '#FB8C00' },
+  process: { label: 'Process', color: '#2196F3' },
   connection: { label: 'Network', color: '#7FB7FF' },
-  log: { label: 'Log', color: '#8B93A0' },
+  log: { label: 'Log', color: '#B5B5B5' },
 };
 const BUCKETS = 40;
 
@@ -106,7 +106,7 @@ export default function InvestigationTimeline({ nodeId, investigation = null, at
     ['Window', `${formatTime(span.start)} – ${formatTime(span.end)}${span.complete ? '' : ' (still collecting)'}`],
     ['Samples', `${coverage.process_samples} process · ${coverage.connection_samples} connection`],
     ['Longest gap', gap || 'none'],
-    ['Packets analysed', coverage.capture_from ? `${formatTime(coverage.capture_from)} – ${formatTime(coverage.capture_to)}` : 'none attached yet'],
+    ['Packet capture covers', coverage.capture_from ? `${formatTime(coverage.capture_from)} – ${formatTime(coverage.capture_to)}` : 'no capture attached to this window'],
   ];
 
   return (

@@ -123,6 +123,8 @@ check "master: removes its old container, leaves the other project running" \
   'grep -qx "docker rm -f id-8000" "$STATE/calls.log" && ! grep -q "docker stop id-6379" "$STATE/calls.log"'
 check "master: moves off a port it cannot free" 'grep -qx "PALANTIR_PORT_DB=5433" "$WORK/repo/.env"'
 check "master: moves off a port another project uses" 'grep -qx "PALANTIR_PORT_REDIS=6380" "$WORK/repo/.env"'
+check "master: makes a data key that is a valid Fernet key (44 url-safe base64 characters)" \
+  'grep -Eq "^PALANTIR_DATA_KEY=[A-Za-z0-9_-]{43}=$" "$WORK/repo/.env"'
 check "master: keeps the port its own old container held" 'grep -qx "PALANTIR_PORT_API=8000" "$WORK/repo/.env"'
 check "master: prints a self-registering host command from main" \
   'grep -q "raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/.*PALANTIR_MASTER_URL=http://127.0.0.1:8000 PALANTIR_ENROLL_TOKEN=palantir-enroll-" "$WORK/out"'
@@ -137,7 +139,8 @@ ask_master() {  # $1 = what the user types
 }
 bind_is() { [ "$(grep '^PALANTIR_API_BIND_IP=' "$WORK/repo/.env" | tail -n1)" = "PALANTIR_API_BIND_IP=$1" ]; }
 rm -f "$WORK/repo/.env"; ask_master '\n'
-check "master: Enter opens the API to other machines and saves it" 'grep -q "Will other machines connect" "$WORK/out" && bind_is 0.0.0.0'
+check "master: Enter turns on the HTTPS front door for other machines and keeps the API closed" \
+  'grep -q "Will other machines connect" "$WORK/out" && grep -qx "PALANTIR_EDGE=1" "$WORK/repo/.env" && bind_is 127.0.0.1'
 rm -f "$WORK/repo/.env"; ask_master 'n\n'
 check "master: answering no keeps it closed" 'bind_is 127.0.0.1'
 ask_master ''

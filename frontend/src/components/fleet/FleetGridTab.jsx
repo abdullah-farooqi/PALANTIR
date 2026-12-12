@@ -158,9 +158,9 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
             <div
               className="cyber-status-pill"
               style={{
-                background: 'rgba(229, 72, 77, 0.16)',
-                border: '1px solid #E5484D',
-                color: '#FFA4A7',
+                background: 'rgba(255, 82, 82, 0.16)',
+                border: '1px solid #FF5252',
+                color: '#FF8A80',
                 padding: '2px 8px',
                 borderRadius: '4px',
                 fontSize: 12,
@@ -185,6 +185,12 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
         </div>
       </div>
 
+      {!isOnline ? (
+        <p className="host-silent">
+          <strong>No telemetry.</strong> {node.last_seen_at ? `Last seen ${formatRelative(node.last_seen_at)}.` : 'This host has never been contacted.'}
+        </p>
+      ) : (
+        <>
       {/* 2. Middle Section: Visual Activity Graph or Offline Telemetry Warning */}
       <div className="cyber-activity-section">
         {isOnline && sparklineData ? (
@@ -193,8 +199,8 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
               <svg viewBox={`0 0 ${sparklineData.width} ${sparklineData.height}`} className="cyber-sparkline-svg" preserveAspectRatio="none">
                 <defs>
                   <linearGradient id={`grad-${node.id}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#4CC38A" stopOpacity="0.45" />
-                    <stop offset="100%" stopColor="#4CC38A" stopOpacity="0.0" />
+                    <stop offset="0%" stopColor="#4CAF50" stopOpacity="0.18" />
+                    <stop offset="100%" stopColor="#4CAF50" stopOpacity="0.0" />
                   </linearGradient>
                 </defs>
                 {/* Grid overlay lines */}
@@ -213,8 +219,8 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
           </>
         ) : (
           <div className="offline-telemetry-block" style={{ height: '60px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', width: '100%', background: 'rgba(5, 10, 7, 0.4)', borderRadius: '8px', border: '1px solid rgba(38, 43, 50, 0.3)' }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: '#8B93A0', }}>{isOnline ? 'No data available' : 'No telemetry signal'}</span>
-            <span style={{ fontSize: 12, color: '#8B93A0', marginTop: '3px' }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', }}>{isOnline ? 'No data available' : 'No telemetry signal'}</span>
+            <span style={{ fontSize: 12, color: '#B5B5B5', marginTop: '3px' }}>
               {isOnline ? 'CPU history not reported yet' : node.last_seen_at ? `Last seen ${formatRelative(node.last_seen_at)}` : 'Connection lost'}
             </span>
           </div>
@@ -275,6 +281,8 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
@@ -345,9 +353,8 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
     <div className="fleet-grid-wrapper">
       <section className="fleet-page-heading">
         <div>
-          <div className="fleet-eyebrow"><span>Inventory</span><span className="fleet-heading-divider" /><span>{counts.total} ACTIVE HOSTS</span></div>
           <h1>Hosts</h1>
-          <p>Browse enabled machines, inspect current collector health, and open host telemetry.</p>
+          <p>{counts.total} active {counts.total === 1 ? 'host' : 'hosts'}. Browse enabled machines, inspect current collector health, and open host telemetry.</p>
         </div>
         {CAN_WRITE && <button className="fleet-primary-button" onClick={onAddNode}><span aria-hidden="true">+</span>Register host</button>}
       </section>
@@ -360,8 +367,8 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
           alignItems: 'center',
           flexWrap: 'wrap',
           marginBottom: 16,
-          background: '#14171B',
-          border: '1px solid #262B32',
+          background: '#212121',
+          border: '1px solid #3C3C3C',
           borderRadius: '6px',
           padding: '8px 12px',
         }}
@@ -407,7 +414,7 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
             aria-label="Sort target hosts"
-            style={{ padding: '8px 12px', fontSize: '12px', borderRadius: '4px', background: '#1B1F24', borderColor: '#262B32', color: '#E8EAED', fontWeight: 600, cursor: 'pointer', fontFamily: 'JetBrains Mono, monospace' }}
+            style={{ padding: '8px 12px', fontSize: '12px', borderRadius: '4px', background: '#2B2B2B', borderColor: '#3C3C3C', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer', fontFamily: 'JetBrains Mono, monospace' }}
           >
             <option value="name-asc">Name (A-Z)</option>
             <option value="online-first">Status (Online First)</option>
@@ -421,8 +428,8 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
       </div>
 
       {processedNodes.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '36px 16px', background: '#14171B', border: '1px dashed #262B32', borderRadius: '6px' }}>
-          <div style={{ color: '#8B93A0', fontSize: '13.5px', marginBottom: '14px' }}>
+        <div style={{ textAlign: 'center', padding: '36px 16px', background: '#212121', border: '1px dashed #3C3C3C', borderRadius: '6px' }}>
+          <div style={{ color: '#B5B5B5', fontSize: '13.5px', marginBottom: '14px' }}>
             {nodes.length === 0 ? 'No hosts are registered in this fleet.' : 'No hosts match your search or active filter.'}
           </div>
           <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
@@ -441,7 +448,7 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
                 type="button"
                 className="btn primary"
                 onClick={onAddNode}
-                style={{ fontSize: '12px', padding: '6px 16px', background: '#C6FF00', color: '#0A0B0D', fontWeight: 600 }}
+                style={{ fontSize: '12px', padding: '6px 16px', background: '#2196F3', color: '#1E1E1E', fontWeight: 600 }}
               >
                 + Add Host
               </button>
@@ -469,14 +476,14 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
               role="button"
               tabIndex={0}
               aria-label="Register a new target host node"
-              className="cyber-node-card add-node-card focus-visible:ring-2 focus-visible:ring-[#C6FF00]"
+              className="cyber-node-card add-node-card focus-visible:ring-2 focus-visible:ring-[#2196F3]"
               onClick={onAddNode}
               onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onAddNode()}
             >
               <div className="add-node-content">
-                <div className="add-node-icon" style={{ color: '#C6FF00' }}>+</div>
-                <div className="add-node-title" style={{ color: '#E8EAED' }}>Add Host</div>
-                <span style={{ fontSize: 12, color: '#8B93A0' }}>Press [a] to quickly enroll</span>
+                <div className="add-node-icon" style={{ color: '#2196F3' }}>+</div>
+                <div className="add-node-title" style={{ color: '#FFFFFF' }}>Add Host</div>
+                <span style={{ fontSize: 12, color: '#B5B5B5' }}>Press [a] to quickly enroll</span>
               </div>
             </div>
           )}

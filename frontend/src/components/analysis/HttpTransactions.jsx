@@ -7,6 +7,7 @@ import { serviceName } from '../../lib/analysis';
 import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
 import { LocalTrafficToggle, Pager, SearchBox } from './tableControls';
 import { rowKeys } from '../../lib/a11y';
+import { defang } from './analysisShared';
 
 const LIMIT = 100;
 const VIEWS = [
@@ -14,7 +15,7 @@ const VIEWS = [
   ['unanswered', 'No response'], ['signatures', 'Attack signatures'],
 ];
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
-const DIM = { color: '#8B93A0', fontSize: 12 };
+const DIM = { color: '#B5B5B5', fontSize: 12 };
 
 function statusTone(status) {
   if (status >= 500) return 'red';
@@ -37,7 +38,7 @@ function BodyCell({ exchange, onDownload }) {
     return (
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ color: part.artifact_type === 'http_file' ? '#C6FF00' : '#E8EAED', overflowWrap: 'anywhere' }}>
+          <div style={{ color: part.artifact_type === 'http_file' ? '#2196F3' : '#FFFFFF', overflowWrap: 'anywhere' }}>
             {part.filename || (upload ? 'Uploaded request body' : 'Response body')}
           </div>
           <div style={{ ...DIM, overflowWrap: 'anywhere' }}>
@@ -52,7 +53,7 @@ function BodyCell({ exchange, onDownload }) {
           onClick={(e) => { e.stopPropagation(); onDownload({ ...part, id: part.artifact_id, source_uri: exchange.url }); }}
           style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 32, flexShrink: 0 }}
         >
-          <Download size={12} /> Download
+          <Download size={12} /> {part.artifact_type === 'http_file' ? 'Download file' : 'Download body'}
         </button>
       </div>
     );
@@ -74,7 +75,7 @@ function Headers({ title, part }) {
   );
 }
 
-export default function HttpTransactions({ investigationId, runId, refreshMs, initialView = 'all', initialQuery = '', onDownload, onPivot }) {
+export default function HttpTransactions({ investigationId, runId, refreshMs, initialView = 'all', initialQuery = '', onDownload, onPivot, defangActive = false, setDefangActive }) {
   const [view, setView] = useState(initialView);
   const [query, setQuery] = useState(initialQuery);
   const [showLocal, setShowLocal] = useState(false);
@@ -96,6 +97,12 @@ export default function HttpTransactions({ investigationId, runId, refreshMs, in
         <SearchBox initial={query} label="Search URL, status, IP, file name or hash" onSearch={reset(setQuery)} />
         <Chips options={VIEWS.map(([value, label]) => ({ value, label: `${label}${data ? ` ${data.counts[value]}` : ''}` }))} value={view} onChange={reset(setView)} />
         <LocalTrafficToggle show={showLocal} hidden={data?.hidden_internal} noun="requests" onChange={reset(setShowLocal)} />
+        {setDefangActive && (
+          <label className="defang-toggle">
+            <input type="checkbox" checked={defangActive} onChange={(event) => setDefangActive(event.target.checked)} />
+            <span>Defang URLs (hxxp://, [.])</span>
+          </label>
+        )}
       </div>
       {data?.headers_cut > 0 && (
         <p style={{ ...DIM, fontSize: 12 }}>
@@ -124,7 +131,7 @@ export default function HttpTransactions({ investigationId, runId, refreshMs, in
                     </td>
                     <td style={{ minWidth: 240, maxWidth: 420, whiteSpace: 'normal', overflow: 'visible' }}>
                       <button type="button" aria-expanded={open} aria-label={`Show headers for ${exchange.method || 'response'} ${exchange.url || ''}`} style={{ background: 'transparent', border: 0, padding: 0, cursor: 'pointer', textAlign: 'left', color: 'inherit', font: 'inherit', ...MONO, overflowWrap: 'anywhere' }}>
-                        <strong style={{ color: '#FFFFFF' }}>{exchange.method || 'Request not captured'}</strong> {exchange.url || ''}{exchange.url_truncated ? '…' : ''}
+                        <strong style={{ color: '#FFFFFF' }}>{exchange.method || 'Request not captured'}</strong> {defangActive ? defang(exchange.url) : exchange.url || ''}{exchange.url_truncated ? '…' : ''}
                       </button>
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 }}>
                         {exchange.cves.map((cve) => <Badge key={cve} tone="red">{cve}</Badge>)}

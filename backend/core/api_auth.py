@@ -1,7 +1,7 @@
 import hmac
 from typing import Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from core.config import settings
@@ -11,9 +11,12 @@ _bearer = HTTPBearer(auto_error=False)
 
 async def get_api_role(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI fills it; direct calls in tests leave it out
 ) -> str:
     configured_tokens = {
         "read": settings.PALANTIR_API_READ_TOKEN,
+        "analyst": settings.PALANTIR_API_ANALYST_TOKEN,
+        "operator": settings.PALANTIR_API_OPERATOR_TOKEN,
         "admin": settings.PALANTIR_API_ADMIN_TOKEN,
         "enroll": settings.PALANTIR_API_ENROLL_TOKEN,
     }
@@ -36,10 +39,13 @@ async def get_api_role(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    for role, token in active_tokens:
+    # Tokens being retired still open the door for their own role until the operator removes them.
+    for role, token in active_tokens + settings.previous_tokens:
         if hmac.compare_digest(
             credentials.credentials.encode("utf-8"), token.encode("utf-8")
         ):
+            if request is not None:
+                request.state.api_role = role  # read back by the audit trail
             return role
 
     raise HTTPException(
@@ -49,20 +55,24 @@ async def get_api_role(
     )
 
 
-async def require_read(role: str = Depends(get_api_role)) -> None:
-    if role not in {"read", "admin"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Read access required",
-        )
+# Each level may do what the ones before it may. "enroll" is not on this ladder: it can only register a host.
+LEVELS = ("read", "analyst", "operator", "admin")
 
 
-async def require_admin(role: str = Depends(get_api_role)) -> None:
-    if role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Node-management access required",
-        )
+def _at_least(level: str, detail: str):
+    async def check(role: str = Depends(get_api_role)) -> None:
+        if role not in LEVELS or LEVELS.index(role) < LEVELS.index(level):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+    return check
+
+
+require_read = _at_least("read", "Read access required")
+# Takes evidence out of the system: capture and carved-file downloads, reassembled streams, the report.
+require_analyst = _at_least("analyst", "Evidence access required")
+# Acts on a host (kill, stop, start, capture control) or reads from inside a container.
+require_operator = _at_least("operator", "Host-control access required")
+require_admin = _at_least("admin", "Node-management access required")
 
 
 async def require_node_enrollment(role: str = Depends(get_api_role)) -> str:

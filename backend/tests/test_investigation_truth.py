@@ -15,7 +15,7 @@ from models.metric import MetricSnapshot
 from models.node import MonitoredNode
 from models.pcap_analysis import PcapAnalysisRuns, PcapFlows, PcapIocs, PcapSeverityScores
 from services.pcap_views import collector_endpoints
-from tests.test_pcap_forensics import _client, _read_auth, _seed_run
+from tests.test_pcap_forensics import _analyst_auth, _client, _read_auth, _seed_run
 from tests.test_pcap_pipeline import build_custom_tcp_packet, make_custom_pcap
 from workers.pcap_pipeline import (
     _share_points,
@@ -133,7 +133,7 @@ def _add_ioc(run_id, evidence_id, ioc_type, value):
 async def test_stix_pattern_escapes_quotes_in_indicator_values(tmp_path, monkeypatch):
     ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap([]), status="complete")
     _add_ioc(run_id, ev_id, "user_agent", "o'brien\\x'] OR [a:b = 'c")
-    async with _client(**_read_auth(monkeypatch)) as client:
+    async with _client(**_analyst_auth(monkeypatch)) as client:
         bundle = (await client.get(f"/api/v1/investigations/{inv_id}/export", params={"format": "stix"})).json()
     pattern = next(o["pattern"] for o in bundle["objects"] if o["type"] == "indicator")
     assert pattern == "[user_agent:value = 'o\\'brien\\\\x\\'] OR [a:b = \\'c']"

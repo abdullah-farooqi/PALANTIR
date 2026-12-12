@@ -96,7 +96,7 @@ bash scripts/Automatic-Master-Server-Setup.sh
 4. **Backend Stack Initialization**: Launches `palantir-backend`, `palantir-celery-worker` (packet analysis), `palantir-celery-worker-transfer` (capture downloads), `palantir-celery-worker-metrics` (fleet polling), `palantir-celery-worker-core` (investigations, hash lookups, maintenance), `palantir-celery-beat`, `palantir-postgres`, and `palantir-redis` via Docker Compose.
 5. **Schema & Partition Migration**: Applies PostgreSQL initializations, B-tree indexes, GIN indexes, and range-partitioned tables (`sql/init.sql`).
 6. **Frontend Dashboard Launch**: Installs UI dependencies in `frontend/` and starts the React dashboard on `http://localhost:3000`.
-7. **Host command**: Prints one line to run on every host you want to monitor. It carries the tokens and the master's address, so each host registers itself and appears in the UI without typing its address. The first interactive run asks whether other machines will connect. Answering yes sets `PALANTIR_API_BIND_IP=0.0.0.0`, so the API is reachable from the network (every call needs a token, but it is plain HTTP). Unattended runs keep it on this machine only; pass `PALANTIR_API_BIND_IP=0.0.0.0` to the setup command to open it.
+7. **Host command**: Prints one line to run on every host you want to monitor. It carries the tokens and the master's address, so each host registers itself and appears in the UI without typing its address. The first interactive run asks whether other machines will connect. Answering yes starts a small HTTPS front door (compose profile `edge`, port `PALANTIR_EDGE_PORT`, default 8444) that forwards only host registration and signed address reports; the API itself stays on this machine. The command it prints carries the front door's certificate fingerprint (`PALANTIR_MASTER_CA_SHA256`), and each host checks the certificate against it before it sends anything. Unattended runs keep everything on this machine only; pass `PALANTIR_EDGE=1` to the setup command to turn the front door on. `PALANTIR_API_BIND_IP=0.0.0.0` still works, but it serves the API over plain HTTP.
 
 For an existing PostgreSQL volume, `init.sql` is not rerun by Docker. Apply the additive migration in `sql/migrations/` before starting a backend version that uses the expanded PCAP evidence contract.
 
@@ -108,7 +108,7 @@ Remote hosts do not run PostgreSQL, Redis, Celery, or the central backend. Paste
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/scripts/Automatic-Host-Setup.sh \
-  | env PALANTIR_MASTER_URL=http://<master-ip>:8000 PALANTIR_ENROLL_TOKEN=<token> bash
+  | env PALANTIR_MASTER_URL=https://<master-ip>:8444 PALANTIR_MASTER_CA_SHA256=<fingerprint> PALANTIR_ENROLL_TOKEN=<token> bash
 ```
 
 No `sudo` is needed. Your user only has to be allowed to use Docker (`sudo usermod -aG docker $USER`, then log out and in again), or run rootless Docker. The few extras that need root (kernel IPv4 forwarding, a firewall rule for VM hosts, stopping an old system service) happen when passwordless sudo is available, and are skipped with a note otherwise.
@@ -191,10 +191,12 @@ sudo update-ca-certificates
 ### Authentik Group Roles
 Open `https://auth.palantir.home.arpa:8443/if/flow/initial-setup/` and complete initial setup. Create the following groups:
 - `palantir-read`: UI/API read-only access.
-- `palantir-admin`: Read, threshold editing, node deactivation, and investigation management.
+- `palantir-analyst`: Read, plus downloading captures, carved files, reassembled streams and reports.
+- `palantir-operator`: Analyst, plus acting on a host (end processes, stop or start containers and VMs, start captures, read container logs).
+- `palantir-admin`: Everything, including threshold editing, node registration and deactivation.
 - `palantir-enroll`: Machine-to-machine node registration (`POST /api/v1/nodes`).
 
-Caddy inspects incoming sessions, strips browser-supplied authorization headers, and injects the corresponding server-side Bearer token (`PALANTIR_API_READ_TOKEN`, `PALANTIR_API_ADMIN_TOKEN`, `PALANTIR_API_ENROLL_TOKEN`) directly into the backend request.
+Caddy takes the highest group a person belongs to, strips browser-supplied authorization headers, and injects the matching server-side Bearer token (`PALANTIR_API_READ_TOKEN`, `..._ANALYST_TOKEN`, `..._OPERATOR_TOKEN`, `..._ADMIN_TOKEN`, `..._ENROLL_TOKEN`) into the backend request. The analyst and operator tokens are optional: leave one empty and that role is off. The username is passed on as `X-Palantir-Actor` and recorded in the audit log.
 
 ---
 
@@ -367,11 +369,23 @@ Hosts that answered recently are collected every collection interval; hosts that
 ### Roles and tokens
 | Token | Sent as | Can do |
 | :--- | :--- | :--- |
-| `read` | `Authorization: Bearer <PALANTIR_API_READ_TOKEN>` | Read nodes, telemetry, alerts, logs, investigations and evidence |
+| `read` | `Authorization: Bearer <PALANTIR_API_READ_TOKEN>` | Read nodes, telemetry, alerts, logs, investigations and the analysis of captured evidence |
+| `analyst` | `Authorization: Bearer <PALANTIR_API_ANALYST_TOKEN>` (optional) | Everything `read` can, plus downloading evidence: captures, carved files, reassembled streams, exports |
+| `operator` | `Authorization: Bearer <PALANTIR_API_OPERATOR_TOKEN>` (optional) | Everything `analyst` can, plus acting on a host: end processes, stop, start or restart containers and VMs, start or stop captures, start analysis, read container logs |
 | `admin` | `Authorization: Bearer <PALANTIR_API_ADMIN_TOKEN>` | Everything: register or deactivate hosts, edit thresholds and settings, take snapshots, start analysis, control processes, containers and VMs |
 | `enroll` | `Authorization: Bearer <PALANTIR_API_ENROLL_TOKEN>` | Only `POST /api/v1/nodes` (a host registering itself) |
 
-Tokens must be at least 32 characters and different from each other. The UI's proxy adds the token, so the browser never holds one. Actions that change a host are checked on the server, not only in the UI.
+Tokens must be at least 32 characters and different from each other. The UI's proxy adds the token, so the browser never holds one. Actions that change a host are checked on the server, not only in the UI, and `backend/tests/test_route_permissions.py` walks every route to prove each role is refused what it should be. `GET /api/v1/me` tells the caller which role its token has.
+
+### Security operations
+- **Audit log** (`audit_log` table, kept `AUDIT_RETENTION_DAYS`, default 365): every change, every refusal (401/403, capped per caller) and every evidence download, with the person's name from the SSO session, the role, the caller's address and the route. No request bodies or tokens are stored. A database trigger refuses edits, and refuses deleting rows younger than 30 days.
+- **Rotating a token** without refusing anyone: `scripts/Rotate-Secrets.sh admin` (or `read`, `analyst`, `operator`, `enroll`) makes a new token and keeps the old one working as a previous token; restart the stack, move every caller over, then `scripts/Rotate-Secrets.sh --finish`.
+- **Secrets from files:** a file named like a setting in `/run/secrets` (Docker secrets) is used for it; an environment variable still wins.
+- **Host keys at rest:** the master setup makes `PALANTIR_DATA_KEY` in `.env`; each host's own key is then stored encrypted in the database (existing plain-text keys are encrypted at the next start). Keep a copy of the data key: without it the stored host keys cannot be read. Rotate it by listing the new key first, comma-separated (`NEW,OLD`).
+- **Retiring the shared key:** the node list shows `uses_shared_key` for hosts still answering to `AGENT_AUTH_TOKEN`. Run host setup again on each, then set `ALLOW_SHARED_AGENT_TOKEN=false`.
+- **Rate limits:** `HEARTBEAT_RATE_LIMIT_PER_MINUTE`, `ENROLL_RATE_LIMIT_PER_MINUTE` and `FAILED_AUTH_LIMIT_PER_MINUTE` (per caller) on top of `API_RATE_LIMIT_PER_MINUTE`.
+- **Collector guards:** the collector refuses to end itself, the processes it runs under, `dockerd`, `containerd`, the SSH listener, and containers named `palantir-*`.
+- **Not done yet:** the master reaches each collector over plain HTTP with that host's key (a collector behind `https://` works today if its certificate is signed by the CA in `AGENT_CA_FILE`; per-host certificate pinning is not built); evidence files and the database are not encrypted by PALANTIR itself, so put the evidence volume on an encrypted disk; the UI does not yet hide actions a role would be refused.
 
 ### REST API (`/api/v1`, interactive docs at `/docs`)
 All endpoints except `/healthz` need a token.

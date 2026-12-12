@@ -55,6 +55,17 @@ def initialize_test_database():
 
 
 @pytest.fixture(autouse=True)
+def named_rate_limits_off(monkeypatch):
+    """Tests share one caller address; the named limits are switched on only by tests/test_rate_limits.py."""
+    from core import request_guards
+    from core.config import settings
+
+    for name in ("HEARTBEAT_RATE_LIMIT_PER_MINUTE", "ENROLL_RATE_LIMIT_PER_MINUTE", "FAILED_AUTH_LIMIT_PER_MINUTE"):
+        monkeypatch.setattr(settings, name, 0)
+    request_guards.bucket_limiter.hits.clear()
+
+
+@pytest.fixture(autouse=True)
 def no_live_query_model(monkeypatch):
     """Tests must never call a model the operator has configured."""
     from core.config import settings

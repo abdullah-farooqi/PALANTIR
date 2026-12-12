@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rangeLabel, runChoice, runLabel, snapshotGroups, snapshotStatus, visibleRuns } from '../src/lib/snapshots.js';
+import { hostEvidenceLabel, orderHosts, rangeLabel, runChoice, runLabel, snapshotGroups, snapshotRows, snapshotStatus, visibleRuns } from '../src/lib/snapshots.js';
 
 const file = (id, snap, start, finish, extra = {}) => ({
   file_id: id, snapshot_id: snap, combined: false, part_of_combined: false, snapshot_files: 1, status: 'complete',
@@ -88,4 +88,40 @@ test('a menu entry says when the snapshot was and who it was for, and numbers re
   assert.equal(runChoice(runs[0], evidence, runs), '4 Dec 21:53–21:58 · by hand · 3 files · analysis 1 of 2');
   assert.equal(runChoice(runs[1], evidence, runs), '4 Dec 21:53–21:58 · by hand · 3 files · analysis 2 of 2 · running');
   assert.equal(runChoice(runs[2], evidence, runs), '4 Dec 21:53–21:58 · INV #1914');
+});
+
+test('snapshot rows list every snapshot with its latest analysis, worst risk first, then newest', () => {
+  const evidence = [
+    file(1, 'calm', '05:00', '05:10', { size_bytes: 1000, snapshot_created_at: '2026-12-04T05:11:00Z', analysis_status: 'complete', analysis_run_id: 'r1' }),
+    file(2, 'hot', '04:00', '04:10', { size_bytes: 3000, snapshot_created_at: '2026-12-04T04:11:00Z', origin: 'alert', investigation_id: 7, analysis_status: 'complete', analysis_run_id: 'r2' }),
+    file(3, 'raw', '06:00', '06:10', { size_bytes: 500, snapshot_created_at: '2026-12-04T06:11:00Z' }),
+  ];
+  const runs = [
+    { run_id: 'r1', evidence_id: 1, status: 'complete', started_at: '2026-12-04T05:12:00Z', severity_score: { overall_score: 0.8, overall_severity: 'low' } },
+    { run_id: 'r1b', evidence_id: 1, status: 'complete', started_at: '2026-12-04T05:30:00Z', severity_score: { overall_score: 1.0, overall_severity: 'low' } },
+    { run_id: 'r2', evidence_id: 2, status: 'complete', started_at: '2026-12-04T04:12:00Z', severity_score: { overall_score: 7.0, overall_severity: 'high' } },
+  ];
+  const rows = snapshotRows(snapshotGroups(evidence), runs);
+  assert.deepEqual(rows.map((row) => row.key), ['hot', 'calm', 'raw']);
+  assert.equal(rows[0].runId, 'r2');
+  assert.equal(rows[0].risk, 70); // shown on the same 0-100 scale as the risk summary (the API stores 0-10)
+  assert.equal(rows[0].severity, 'high');
+  assert.equal(rows[0].origin, 'For INV #7 (alert)');
+  assert.equal(rows[0].size, 3000);
+  assert.equal(rows[1].runId, 'r1b'); // the newest analysis of the snapshot
+  assert.equal(rows[2].runId, null);  // never analysed: no risk is shown, not zero
+  assert.equal(rows[2].risk, null);
+});
+
+test('hosts with evidence come first, worst risk first; a host with none says so instead of showing zero', () => {
+  const hosts = [{ id: 1, hostname: 'quiet' }, { id: 2, hostname: 'calm' }, { id: 3, hostname: 'hot' }, { id: 4, hostname: 'also-quiet' }];
+  const summary = [
+    { node_id: 2, snapshots: 4, worst_score: 10, worst_severity: 'low', last_captured_at: '2026-12-10T10:00:00Z' },
+    { node_id: 3, snapshots: 1, worst_score: 70, worst_severity: 'high', last_captured_at: '2026-12-11T10:00:00Z' },
+  ];
+  assert.deepEqual(orderHosts(hosts, summary).map((host) => host.hostname), ['hot', 'calm', 'quiet', 'also-quiet']);
+  assert.equal(hostEvidenceLabel(summary[0]), '4 snapshots · worst risk 10 (low)');
+  assert.equal(hostEvidenceLabel(summary[1]), '1 snapshot · worst risk 70 (high)');
+  assert.equal(hostEvidenceLabel({ node_id: 5, snapshots: 1, worst_score: null }), '1 snapshot · not analysed');
+  assert.equal(hostEvidenceLabel(undefined), 'no snapshots yet');
 });

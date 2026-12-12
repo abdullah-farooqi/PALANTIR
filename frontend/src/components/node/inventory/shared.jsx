@@ -28,9 +28,9 @@ export const renderStateBadge = (val) => {
     return (
       <span
         style={{
-          background: 'rgba(76, 195, 138, 0.15)',
-          border: '1px solid #3D444F',
-          color: '#4CC38A',
+          background: 'rgba(76, 175, 80, 0.15)',
+          border: '1px solid #4D4D4D',
+          color: '#4CAF50',
           fontWeight: 600,
           padding: '1px 6px',
           borderRadius: 4,
@@ -45,9 +45,9 @@ export const renderStateBadge = (val) => {
     return (
       <span
         style={{
-          background: 'rgba(229, 72, 77, 0.18)',
-          border: '1px solid #E5484D',
-          color: '#E5484D',
+          background: 'rgba(255, 82, 82, 0.18)',
+          border: '1px solid #FF5252',
+          color: '#FF5252',
           fontWeight: 600,
           padding: '1px 6px',
           borderRadius: 4,
@@ -63,8 +63,8 @@ export const renderStateBadge = (val) => {
       <span
         style={{
           background: 'rgba(245, 158, 11, 0.18)',
-          border: '1px solid #f59e0b',
-          color: '#F5A524',
+          border: '1px solid #FB8C00',
+          color: '#FB8C00',
           fontWeight: 600,
           padding: '1px 6px',
           borderRadius: 4,
@@ -80,8 +80,8 @@ export const renderStateBadge = (val) => {
       <span
         style={{
           background: 'rgba(255, 255, 255, 0.04)',
-          border: '1px solid #21262D',
-          color: '#8B93A0',
+          border: '1px solid #353535',
+          color: '#B5B5B5',
           fontWeight: 600,
           padding: '1px 6px',
           borderRadius: 4,
@@ -96,8 +96,8 @@ export const renderStateBadge = (val) => {
     <span
       style={{
         background: 'rgba(229, 192, 123, 0.12)',
-        border: '1px solid #b48e3a',
-        color: '#F5A524',
+        border: '1px solid #FB8C00',
+        color: '#FB8C00',
         fontWeight: 600,
         padding: '1px 6px',
         borderRadius: 4,
