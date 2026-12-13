@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034  # variables are read inside the quoted expressions check() evals
 # The native installer writes the collector's environment file as root. Its values must be checked first,
 # and the file must carry the address the collector reports to the master. Only --dry-run is used:
 # nothing on this machine is installed or written.
