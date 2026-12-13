@@ -46,6 +46,15 @@ def _share_points(total: int, weights: list[float]) -> list[int]:
     return points
 
 
+def _unique_factors(factors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One line per reason: two requests hitting one signature give the same title. The first keeps the points of all."""
+    unique: dict[str, dict[str, Any]] = {}
+    for factor in factors:
+        kept = unique.get(factor["title"])
+        unique[factor["title"]] = {**kept, "points": kept["points"] + factor["points"]} if kept else factor
+    return list(unique.values())
+
+
 def _risk_factors(overall_score: float, cve_matches: list[Any], intel_hits: list[Any], susp_ports: list[Any],
                   public_ips: list[Any], susp_domains: list[Any], tcp: dict[str, Any], fragmented: int, *,
                   weights: dict[str, float], ioc_parts: dict[str, float],
@@ -223,6 +232,7 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
     # The worst finding carries the points the floor added; the measured factors keep theirs.
     lift = round(overall_score * 10) - round(measured_score * 10)
     top_risk_factors[:0] = [risk_factor(d, lift if n == 0 else 0) for n, d in enumerate([d for d in detections if d.severity != "info"][:5])]
+    top_risk_factors = _unique_factors(top_risk_factors)
 
     composite_weights = {
         "cvss": {"weight_pct": 45, "points": round(cvss_base_max * 4.5, 1)},

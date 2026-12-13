@@ -66,8 +66,8 @@ export function RiskSummary({ detail }) {
 
 export function Reasons({ detail, onOpen }) {
   const factors = detail?.severity?.top_risk_factors || [];
-  const row = (factor) => (
-    <li key={factor.title} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderTop: '1px solid #212121' }}>
+  const row = (factor, index) => (  // runs scored before the reasons were merged can repeat a title
+    <li key={`${index}:${factor.title}`} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderTop: '1px solid #212121' }}>
       <span style={{ ...MONO, fontSize: 12, minWidth: 40, textAlign: 'right', color: factor.points ? SEVERITY[factor.severity] || '#FB8C00' : '#B5B5B5' }}>
         {factor.points ? `+${factor.points}` : '0'}
       </span>

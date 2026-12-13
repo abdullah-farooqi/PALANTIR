@@ -133,3 +133,14 @@ def test_scoring_reads_aggregates_not_every_session_and_flow(tmp_path, monkeypat
     assert score.anomaly_score == 6  # half-open 3.0 + retransmits 3.0
     assert any("snaplen 96" in f["title"] for f in score.top_risk_factors)
     assert result["status"] == "complete"
+
+
+def test_a_reason_seen_twice_is_listed_once_and_keeps_all_its_points():
+    from workers.pcap.scoring import _unique_factors
+
+    factors = [{"title": "WEB-SQLI in URI", "points": 40, "severity": "high"},
+               {"title": "a scan", "points": 5, "severity": "medium"},
+               {"title": "WEB-SQLI in URI", "points": 0, "severity": "info"},
+               {"title": "WEB-SQLI in URI", "points": 3, "severity": "info"}]
+    assert [(f["title"], f["points"], f["severity"]) for f in _unique_factors(factors)] == [
+        ("WEB-SQLI in URI", 43, "high"), ("a scan", 5, "medium")]
