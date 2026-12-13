@@ -1564,7 +1564,7 @@ button.fleet-stat-card { cursor: pointer; }
 .ev-dim { color: #B5B5B5; font-size: 12px; }
 .ev-wrap { overflow-wrap: anywhere; }
 
-.ev-table-wrap { overflow-x: auto; border: 1px solid #3C3C3C; border-radius: 5px; }
+.ev-table-wrap { position: relative; overflow-x: auto; border: 1px solid #3C3C3C; border-radius: 5px; }
 .ev-table { width: 100%; min-width: 880px; border-collapse: collapse; text-align: left; font-size: 12px; }
 .ev-table th { padding: 9px 10px; border-bottom: 1px solid #3C3C3C; color: #B5B5B5; font-weight: 600; white-space: nowrap; }
 .ev-table td { padding: 10px; border-bottom: 1px solid #2B2B2B; color: #FFFFFF; vertical-align: top; }
