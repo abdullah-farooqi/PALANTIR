@@ -566,3 +566,22 @@ def test_overlapping_capture_windows_are_stated_in_the_report():
     late = {"id": 2, "capture_started_at": "2026-12-04T13:23:25+00:00", "capture_finished_at": "2026-12-04T13:27:44+00:00"}
     assert any("evidence 1 and 2 overlap" in line for line in _limitations({"severity": {}, "evidence": [late, early]}))
     assert not any("overlap" in line for line in _limitations({"severity": {}, "evidence": [early]}))
+
+
+def test_every_technique_a_detector_emits_has_a_name_and_an_action_in_the_report():
+    import re
+    from pathlib import Path
+
+    from services.attack_reference import ATTACK
+
+    sources = (Path(__file__).resolve().parents[1] / "workers").rglob("*.py")
+    used = {code for f in sources for code in re.findall(r'mitre_technique="(T[0-9.]+)"', f.read_text())}
+    assert used and used <= set(ATTACK)
+
+
+def test_a_technique_seen_only_in_late_findings_still_gets_an_action():
+    from services.pcap_report_pdf import _findings, _techniques
+
+    early = [{"severity": "high", "description": f"attack {n}", "mitre_technique": "T1190"} for n in range(80)]
+    late = [{"severity": "low", "description": "a scan", "mitre_technique": "T1046"}]
+    assert [code for code, _worst, _refs in _techniques(_findings({"detections": early + late}))] == ["T1190", "T1046"]
