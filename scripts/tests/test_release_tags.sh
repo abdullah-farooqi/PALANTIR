@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034  # variables are read inside the quoted expressions check() evals
 # Hosts install ":latest" by default, so only a full release tag may move it. A merge to main must not.
 # The tag-choosing lines are taken from .github/workflows/cd.yml itself, so this test cannot drift from it.
 set -u

@@ -109,6 +109,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
 
+      # The image installs tshark. Without it the analysis tests fail and the real-tshark ones are skipped.
+      - name: Install tshark
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+
       - name: Initialize Database Schema
         run: |
           for sql_file in sql/init.sql sql/migrations/*.sql; do
