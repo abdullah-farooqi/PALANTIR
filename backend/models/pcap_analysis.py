@@ -148,6 +148,7 @@ class PcapFlows(Base):
 
     # Bidirectional normalized key (longer than before so IPv6 keys always fit)
     flow_key = Column(String(256), nullable=False, index=True)
+    community_id = Column(String(64), nullable=True, index=True)  # tcp/udp only
 
     # Flow statistics
     packet_count = Column(Integer, nullable=False, default=0)

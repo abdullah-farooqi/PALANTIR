@@ -8,6 +8,7 @@ from models.pcap_analysis import (
 )
 
 from workers.pcap import limits
+from workers.pcap.community_id import community_id
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +300,7 @@ def _reverse_flow(flow: dict[str, Any]) -> None:
 
 def _new_flow(pkt: dict[str, Any], flow_key: str, sender_first: bool) -> dict[str, Any]:
     return {
+        "community_id": community_id(pkt["src_ip"], pkt["src_port"], pkt["dst_ip"], pkt["dst_port"], pkt["protocol"]),
         "syn_oriented": False,
         "src_ip": pkt["src_ip"] if sender_first else pkt["dst_ip"],
         "dst_ip": pkt["dst_ip"] if sender_first else pkt["src_ip"],

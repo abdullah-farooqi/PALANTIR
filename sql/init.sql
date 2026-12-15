@@ -527,6 +527,7 @@ CREATE TABLE IF NOT EXISTS pcap_flows (
     dst_port            INT CHECK (dst_port >= 0 AND dst_port <= 65535),
     protocol            VARCHAR(8) NOT NULL CHECK (protocol IN ('tcp', 'udp', 'icmp', 'icmpv6', 'sctp', 'gre', 'esp', 'other')),
     flow_key            VARCHAR(256) NOT NULL,
+    community_id        VARCHAR(64),
     packet_count        INT NOT NULL DEFAULT 0 CHECK (packet_count >= 0),
     byte_count          BIGINT NOT NULL DEFAULT 0 CHECK (byte_count >= 0),
     first_seen          TIMESTAMPTZ NOT NULL,

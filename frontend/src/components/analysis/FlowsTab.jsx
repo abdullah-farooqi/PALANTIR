@@ -16,7 +16,7 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                         aria-label="Search flows"
                         value={searchText}
                         onChange={(e) => setSearchText(e.target.value)}
-                        placeholder="Search flow IP, port, protocol or flag…"
+                        placeholder="Search flow IP, port, protocol or Community ID…"
                       />
                       <button type="submit">Search</button>
                     </form>
@@ -159,6 +159,7 @@ export default function FlowsTab({ EMPTY_HINTS, collectionItems, collectionState
                         <button type="button" onClick={() => setSelectedRecord(null)}>Close</button>
                       </div>
                       <div className="ev-actions">
+                        {selectedRecord.community_id && <button type="button" className="btn sm" title={selectedRecord.community_id} onClick={() => navigator.clipboard?.writeText(selectedRecord.community_id)}>Copy Community ID</button>}
                         {selectedRecord.src_ip && <button type="button" className="btn sm" onClick={() => onPivot?.(selectedRecord.src_ip, 'IPv4')}>Pivot on {selectedRecord.src_ip}</button>}
                         {selectedRecord.dst_ip && <button type="button" className="btn sm" onClick={() => onPivot?.(selectedRecord.dst_ip, 'IPv4')}>Pivot on {selectedRecord.dst_ip}</button>}
                       </div>
