@@ -8,7 +8,7 @@ export function nextFocusIndex(current, count, backwards) {
 }
 
 /** Alt+1 to Alt+8 open screens in sidebar order; Alt+9 opens the command palette. */
-export const SCREEN_KEYS = ['fleet-overview', 'fleet', 'events', 'logs', 'investigations', 'pcap', 'agent', 'settings'];
+const SCREEN_KEYS = ['fleet-overview', 'fleet', 'events', 'logs', 'investigations', 'pcap', 'agent', 'settings'];
 
 export function shortcutFor(event) {
   const match = /^(?:Digit|Numpad)([1-9])$/.exec(event.code || '');

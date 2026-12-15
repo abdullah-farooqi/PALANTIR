@@ -12,7 +12,7 @@ from models.alert import AlertEvent
 from models.anomaly import AnomalyEvent
 from models.node import MonitoredNode
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict
+from typing import List, Dict
 
 from uuid import NAMESPACE_URL, uuid5
 

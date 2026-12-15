@@ -2,7 +2,7 @@ from typing import AsyncGenerator
 from contextlib import contextmanager
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import sessionmaker
 from .config import settings
 
 # Async Engine (for FastAPI)

@@ -1,6 +1,6 @@
 // Per-host packet history: what the choices cost, from what the host itself reports. Nothing here is invented.
 
-export const HISTORY_MINUTES = [15, 30, 60, 120, 240, 720, 1440];
+const HISTORY_MINUTES = [15, 30, 60, 120, 240, 720, 1440];
 export const DEFAULT_MINUTES = 15;
 export const DEFAULT_SIZE_MB = 300;
 

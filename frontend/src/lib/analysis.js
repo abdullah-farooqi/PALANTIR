@@ -19,24 +19,6 @@ export function formatStepSeconds(seconds) {
   return seconds < 0.01 ? '<0.01s' : `${Number(seconds.toFixed(2))}s`;
 }
 
-// state: done | active | failed | pending. seconds is null unless the worker measured it.
-export function pipelineSteps({ status, currentStep, errorStep, durations } = {}) {
-  return PIPELINE_STEPS.map((step) => {
-    const seconds = durations?.[step.key] ?? null;
-    let state = 'pending';
-    if (seconds != null) state = 'done';
-    else if (status === 'running' && currentStep === step.key) state = 'active';
-    else if ((status === 'failed' || status === 'rolled_back') && errorStep === step.key) state = 'failed';
-    return { ...step, seconds, state };
-  });
-}
-
-// Keep a valid user selection, otherwise prefer the newest investigation that has capture evidence.
-export function pickInvestigation(items, selectedId) {
-  if (items.some((item) => item.id === selectedId)) return selectedId;
-  return (items.find((item) => item.evidence_count > 0) || items[0])?.id ?? null;
-}
-
 export function artifactLabel(artifact) {
   const meta = artifact.metadata || {};
   if (artifact.artifact_type === 'http_request') return `${meta.method || ''} ${artifact.source_uri || meta.uri || ''}`.trim();
@@ -374,7 +356,7 @@ export function evidenceHash({ host, evidence, stage } = {}) {
 }
 
 // Each rule's plain-language name, so the table says what was found instead of a code word.
-export const DETECTION_LABELS = {
+const DETECTION_LABELS = {
   rule_match: 'Detection rule match',
   syn_flood: 'SYN flood', datagram_flood: 'UDP/ICMP flood', port_scan: 'Port scan', stealth_scan: 'Stealth scan (NULL/XMAS/FIN)',
   dns_tunnelling: 'DNS tunnelling', icmp_tunnelling: 'ICMP tunnelling', beaconing: 'Beaconing',
