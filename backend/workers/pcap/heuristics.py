@@ -18,6 +18,7 @@ from sqlalchemy import and_, func, or_, select
 from models.pcap_analysis import PcapArtifacts, PcapCveMatches, PcapDetections, PcapFlows, PcapIocs, TcpSessions
 from core.storage import get_storage_backend
 from services import yara_rules
+from services.attack_reference import DEFAULT_TECHNIQUE, technique_of
 from services.detection_rules import load_rules
 from services.pcap_views import internal_traffic
 from workers.pcap import certs
@@ -359,7 +360,8 @@ def _rule_detections(session: Any, run_id: str, add: Any) -> None:
         rule, (src, dst, _sport, dport, seen_at) = hit["rule"], hit["where"]
         add("rule_match", rule.severity, f"{rule.msg}: {hit['name']}", kind="signature_alert", confidence="medium",
             signature_id=str(rule.sid), signature=rule.msg[:512], src_ip=src, dst_ip=dst, dst_port=dport,
-            detected_at=seen_at, details={"name": hit["name"], "seen": max(hit["seen"], 1), "classtype": rule.classtype})
+            detected_at=seen_at, mitre_technique=rule.technique,
+            details={"name": hit["name"], "seen": max(hit["seen"], 1), "classtype": rule.classtype})
     if len(order) > MAX_RULE_ALERTS:
         add("rule_match", "info", f"{len(order) - MAX_RULE_ALERTS:,} more rule matches are not listed; "
             f"the {MAX_RULE_ALERTS} most severe are shown", kind="signature_alert")
@@ -391,7 +393,7 @@ def _yara_detections(session: Any, run_id: str, add: Any) -> None:
         what = str(match.meta.get("description") or rule)
         add("yara_match", yara_rules.severity_of(match), f"YARA rule {rule} matched {artifact.filename or 'a recovered file'}: {what}",
             kind="signature_alert", confidence="medium", signature_id=rule[:64], signature=what[:512],
-            flow_id=artifact.flow_id, session_id=artifact.session_id,
+            flow_id=artifact.flow_id, session_id=artifact.session_id, mitre_technique=technique_of(match.meta.get("mitre_technique")),
             details={"rule": rule, "sha256": artifact.sha256, "file": artifact.filename, "tags": list(match.tags),
                      "namespace": match.namespace})
     if len(unique) > yara_rules.MAX_FILES:
@@ -407,6 +409,7 @@ def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: An
 
     def add(category: str, severity: str, description: str, *, kind: str = "behavioral",
             confidence: str = "high", **fields: Any) -> None:
+        fields["mitre_technique"] = fields.get("mitre_technique") or DEFAULT_TECHNIQUE.get(category)
         found.append(PcapDetections(
             run_id=run_id, evidence_id=evidence_id, source="heuristic", detection_type=kind, category=category,
             severity=severity, confidence=confidence, score=SEVERITY_FLOOR.get(severity),
