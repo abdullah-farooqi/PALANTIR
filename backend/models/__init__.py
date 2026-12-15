@@ -3,7 +3,7 @@ from .node import MonitoredNode
 from .metric import MetricSnapshot
 from .anomaly import AnomalyEvent
 from .alert import AlertEvent
-from .investigation import AgentInvestigation
+from .investigation import AgentInvestigation, InvestigationComment
 from .investigation_evidence import InvestigationEvidence
 from .log_event import LogEvent
 from .category_status import CategoryCollectionStatus
@@ -30,6 +30,7 @@ __all__ = [
     "AnomalyEvent",
     "AlertEvent",
     "AgentInvestigation",
+    "InvestigationComment",
     "InvestigationEvidence",
     "LogEvent",
     "CategoryCollectionStatus",

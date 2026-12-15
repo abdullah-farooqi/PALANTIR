@@ -36,7 +36,7 @@ ACTOR_MAX_LENGTH = 128
 denied_limiter = RateLimiter()
 
 
-def _actor(request: Request) -> str | None:
+def actor_of(request: Request) -> str | None:
     if not from_our_proxy(request):
         return None
     name = "".join(ch for ch in request.headers.get("x-palantir-actor", "") if ch.isprintable()).strip()
@@ -56,7 +56,7 @@ def _entry(request: Request, status: int) -> dict[str, Any]:
     route = request.scope.get("route")
     params = request.scope.get("path_params") or {}
     return {
-        "actor": _actor(request),
+        "actor": actor_of(request),
         "role": getattr(request.state, "api_role", None),
         "client_ip": client_key(request),
         "method": request.method,

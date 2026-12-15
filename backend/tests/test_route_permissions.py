@@ -24,8 +24,11 @@ PUBLIC = {("GET", "/healthz"), ("POST", "/api/v1/nodes/heartbeat")}  # heartbeat
 ENROLL = {("POST", "/api/v1/nodes")}
 # Writes a read-only account may make (a question to the copilot changes nothing).
 READ_WRITES = {("POST", "/api/v1/copilot/query")}
-# Reads that take evidence out of the system: captures, carved files, reassembled streams, the report.
+# Reads that take evidence out of the system (captures, carved files, reassembled streams, the report),
+# and the case work an analyst does on an investigation: its status, owner, tags and notes.
 ANALYST = {
+    ("PATCH", "/api/v1/investigations/{investigation_id}/case"),
+    ("POST", "/api/v1/investigations/{investigation_id}/comments"),
     ("GET", "/api/v1/investigations/{investigation_id}/evidence/{file_id}/download"),
     ("GET", "/api/v1/investigations/{investigation_id}/analysis/{run_id}/artifacts/{artifact_id}/download"),
     ("GET", "/api/v1/investigations/{investigation_id}/analysis/{run_id}/sessions/{session_id}/stream"),

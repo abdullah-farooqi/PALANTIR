@@ -28,7 +28,7 @@ from reportlab.platypus.tableofcontents import TableOfContents
 from services.attack_reference import ATTACK
 
 MARKING = "TLP:AMBER"  # FIRST TLP 2.0: need-to-know in the receiving organisation and its clients; change before wider sharing
-MAX_ROWS = {"evidence": 30, "factors": 15, "detections": 500, "iocs": 100, "artifacts": 50, "cves": 50}
+MAX_ROWS = {"evidence": 30, "factors": 15, "detections": 500, "iocs": 100, "artifacts": 50, "cves": 50, "notes": 200}
 SEVERITY_COLOUR = {"critical": "#8b0000", "high": "#c0392b", "medium": "#b9770e", "low": "#1e7e34", "info": "#555555"}
 SEVERITY_RANK = {name: rank for rank, name in enumerate(SEVERITY_COLOUR)}
 NAVY = colors.HexColor("#1f2d3d")
@@ -251,7 +251,7 @@ def _cover(story: list[Any], payload: dict[str, Any], report_id: str, generated:
               _facts([("Report reference", report_id), ("Investigation", f"#{inv.get('id')}"), ("Generated", generated),
                       ("Prepared by", "PALANTIR automated analysis"), ("Distribution", f"{MARKING}: need-to-know within the receiving organisation and its clients")], st),
               Spacer(1, 14 * mm), Paragraph("Review and sign-off", st["sub"]), Spacer(1, 3 * mm),
-              _table([["Role", "Name", "Signature", "Date"], ["Examiner", " ", " ", " "], ["Reviewer", " ", " ", " "]],
+              _table([["Role", "Name", "Signature", "Date"], ["Examiner", inv.get("assignee") or " ", " ", " "], ["Reviewer", " ", " ", " "]],
                      [34, 56, 56, 28], st, row_height=11),
               PageBreak()]
 
@@ -349,7 +349,13 @@ def _case(story: list[Any], payload: dict[str, Any], st: dict[str, ParagraphStyl
         ("Evidence files", payload.get("evidence_count", 0)), ("Evidence volume", f"{size:,} bytes"),
         ("Flow / indicator / CVE-match records", f"{payload.get('flows_count', 0):,} / {payload.get('iocs_count', 0):,} / {payload.get('cves_count', 0):,}"),
         ("Investigation note", inv.get("summary") or "none"),
+        ("Case status", str(inv.get("case_status") or "new").replace("_", " ")),
+        ("Assigned to", inv.get("assignee") or "nobody"), ("Tags", ", ".join(inv.get("tags") or []) or "none"),
     ], st))
+    if payload.get("notes"):
+        story += [Spacer(1, 6), Paragraph("Analyst notes", st["sub"]), Spacer(1, 3)]
+        story.append(_table([["When", "Author", "Note"]] + [[_stamp(n.get("created_at")), n.get("author") or "unknown", n.get("body")]
+                                                         for n in payload["notes"][:MAX_ROWS["notes"]]], [36, 30, 108], st))
 
 
 def _timeline(story: list[Any], payload: dict[str, Any], st: dict[str, ParagraphStyle]) -> None:

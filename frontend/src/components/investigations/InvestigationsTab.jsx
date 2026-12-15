@@ -4,11 +4,13 @@ import { usePolling } from '../../hooks/usePolling';
 import { Badge, Box, Chips, DataTable, Empty, ErrorLine, Spinner } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
 import PipelineLinks from '../evidence/PipelineLinks';
+import CaseBlock from './CaseBlock';
 import DeleteInvestigationModal from '../modals/DeleteInvestigationModal';
 import { CAN_WRITE } from '../../lib/role';
 import { describeTrigger, severityTone, statusTone } from '../../lib/events';
 import { formatDateTime, formatDuration, formatRelative, formatNumber, formatBytes, scoreToPercent } from '../../lib/format';
 import { clickable } from '../../lib/a11y';
+import { caseLabel, caseTone, filterByCase } from '../../lib/cases';
 
 function formatMetricValue(key, val) {
   if (val === null || val === undefined) return { label: key, value: '—' };
@@ -231,12 +233,14 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
   // Poll quickly while something is queued/running so progress feels live.
   const [fast, setFast] = useState(false);
   const state = usePolling(() => api.searchInvestigations(params), [key], fast ? Math.min(3000, refreshMs || 3000) : refreshMs, true);
-  const items = state.data ? state.data.items : [];
-  useEffect(() => { setFast(items.some((i) => i.status === 'queued' || i.status === 'running')); }, [items]);
+  const [caseFilter, setCaseFilter] = useState('open');
+  const loaded = state.data ? state.data.items : [];
+  const items = filterByCase(loaded, caseFilter);
+  useEffect(() => { setFast(loaded.some((i) => i.status === 'queued' || i.status === 'running')); }, [loaded]);
   useEffect(() => { if (focusId) setSelected(focusId); }, [focusId]);
   useEffect(() => { if (!selected && items.length > 0) setSelected(items[0].id); }, [items, selected]);
 
-  const current = items.find((i) => i.id === selected) || null;
+  const current = loaded.find((i) => i.id === selected) || null; // stays open when saving moves it out of the list
 
   async function create() {
     if (!node) return;
@@ -277,6 +281,8 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
       ),
     }] : []),
     { key: 'status', label: 'Status', render: (r) => <Badge tone={statusTone(r.status)}>{r.status}</Badge> },
+    { key: 'case_status', label: 'Case', render: (r) => <Badge tone={caseTone(r.case_status)}>{caseLabel(r.case_status)}</Badge> },
+    { key: 'assignee', label: 'Assignee', value: (r) => r.assignee || '', render: (r) => r.assignee || '—' },
     {
       key: 'trigger',
       label: 'Trigger',
@@ -361,6 +367,11 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                   </option>
                 ))}
               </select>
+              <Chips
+                value={caseFilter}
+                onChange={setCaseFilter}
+                options={[{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'all', label: 'All' }]}
+              />
               <Chips
                 value={scope}
                 onChange={setScope}
@@ -504,6 +515,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                   {current.summary}
                 </div>
               )}
+              <CaseBlock key={current.id} inv={current} refreshMs={refreshMs} onChanged={state.refresh} onToast={onToast} />
               <Evidence inv={current} />
 
               {current.raw_output && (
