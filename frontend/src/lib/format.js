@@ -95,7 +95,7 @@ export function formatNumber(value, maxDigits = 2) {
 }
 
 // Fewer decimals for bigger numbers: 1234 -> "1,234", 12.34 -> "12.3", 1.234 -> "1.23"
-export function smart(n) {
+function smart(n) {
   const a = Math.abs(n);
   return formatNumber(n, a >= 100 ? 0 : a >= 10 ? 1 : 2);
 }
@@ -133,19 +133,6 @@ export function formatNetworkSpeed(bytesPerSec) {
 }
 
 export const formatRate = formatNetworkSpeed;
-
-// bytes/s -> "11.7 Kibps" (bit rate, like btop)
-export function formatBits(bytesPerSec) {
-  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(Number(bytesPerSec))) return '—';
-  const units = ['bps', 'Kibps', 'Mibps', 'Gibps', 'Tibps'];
-  let v = Number(bytesPerSec) * 8;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${units[i]}`;
-}
 
 export function formatCount(n) {
   if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—';

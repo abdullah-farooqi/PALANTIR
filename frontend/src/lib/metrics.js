@@ -10,7 +10,6 @@
 import { toMs } from './format.js';
 
 export const AGENT = 'palantir-agent';
-export const MIB = 1024 * 1024;
 
 export const CATEGORIES = ['system', 'storage', 'network', 'services', 'processes', 'connections', 'containers', 'vms'];
 

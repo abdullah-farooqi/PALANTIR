@@ -83,7 +83,7 @@ export function eventReading(event) {
   return `${value}${event.units === '%' || !event.units ? '%' : ` ${event.units}`}`;
 }
 
-export const REACHABILITY = {
+const REACHABILITY = {
   unreachable: { label: 'Unreachable', tone: 'critical', hint: 'No data has arrived from this host for too long' },
   stale: { label: 'Stale', tone: 'warning', hint: 'Its latest data is older than expected' },
   reachable: { label: 'Reachable', tone: 'good', hint: 'Reporting normally' },

@@ -12,24 +12,6 @@ from pathlib import Path
 from typing import Any, Generator, Iterator
 
 
-try:
-    from celery import chain, shared_task
-except ImportError:
-    class chain:  # type: ignore
-        def __init__(self, *tasks):
-            self.tasks = tasks
-        def apply_async(self, *args, **kwargs):
-            return None
-
-    def shared_task(*args, **kwargs):
-        def decorator(fn):
-            fn.delay = fn
-            fn.apply_async = lambda *a, **k: fn(*a, **k)
-            fn.s = lambda *a, **k: fn
-            fn.si = lambda *a, **k: fn
-            return fn
-        return decorator
-
 from core.config import settings
 from core.storage import (
     PCAP_CLASSIC_MAGICS,
