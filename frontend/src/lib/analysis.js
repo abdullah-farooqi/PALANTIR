@@ -47,8 +47,10 @@ export function artifactLabel(artifact) {
   if (artifact.artifact_type === 'arp_binding') return `${meta.ip} is at ${meta.mac}`;
   if (artifact.artifact_type === 'dhcp_server') return `DHCP server ${meta.server_id}${meta.offered?.length ? ` offering ${meta.offered.join(', ')}` : ''}`;
   if (artifact.artifact_type === 'ssh_hassh') return `ssh ${meta.role} ${meta.banner || `hassh ${meta.hassh}`}`;
-  if (artifact.artifact_type === 'tls_ja4') return meta.alpn?.length ? `${meta.ja4} (${meta.alpn.join(', ')})` : meta.ja4;
-  return meta.ja3_hash || artifact.source_uri || `artifact #${artifact.id}`;
+  if (artifact.artifact_type === 'tls_ja4') return `JA4 ${meta.ja4}${meta.alpn?.length ? ` (${meta.alpn.join(', ')})` : ''}`;
+  if (artifact.artifact_type === 'tls_ja3') return `JA3 ${meta.ja3_hash}`;
+  if (artifact.artifact_type === 'tls_ja3s') return `JA3S ${meta.ja3s_hash}`;
+  return artifact.source_uri || `artifact #${artifact.id}`;
 }
 
 export function filterInvestigations(items, search) {
@@ -384,6 +386,8 @@ const FILTER_HINTS = {
   tls_certificate: 'No server certificates seen. They are only readable in TLS 1.2 and older handshakes; TLS 1.3 encrypts them.',
   cleartext_login: 'No cleartext logins seen. PALANTIR looks for FTP, SMTP, POP3, IMAP and telnet logins on their standard ports; encrypted logins are not visible.',
   ssh_hassh: 'No SSH handshakes seen. They are read from the first packets of a connection, so a capture that starts mid-session may miss them.',
+  tls_ja3: 'No JA3 fingerprints seen. They need the start of a TLS handshake with full packets.',
+  tls_ja3s: 'No JA3S fingerprints seen. They need the server side of a TLS handshake with full packets.',
   tls_ja4: 'No TLS client fingerprints seen. They need the start of a TLS handshake with full packets.',
   arp_binding: 'No ARP traffic seen. ARP only appears when the capture includes the local network segment.',
   dhcp_server: 'No DHCP server replies seen in this capture.',

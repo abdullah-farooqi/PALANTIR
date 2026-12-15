@@ -44,8 +44,8 @@ export const ARTIFACT_GROUPS = {
     chips: [{ key: '', label: 'All' }, { key: 'http_file', label: 'Reconstructed files' }, { key: 'http_request', label: 'Requests' }, { key: 'http_response', label: 'Responses' }],
   },
   protocols: {
-    types: ['dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_ja4', 'tls_certificate', 'ssh_hassh'],
-    chips: [{ key: '', label: 'All' }, { key: 'dns_query,dns_response', label: 'DNS' }, { key: 'tls_client_hello,tls_server_hello,tls_ja4', label: 'TLS fingerprints' }, { key: 'tls_certificate', label: 'Certificates' }, { key: 'ssh_hassh', label: 'SSH' }],
+    types: ['dns_query', 'dns_response', 'tls_client_hello', 'tls_server_hello', 'tls_ja3', 'tls_ja3s', 'tls_ja4', 'tls_certificate', 'ssh_hassh'],
+    chips: [{ key: '', label: 'All' }, { key: 'dns_query,dns_response', label: 'DNS' }, { key: 'tls_client_hello,tls_server_hello,tls_ja3,tls_ja3s,tls_ja4', label: 'TLS fingerprints' }, { key: 'tls_certificate', label: 'Certificates' }, { key: 'ssh_hassh', label: 'SSH' }],
   },
   identity: {
     types: ['cleartext_login', 'ntlm_auth', 'smb_session', 'kerberos_activity'],
