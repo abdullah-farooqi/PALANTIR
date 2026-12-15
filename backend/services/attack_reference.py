@@ -1,4 +1,5 @@
 """Name, tactic and first response step for each MITRE ATT&CK technique the detectors emit (used by the PDF report)."""
+import re
 
 ATTACK: dict[str, tuple[str, str, str]] = {
     "T1021.002": ("SMB / Windows Admin Shares", "Lateral Movement",
@@ -19,6 +20,8 @@ ATTACK: dict[str, tuple[str, str, str]] = {
               "Lock or reset the targeted accounts, enforce lockout and multi-factor authentication, and check for a success."),
     "T1110.003": ("Password Spraying", "Credential Access",
                   "Reset weak passwords on the tried accounts, enforce multi-factor authentication and check for a success."),
+    "T1105": ("Ingress Tool Transfer", "Command and Control",
+              "Quarantine the file, search other hosts for its SHA-256 and find what fetched it."),
     "T1190": ("Exploit Public-Facing Application", "Initial Access",
               "Patch the targeted application, check it for signs of compromise and restrict access to it meanwhile."),
     "T1498": ("Network Denial of Service", "Impact",
@@ -34,3 +37,21 @@ ATTACK: dict[str, tuple[str, str, str]] = {
     "T1573": ("Encrypted Channel", "Command and Control",
               "Isolate the host that connected, block the listed server and search other hosts for the same certificate."),
 }
+
+
+# The closest technique for findings whose detector does not name one. Hygiene findings (expired or weak certificates)
+# are not attacker techniques and stay unmapped on purpose.
+DEFAULT_TECHNIQUE = {
+    "known_bad_domain": "T1071",
+    "threat_list_contact": "T1071",
+    "known_bad_tls_fingerprint": "T1573",
+    "known_malware": "T1105",
+}
+
+_TECHNIQUE = re.compile(r"T\d{4}(\.\d{3})?")
+
+
+def technique_of(value: object) -> str | None:
+    """A technique id an author wrote (a rule's metadata, a YARA meta) when it is well formed, else None."""
+    text = value.strip() if isinstance(value, str) else ""
+    return text if _TECHNIQUE.fullmatch(text) else None

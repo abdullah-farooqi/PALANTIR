@@ -126,3 +126,12 @@ def test_a_run_lists_yara_among_its_sources_only_when_rules_were_loaded(tmp_path
     evidence_id, run_id = _run(tmp_path, monkeypatch)
     pcap_analysis_enrich_iocs({"evidence_id": evidence_id, "run_id": run_id}, run_id=run_id)
     assert "YARA rules" in sources_of(run_id)
+
+
+@pytest.mark.parametrize("meta,expected", [('mitre_technique = "T1059.001"', "T1059.001"), ('mitre_technique = "nonsense"', None), ("", None)])
+def test_a_rule_can_name_its_attack_technique(tmp_path, monkeypatch, meta, expected):
+    evidence_id, run_id = _run(tmp_path, monkeypatch)
+    _rules({"demo.yar": RULE.replace("{sev}", "high").replace('meta: ', f"meta: {meta} ")})
+    _file(evidence_id, run_id, "invoice.exe", b"MZ....EVIL-MARKER-123....")
+    [hit] = _findings(evidence_id, run_id)
+    assert hit.mitre_technique == expected

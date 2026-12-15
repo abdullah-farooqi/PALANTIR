@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterator
 
+from services.attack_reference import technique_of
 import regex  # the standard library's re cannot be stopped once a pattern starts backtracking
 
 BUFFERS = {"dns.query": "dns.query", "dns_query": "dns.query", "tls.sni": "tls.sni", "tls_sni": "tls.sni",
@@ -63,6 +64,7 @@ class Rule:
     severity: str
     parts: list[Part]
     anchor: tuple[str, str]           # (buffer, lowercased text that any matching value contains)
+    technique: str | None = None      # ATT&CK id from the rule's own metadata (ET Open names one on most rules)
 
 
 def _bytes(value: str) -> str:
@@ -140,9 +142,10 @@ def _parse(options: list[tuple[str, str]]) -> Rule:
     if not texts:
         raise Unsupported("no text to look up")  # shortcut: a pattern-only rule would run on every name
     metadata = re.search(r"signature_severity\s+(\w+)", info.get("metadata", ""))
+    technique = re.search(r"mitre_technique_id\s+([A-Za-z0-9.]+)", info.get("metadata", ""))
     return Rule(sid=int(info["sid"]), msg=info.get("msg", "").strip('"'), classtype=info.get("classtype", ""),
                 severity=_SEVERITY.get(metadata.group(1).lower() if metadata else "", "low"), parts=parts,
-                anchor=chosen or max(texts, key=lambda t: len(t[1])))
+                anchor=chosen or max(texts, key=lambda t: len(t[1])), technique=technique_of(technique.group(1) if technique else None))
 
 
 def parse_rules(text: str) -> tuple[list[Rule], int]:
