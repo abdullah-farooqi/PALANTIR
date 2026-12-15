@@ -192,8 +192,8 @@ test('the new fingerprint and login artifacts get readable labels, and never sho
   assert.equal(artifactLabel({ artifact_type: 'dhcp_server', metadata: { server_id: '10.0.0.1', offered: [] } }), 'DHCP server 10.0.0.1');
   assert.equal(artifactLabel({ artifact_type: 'ssh_hassh', metadata: { role: 'client', banner: 'SSH-2.0-OpenSSH_9.2p1' } }), 'ssh client SSH-2.0-OpenSSH_9.2p1');
   assert.equal(artifactLabel({ artifact_type: 'ssh_hassh', metadata: { role: 'server', hassh: 'b'.repeat(32) } }), `ssh server hassh ${'b'.repeat(32)}`);
-  assert.equal(artifactLabel({ artifact_type: 'tls_ja4', metadata: { ja4: 't13d1516h2_aaa_bbb', alpn: ['h2', 'http/1.1'] } }), 't13d1516h2_aaa_bbb (h2, http/1.1)');
-  assert.equal(artifactLabel({ artifact_type: 'tls_ja4', metadata: { ja4: 't13d1516h2_aaa_bbb', alpn: [] } }), 't13d1516h2_aaa_bbb');
+  assert.equal(artifactLabel({ artifact_type: 'tls_ja4', metadata: { ja4: 't13d1516h2_aaa_bbb', alpn: ['h2', 'http/1.1'] } }), 'JA4 t13d1516h2_aaa_bbb (h2, http/1.1)');
+  assert.equal(artifactLabel({ artifact_type: 'tls_ja4', metadata: { ja4: 't13d1516h2_aaa_bbb', alpn: [] } }), 'JA4 t13d1516h2_aaa_bbb');
 });
 
 test('the new network detections have plain names and unknown ones fall back to readable text', () => {
@@ -297,4 +297,10 @@ test('an indicator can be allowlisted only when the allowlist API accepts its ty
   assert.deepEqual(allowlistRequest({ ioc_type: 'domain', ioc_value: 'Example.COM', is_allowlisted: false }), { pattern: 'Example.COM', iocType: 'domain' });
   assert.equal(allowlistRequest({ ioc_type: 'ipv4', ioc_value: '10.0.0.5', is_allowlisted: true }), null);
   for (const type of ['url', 'md5', 'ja3', 'user_agent']) assert.equal(allowlistRequest({ ioc_type: type, ioc_value: 'x', is_allowlisted: false }), null, type);
+});
+
+test('TLS fingerprints are named by kind so an analyst can tell JA3, JA3S and JA4 apart and copy the value', () => {
+  assert.equal(artifactLabel({ artifact_type: 'tls_ja3', metadata: { ja3_hash: 'b386946a5a44d1ddcc843bc75336dfce' } }), 'JA3 b386946a5a44d1ddcc843bc75336dfce');
+  assert.equal(artifactLabel({ artifact_type: 'tls_ja3s', metadata: { ja3s_hash: 'abc123' } }), 'JA3S abc123');
+  assert.equal(artifactLabel({ artifact_type: 'tls_ja4', metadata: { ja4: 't13d1516h2_8daaf6152771_b186095e22b6', alpn: ['h2'] } }), 'JA4 t13d1516h2_8daaf6152771_b186095e22b6 (h2)');
 });

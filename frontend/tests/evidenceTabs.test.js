@@ -70,3 +70,8 @@ test('view counts come from the run summary and say nothing when the summary is 
   assert.equal(subCount(null, null, 'protocols'), null);
   assert.equal(subCount({ metrics_summary: {} }, null, 'identity'), null);
 });
+
+test('the TLS fingerprint chip lists JA3, JA3S and JA4, so none of the stored fingerprints is hidden', () => {
+  const chip = ARTIFACT_GROUPS.protocols.chips.find((c) => c.label === 'TLS fingerprints');
+  for (const type of ['tls_ja3', 'tls_ja3s', 'tls_ja4']) assert.ok(chip.key.split(',').includes(type), type);
+});
