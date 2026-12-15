@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Activity, AlertTriangle, ChevronDown, Clock3, LayoutDashboard,
+  Activity, AlertTriangle, ChevronDown, ClipboardList, Clock3, LayoutDashboard,
   Logs, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Server,
   Settings2, ShieldCheck, Sparkles, X,
 } from 'lucide-react';
@@ -14,6 +14,7 @@ export const VIEWS = [
   { key: 'events', label: 'Alerts & Events' },
   { key: 'logs', label: 'Logs' },
   { key: 'investigations', label: 'Investigations' },
+  { key: 'cases', label: 'Cases' },
   { key: 'agent', label: 'Query Console' },
   { key: 'settings', label: 'Settings' },
   { key: 'overview', label: 'Host Overview', sub: true },
@@ -35,6 +36,7 @@ const MAIN_NAV = [
   { key: 'events', label: 'Alerts & Events', icon: AlertTriangle },
   { key: 'logs', label: 'Logs', icon: Logs },
   { key: 'investigations', label: 'Investigations', icon: ShieldCheck },
+  { key: 'cases', label: 'Cases', icon: ClipboardList },
   { key: 'pcap', label: 'Network Evidence', icon: Activity },
   { key: 'agent', label: 'Query Console', icon: Sparkles },
 ];
@@ -72,7 +74,7 @@ export function TopBar({
   const fleetCount = summary?.nodes?.enabled ?? fleet?.data?.nodes?.length ?? 0;
   const hostViews = ['overview', 'inventory', 'system'];
   // Screens that reload from the interval. Query Console has nothing live, and Settings has its own control.
-  const showRefresh = ['fleet-overview', 'fleet', 'events', 'logs', 'investigations', 'pcap', 'overview', 'inventory', 'system'].includes(view);
+  const showRefresh = ['fleet-overview', 'fleet', 'events', 'logs', 'investigations', 'cases', 'pcap', 'overview', 'inventory', 'system'].includes(view);
   const selectedHostView = hostViews.includes(view);
   const navActive = (key) => key === 'fleet'
     ? view === 'fleet' || selectedHostView

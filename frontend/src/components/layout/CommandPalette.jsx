@@ -41,6 +41,7 @@ export default function CommandPalette({
     { id: 'nav-alerts', label: 'Go to Alerts & Events Triage', group: 'Navigation', icon: AlertTriangle, action: () => { onChangeView('events'); onClose(); } },
     { id: 'nav-logs', label: 'Go to Live Fleet Logs', group: 'Navigation', icon: Logs, action: () => { onChangeView('logs'); onClose(); } },
     { id: 'nav-investigations', label: 'Go to Security Investigations', group: 'Navigation', icon: ShieldCheck, action: () => { onChangeView('investigations'); onClose(); } },
+    { id: 'nav-cases', label: 'Go to Cases (status, owner, notes)', group: 'Navigation', icon: ClipboardList, action: () => { onChangeView('cases'); onClose(); } },
     { id: 'nav-pcap', label: 'Go to Network Evidence & PCAP', group: 'Navigation', icon: Activity, action: () => { onChangeView('pcap'); onClose(); } },
     { id: 'nav-copilot', label: 'Go to Query Console (rule-based)', group: 'Navigation', icon: Sparkles, action: () => { onChangeView('agent'); onClose(); } },
     { id: 'nav-settings', label: 'Go to System Settings', group: 'Navigation', icon: Settings2, action: () => { onChangeView('settings'); onClose(); } },

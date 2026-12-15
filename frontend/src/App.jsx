@@ -13,6 +13,7 @@ import SystemTab from './components/node/SystemTab';
 import AlertsTab from './components/node/AlertsTab';
 import LogsTab from './components/node/LogsTab';
 import InvestigationsTab from './components/investigations/InvestigationsTab';
+import CasesTab from './components/investigations/CasesTab';
 import SettingsTab from './components/settings/SettingsTab';
 import AddNodeModal from './components/modals/AddNodeModal';
 import { Empty, ErrorLine, Toast } from './components/ui/ui';
@@ -87,7 +88,7 @@ function Dashboard() {
     changeView(prevView || 'fleet');
   }, [changeView, prevView]);
   const navigateShell = useCallback((nextView) => {
-    if (['events', 'logs', 'investigations', 'pcap'].includes(nextView)) setScope('fleet');
+    if (['events', 'logs', 'investigations', 'cases', 'pcap'].includes(nextView)) setScope('fleet');
     if (nextView === 'fleet') setHostFilter('all');
     setFocusInv(null);
     changeView(nextView);
@@ -119,6 +120,10 @@ function Dashboard() {
     setScope('fleet');
     setFocusInv(id);
     changeView('investigations');
+  }, [changeView]);
+  const openCase = useCallback((id) => {
+    setFocusInv(id);
+    changeView('cases');
   }, [changeView]);
   const notify = useCallback((text, error = false) => {
     setToast({ text, error });
@@ -304,8 +309,10 @@ function Dashboard() {
     body = <AlertsTab node={node} state={nodeData} scope={scope} setScope={setScope} onInvestigate={onInvestigate} refreshMs={refreshMs} onBack={goBack} onChangeView={changeView} onPivot={openPivot} onToast={notify} />;
   } else if (view === 'logs') {
     body = <LogsTab node={node} scope={scope} setScope={setScope} refreshMs={refreshMs} onBack={goBack} onChangeView={changeView} onPivot={openPivot} />;
+  } else if (view === 'cases') {
+    body = <CasesTab refreshMs={refreshMs} focusId={focusInv} onToast={notify} onOpenInvestigation={openInvestigation} />;
   } else if (view === 'investigations') {
-    body = <InvestigationsTab node={node} scope={scope} setScope={setScope} refreshMs={refreshMs} focusId={focusInv} onToast={notify} onBack={goBack} onChangeView={changeView} fleet={fleet} onPivot={openPivot} />;
+    body = <InvestigationsTab node={node} scope={scope} setScope={setScope} refreshMs={refreshMs} focusId={focusInv} onOpenCase={openCase} onToast={notify} onBack={goBack} onChangeView={changeView} fleet={fleet} onPivot={openPivot} />;
   } else if (!node) {
     body = (
       <div style={{ textAlign: 'center', padding: '48px 16px', background: '#212121', border: '1px dashed #3C3C3C', borderRadius: '6px', maxWidth: 640, margin: '40px auto' }}>
