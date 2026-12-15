@@ -41,7 +41,7 @@ if [ "$DRY_RUN" = 0 ]; then
   if command -v docker >/dev/null && [ -n "$(docker ps -q --filter 'name=^palantir-collector$' 2>/dev/null)" ]; then
     fail "the Docker collector 'palantir-collector' is running. Stop it yourself first: docker stop palantir-collector && docker update --restart=no palantir-collector"
   fi
-  if ! systemctl is-active --quiet palantir-collector && command -v ss >/dev/null && ss -H -ltn "sport = :$PORT" | grep -q .; then
+  if ! systemctl is-active --quiet palantir-collector && command -v ss >/dev/null && [ -n "$(ss -H -ltn "sport = :$PORT")" ]; then
     fail "port $PORT is in use (see: ss -ltnp 'sport = :$PORT'). Choose another with PALANTIR_COLLECTOR_PORT."
   fi
   [ -f "$ENV_FILE" ] || [ -n "$TOKEN" ] || fail "set PALANTIR_AGENT_TOKEN (it must match AGENT_AUTH_TOKEN on the master)"

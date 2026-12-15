@@ -3,6 +3,8 @@
 # Part 1 uses real throwaway processes started by this test. Parts 2 and 3 use stand-ins for
 # Docker, sudo, systemctl and the port tools, so nothing else on this machine is touched.
 set -u
+# The scripts under test read these from the environment, so a developer's own settings would change the result.
+for name in $(compgen -e | grep -E '^(PALANTIR_|AGENT_AUTH_TOKEN$|POSTGRES_|REDIS_)'); do unset "$name"; done
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 MASTER="$ROOT/scripts/Automatic-Master-Server-Setup.sh"
 HOST="$ROOT/scripts/Automatic-Host-Setup.sh"
@@ -107,7 +109,7 @@ check "by default other containers keep running" \
 
 # ── 3. the whole master script, unattended ───────────────────────────
 mkdir -p "$WORK/repo/frontend/node_modules"
-cp -r "$ROOT/scripts" "$ROOT/sql" "$ROOT/.env.example" "$WORK/repo/"
+cp -R "$ROOT/scripts" "$ROOT/sql" "$ROOT/.env.example" "$WORK/repo/"
 run_master() { PATH="$WORK/bin:$PATH" timeout 90 bash "$WORK/repo/scripts/Automatic-Master-Server-Setup.sh" < /dev/null > "$WORK/out" 2>&1; }
 
 reset_state
