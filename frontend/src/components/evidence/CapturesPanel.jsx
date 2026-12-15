@@ -10,6 +10,7 @@ import { statusTone } from '../../lib/events';
 import { SNAPSHOT_COMBINE, originLabel, runChoice, snapshotRows, snapshotStatus, snapshotTitle } from '../../lib/snapshots';
 import SnapshotList from './SnapshotList';
 import CaptureFilterEditor from './CaptureFilterEditor';
+import UploadCard from './UploadCard';
 import { Badge, Empty, ErrorLine, Spinner } from '../ui/ui';
 
 const DASH = '—';
@@ -204,6 +205,8 @@ export default function CapturesPanel({ host, data, onOpenSettings, onViewResult
       <CollectorCard host={host} onOpenSettings={onOpenSettings} onChanged={() => { evidenceState.refresh(); }} onMessage={(text) => { setMessage(text); onToast?.(text); }} onError={setError} />
       {message && <p role="status" className="ev-note">{message}</p>}
       {error && <p role="alert" className="ev-note bad">{error}</p>}
+
+      {CAN_WRITE && <UploadCard host={host} limitMb={evidenceState.data?.upload_limit_mb} onUploaded={() => { evidenceState.refresh(); runsState.refresh(); }} />}
 
       <SnapshotList rows={snapshotRows(groups, runs)} selectedRunId={selectedRun?.run_id} onSelect={onSelectRun} />
 

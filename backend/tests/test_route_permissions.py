@@ -45,6 +45,7 @@ OPERATOR = {
     ("POST", "/api/v1/investigations/{investigation_id}/evidence/{file_id}/retry"),
     ("POST", "/api/v1/investigations/{investigation_id}/snapshots/{snapshot_id}/combine"),
     ("POST", "/api/v1/nodes/{node_id}/evidence/capture"),
+    ("POST", "/api/v1/nodes/{node_id}/evidence/upload"),
     ("POST", "/api/v1/nodes/{node_id}/capture/start"),
     ("POST", "/api/v1/nodes/{node_id}/capture/stop"),
     ("POST", "/api/v1/nodes/{node_id}/containers/{container_id}/restart"),

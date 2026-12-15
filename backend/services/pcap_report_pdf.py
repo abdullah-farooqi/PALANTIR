@@ -393,11 +393,15 @@ def _evidence(story: list[Any], payload: dict[str, Any], st: dict[str, Paragraph
         _more(story, len(evidence) - len(shown), "further evidence rows (including failed or pending transfers)", st)
 
 
-def _custody(story: list[Any], st: dict[str, ParagraphStyle]) -> None:
+def _custody(story: list[Any], payload: dict[str, Any], st: dict[str, ParagraphStyle]) -> None:
     _heading(story, "5. Acquisition, handling and chain of custody", st)
+    uploads = [e for e in payload.get("evidence") or [] if e.get("uploaded_by")]
     story.append(Paragraph("Acquisition was automatic: the host collector recorded the traffic, the master downloaded the file, "
                            "recomputed its SHA-256 and compared it with the host's value (section 4). Hand-over after export is "
                            "recorded below by the people involved.", st["body"]))
+    for e in uploads:  # these files were not recorded by the collector: say who handed them over, and that nothing earlier is known
+        story.append(Paragraph(_t(f"{e.get('file_name')} was uploaded by {e['uploaded_by']} at {_stamp(e.get('uploaded_at'))}. It was recorded elsewhere: "
+                                  f"nothing is known of how it was captured or handled before that, and the SHA-256 in section 4 is the master's own."), st["body"]))
     story.append(Spacer(1, 5))
     story.append(_table([["Date / time (UTC)", "Released by", "Received by", "Purpose", "Signature"]] + [[" "] * 5] * 4,
                         [32, 34, 34, 40, 34], st, row_height=9))
@@ -564,7 +568,7 @@ def build_investigation_pdf(payload: dict[str, Any]) -> bytes:
     _case(story, payload, st)
     _timeline(story, payload, st)
     _evidence(story, payload, st)
-    _custody(story, st)
+    _custody(story, payload, st)
     _method(story, payload, st)
     _results(story, payload, st)
     _actions(story, payload, st)

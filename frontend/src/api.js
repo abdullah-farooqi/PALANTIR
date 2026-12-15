@@ -123,6 +123,22 @@ export const api = {
   getHostAnalysisRuns: (nodeId) => request(`/nodes/${nodeId}/analysis`),
   captureHostEvidence: (nodeId, historyMinutes) =>
     request(`/nodes/${nodeId}/evidence/capture${qs({ history_minutes: historyMinutes })}`, { method: 'POST' }),
+  // One file as the request body, so the browser can report progress. onProgress gets 0..1.
+  uploadHostCapture: (nodeId, file, onProgress) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${BASE}/nodes/${nodeId}/evidence/upload${qs({ filename: file.name })}`);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total); };
+    xhr.onerror = () => { reportDown(); reject(new ApiError(describeFailure(0), 0)); };
+    xhr.onload = () => {
+      let body = null;
+      try { body = JSON.parse(xhr.responseText); } catch (err) { /* the proxy's own error page */ }
+      if (xhr.status >= 200 && xhr.status < 300) { reportUp(); resolve(body); return; }
+      if (body || xhr.status < 500) reportUp(); else reportDown();
+      reject(new ApiError(describeFailure(xhr.status, readDetail(body)), xhr.status));
+    };
+    xhr.send(file);
+  }),
   getHostTimeline: (nodeId, { at, investigationId } = {}) =>
     request(`/nodes/${nodeId}/timeline${qs({ at, investigation_id: investigationId })}`),
   retryInvestigationEvidenceTransfer: (id, fileId) =>
