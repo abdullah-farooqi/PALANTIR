@@ -46,7 +46,7 @@ from services.investigations import host_workspace, request_pcap_evidence_for_in
 from services.investigations import _enqueue_pcap_transfer
 from services.timeline import build_timeline, timeline_for
 from services.pcap_report_pdf import build_investigation_pdf
-from services import connection_names, pcap_views
+from services import connection_names, geoip, pcap_views
 
 router = APIRouter(prefix="/investigations", tags=["Investigations"])
 logger = logging.getLogger(__name__)
@@ -1036,7 +1036,7 @@ async def get_analysis_connections(
         session, run_id, q=q.strip(), include_internal=include_internal, problems_only=problems_only,
         limit=limit, offset=offset,
     )
-    return {**page, "items": await connection_names.add_names(session, run_id, page["items"])}
+    return {**page, "items": geoip.annotate(await connection_names.add_names(session, run_id, page["items"]))}
 
 
 @router.get("/{investigation_id}/analysis/{run_id}/collections/{collection}")

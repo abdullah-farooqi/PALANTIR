@@ -17,5 +17,6 @@ scapy>=2.5.0,<3.0.0
 zstandard>=0.22.0
 reportlab>=4.2,<5  # investigation report PDF
 yara-python>=4.5,<5  # the operator's own YARA rules over files rebuilt from captures
+maxminddb>=2.6,<3  # reads the GeoLite2 country and network files
 regex>=2024.11.6  # time-limited patterns for the detection rules
 cryptography>=42  # reads the TLS server certificate (names, dates, key, issuer) from the capture
