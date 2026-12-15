@@ -1116,7 +1116,7 @@ async def get_investigation_analysis_collection(
         search_columns = {
             "flows": (
                 PcapFlows.src_ip, PcapFlows.dst_ip, PcapFlows.protocol,
-                PcapFlows.flow_key, cast(PcapFlows.src_port, String), cast(PcapFlows.dst_port, String),
+                PcapFlows.flow_key, PcapFlows.community_id, cast(PcapFlows.src_port, String), cast(PcapFlows.dst_port, String),
             ),
             "sessions": (
                 TcpSessions.src_ip, TcpSessions.dst_ip, TcpSessions.state,
@@ -1160,7 +1160,7 @@ async def get_investigation_analysis_collection(
 
     if collection == "flows":
         items = [{
-            "id": row.id, "flow_key": row.flow_key,
+            "id": row.id, "flow_key": row.flow_key, "community_id": row.community_id,
             "src_ip": str(row.src_ip), "dst_ip": str(row.dst_ip),
             "src_port": row.src_port, "dst_port": row.dst_port,
             "protocol": row.protocol, "packet_count": row.packet_count,
