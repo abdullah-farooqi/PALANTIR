@@ -10,6 +10,7 @@ from models.log_event import LogEvent
 from models.investigation_evidence import InvestigationEvidence
 from models.pcap_analysis import PcapAnalysisRuns, PcapArtifacts
 from core.config import settings
+from services import geoip
 from services.detection_rules import refresh_rules
 from services.threat_feeds import FEED_DIR_NAME, refresh_feeds
 from workers.pcap_pipeline import rollback_run, start_pcap_analysis
@@ -62,7 +63,7 @@ def ensure_metric_partitions(session, now: datetime, months_ahead: int = 2) -> l
 
 @celery_app.task(name="workers.maintenance_tasks.refresh_threat_feeds")
 def refresh_threat_feeds():
-    return {**refresh_feeds(), "detection_rules": refresh_rules()}
+    return {**refresh_feeds(), "detection_rules": refresh_rules(), "geoip": geoip.refresh()}
 
 
 @celery_app.task(name="workers.maintenance_tasks.create_metric_partitions")

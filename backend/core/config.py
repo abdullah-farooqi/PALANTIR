@@ -237,6 +237,8 @@ class Settings(BaseSettings):
     PCAP_ALLOWLIST_DOMAINS: str = Field(default="")
     ABUSEIPDB_API_KEY: str = Field(default="", description="Optional AbuseIPDB API key for IOC enrichment")
     OTX_API_KEY: str = Field(default="", description="Optional AlienVault OTX API key for IOC enrichment")
+    GEOIP_ACCOUNT_ID: str = Field(default="", description="Free MaxMind account id: with the key, turns on country and network lookups")
+    GEOIP_LICENSE_KEY: str = Field(default="", description="Free MaxMind license key for the GeoLite2 files")
     PCAP_ABUSEIPDB_MIN_CONFIDENCE: int = Field(
         default=75, ge=1, le=100, description="AbuseIPDB confidence at which an address counts as a threat"
     )

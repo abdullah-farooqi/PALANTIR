@@ -61,11 +61,13 @@ export default function Connections({ investigationId, runId, refreshMs, initial
               <tr key={`${row.client_ip}-${row.server_ip}-${row.server_port}-${row.protocol}`}>
                 <td style={MONO}>
                   <div>{ip(row.client_ip)}</div>
+                  {row.client_geo && <div style={{ ...DIM, overflowWrap: 'anywhere' }}>{row.client_geo}</div>}
                   <Programs list={row.client_programs} />
                 </td>
                 <td style={MONO}>
                   {row.server_names?.length > 0 && <div style={{ color: '#FFFFFF', overflowWrap: 'anywhere' }}>{row.server_names.join(', ')}</div>}
                   <div>{ip(row.server_ip)}{row.server_port != null ? `:${row.server_port}` : ''}</div>
+                  {row.server_geo && <div style={{ ...DIM, overflowWrap: 'anywhere' }}>{row.server_geo}</div>}
                   <div style={DIM}>{row.protocol.toUpperCase()} {serviceName(row.server_port)}</div>
                   <Programs list={row.server_programs} />
                 </td>
