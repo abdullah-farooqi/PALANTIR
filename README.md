@@ -273,8 +273,9 @@ docker logs -f --tail 25 palantir-celery-worker
 
 ### Running Backend Integration & Unit Tests
 ```bash
-# Test tools are not in the runtime image; install them into the running container once
-docker exec palantir-backend pip install -q -r requirements-dev.txt
+# The runtime image has no pip and no pytest. Build the test stage (the same image plus pytest) and run the API from it
+docker build --target test -t palantir-backend:test backend
+PALANTIR_BACKEND_IMAGE=palantir-backend:test docker compose up -d --no-deps --force-recreate backend
 
 # Run prioritized API contract test suite
 docker exec palantir-backend pytest -v tests/test_priority_api_contracts.py

@@ -10,7 +10,7 @@ from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import String, and_, cast, false, func, not_, or_, select
+from sqlalchemy import inspect as sa_inspect, String, and_, cast, false, func, not_, or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_session
@@ -178,14 +178,8 @@ def _serialize(row: AgentInvestigation) -> dict[str, Any]:
     summary = row.summary
     if status_value == "running" and not row.job_id:
         status_value = "failed"
-    node = None
-    try:
-        from sqlalchemy.orm import inspect as sa_inspect
-        insp = sa_inspect(row)
-        if "node" in insp.dict:
-            node = row.node
-    except Exception:
-        node = None
+    # Reading an unloaded relation would query inside async code, so only use it when the query loaded it.
+    node = row.node if "node" in sa_inspect(row).dict else None
     hostname = node.hostname if node else None
     node_ip = None
     if node and node.collector_url:
