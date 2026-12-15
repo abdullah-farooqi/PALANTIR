@@ -274,7 +274,11 @@ jobs:
         run: |
           # Ping the worker before dev requirements are installed: it proves the runtime image alone can run Celery.
           docker compose exec -T celery_worker celery -A workers.celery_app.celery_app inspect ping -t 10
-          docker compose exec -T backend sh -c 'pip install -q -r requirements-dev.txt && pytest tests/ -v'
+          # The runtime image has no pip. The test stage is the same image plus pytest: run the API from it.
+          docker build --target test -t palantir-backend:test ./backend
+          PALANTIR_BACKEND_IMAGE=palantir-backend:test docker compose up -d --no-deps --force-recreate backend
+          timeout 60s bash -c 'until curl -sf http://localhost:8000/healthz; do sleep 2; done'
+          docker compose exec -T backend pytest tests/ -v
 
       - name: Save smoke-tested images for delivery
         if: env.PUBLISH == 'true'

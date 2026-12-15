@@ -10,6 +10,7 @@ import { describeTrigger, severityTone, statusTone } from '../../lib/events';
 import { formatDateTime, formatDuration, formatRelative, formatNumber, formatBytes, scoreToPercent } from '../../lib/format';
 import { clickable } from '../../lib/a11y';
 import { caseLabel, caseTone, filterByCase } from '../../lib/cases';
+import CaseBlock from './CaseBlock';
 
 function formatMetricValue(key, val) {
   if (val === null || val === undefined) return { label: key, value: '—' };
@@ -222,7 +223,7 @@ function Evidence({ inv }) {
   );
 }
 
-export default function InvestigationsTab({ node, scope, setScope, refreshMs, focusId, onOpenCase, onToast, onBack, onChangeView, fleet, onPivot }) {
+export default function InvestigationsTab({ node, scope, setScope, refreshMs, focusId, onToast, onBack, onChangeView, fleet, onPivot }) {
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState(null);
   const [creating, setCreating] = useState(false);
@@ -514,11 +515,7 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                   {current.summary}
                 </div>
               )}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '8px 0 12px', fontSize: 12.5, color: '#FFFFFF' }}>
-                <Badge tone={caseTone(current.case_status)}>{caseLabel(current.case_status)}</Badge>
-                <span style={{ overflowWrap: 'anywhere' }}>Assigned to {current.assignee || 'nobody'}{(current.tags || []).length ? ` · ${current.tags.join(', ')}` : ''}</span>
-                {onOpenCase && <button type="button" className="btn sm" onClick={() => onOpenCase(current.id)}>Open case</button>}
-              </div>
+              <CaseBlock key={current.id} inv={current} refreshMs={refreshMs} onChanged={state.refresh} onToast={onToast} />
               <Evidence inv={current} />
 
               {current.raw_output && (

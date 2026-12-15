@@ -11,7 +11,7 @@ x-celery-worker: &celery-worker
   # run_tshark starts tshark as "nobody" (it reads untrusted captures), which needs these two and nothing else.
   # Without them the analysis still finishes but skips its protocol pass and says "results are partial".
   cap_add: [SETUID, SETGID]
-  security_opt: ["no-new-privileges:true"]  # not read_only: CI and developers pip-install test tools into the running container
+  security_opt: ["no-new-privileges:true"]  # not read_only: the pcap worker writes temp files and the test stage runs pytest here
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:

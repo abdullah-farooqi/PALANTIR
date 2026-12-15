@@ -16,4 +16,3 @@ tests/
 celerybeat-schedule*
 Dockerfile
 .dockerignore
-requirements-dev.txt

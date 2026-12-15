@@ -131,3 +131,14 @@ async def test_the_export_carries_the_case_and_the_notes_and_survives_hostile_no
     assert (bundle["investigation"]["case_status"], bundle["investigation"]["assignee"], bundle["investigation"]["tags"]) == ("closed", "Ali", ["vm-1"])
     assert [n["author"] for n in bundle["notes"]] == ["analyst"] and "Reimaged" in bundle["notes"][0]["body"]
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+
+
+@pytest.mark.asyncio
+async def test_an_investigation_names_its_own_host_in_the_list_and_in_search(monkeypatch):
+    inv_id = _investigation()
+    async with _as(monkeypatch, "read") as client:
+        listed = await _listed(client, inv_id)
+        found = next(i for i in (await client.get("/api/v1/investigations/search", params={"q": f"#{inv_id}"})).json()["items"] if i["id"] == inv_id)
+    for row in (listed, found):
+        assert row["node_hostname"].startswith("case-")
+        assert row["node_ip"] == "127.0.0.1"
