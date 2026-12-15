@@ -5,7 +5,7 @@ import { rowKeys } from '../../lib/a11y';
 import { ARTIFACT_GROUPS } from '../../lib/evidenceTabs';
 import { defang, ARTIFACT_STATUS_COLORS } from './analysisShared';
 
-export default function ArtifactsTab({ group = 'artifacts', EMPTY_HINTS, collectionItems, defangActive, emptyCollection, filter, hasMore, loadMore, loadingMore, onPivot, selectedRecord, setDefangActive, setFilter, setQuarantineModalArtifact, setSelectedRecord }) {
+export default function ArtifactsTab({ group = 'artifacts', EMPTY_HINTS, collectionItems, defangActive, emptyCollection, filter, hasMore, loadMore, loadingMore, onPin, onPivot, selectedRecord, setDefangActive, setFilter, setQuarantineModalArtifact, setSelectedRecord }) {
   return (
     <div className="analysis-records" style={{ marginTop: 14 }}>
                   {/* Segmented Protocol Bar & Defang Controls */}
@@ -170,6 +170,7 @@ export default function ArtifactsTab({ group = 'artifacts', EMPTY_HINTS, collect
                         <strong>Artifact #{selectedRecord.id}</strong>
                         <button type="button" onClick={() => setSelectedRecord(null)}>Close</button>
                       </div>
+                      {onPin && <div className="ev-actions"><button type="button" className="btn sm primary" onClick={() => onPin('artifact', selectedRecord)}>Pin to case</button></div>}
                       <pre>{JSON.stringify(selectedRecord, null, 2)}</pre>
                     </div>
                   )}

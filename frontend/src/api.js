@@ -115,6 +115,9 @@ export const api = {
   updateInvestigationCase: (id, body) => request(`/investigations/${id}/case`, { method: 'PATCH', body: JSON.stringify(body) }),
   getInvestigationNotes: (id) => request(`/investigations/${id}/comments`),
   addInvestigationNote: (id, body) => request(`/investigations/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
+  getInvestigationPins: (id) => request(`/investigations/${id}/pins`),
+  addInvestigationPin: (id, pin) => request(`/investigations/${id}/pins`, { method: 'POST', body: JSON.stringify(pin) }),
+  removeInvestigationPin: (id, pinId) => request(`/investigations/${id}/pins/${pinId}`, { method: 'DELETE' }),
   getInvestigationEvidence: (id) => request(`/investigations/${id}/evidence`),
   combineSnapshot: (id, snapshotId) => request(`/investigations/${id}/snapshots/${snapshotId}/combine`, { method: 'POST' }),
   // ---- network evidence by host ---------------------------------------------

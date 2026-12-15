@@ -24,7 +24,7 @@ const COLUMNS = [
   { key: 'mitre_technique', label: 'MITRE', value: (row) => row.mitre_technique || '' },
 ];
 
-function Detail({ row, onPivot, onClose }) {
+function Detail({ row, onPivot, onPin, onClose }) {
   const facts = Object.entries(row.details && typeof row.details === 'object' ? row.details : {}).filter(([, value]) => value !== null && value !== '' && typeof value !== 'object');
   return (
     <section className="ev-card" aria-label={`Detection details: ${detectionLabel(row.category)}`}>
@@ -45,12 +45,13 @@ function Detail({ row, onPivot, onClose }) {
       <div className="ev-actions">
         {row.src_ip && <button type="button" className="btn" onClick={() => onPivot?.(row.src_ip, 'IP')}>Pivot on {row.src_ip}</button>}
         {row.dst_ip && <button type="button" className="btn" onClick={() => onPivot?.(row.dst_ip, 'IP')}>Pivot on {row.dst_ip}</button>}
+        {onPin && <button type="button" className="btn primary" onClick={() => onPin('detection', row)}>Pin to case</button>}
       </div>
     </section>
   );
 }
 
-export default function DetectionsTab({ EMPTY_HINTS, collectionItems, collectionState, filter, hasMore, loadMore, loadingMore, onPivot, selectedRecord, setFilter, setSelectedRecord }) {
+export default function DetectionsTab({ EMPTY_HINTS, collectionItems, collectionState, filter, hasMore, loadMore, loadingMore, onPin, onPivot, selectedRecord, setFilter, setSelectedRecord }) {
   const total = collectionState?.data?.total_count;
   return (
     <div className="analysis-records" style={{ marginTop: 14 }}>
@@ -71,7 +72,7 @@ export default function DetectionsTab({ EMPTY_HINTS, collectionItems, collection
           {loadingMore ? 'Loading…' : 'Load more'}
         </button>
       )}
-      {selectedRecord && <Detail row={selectedRecord} onPivot={onPivot} onClose={() => setSelectedRecord(null)} />}
+      {selectedRecord && <Detail row={selectedRecord} onPivot={onPivot} onPin={onPin} onClose={() => setSelectedRecord(null)} />}
     </div>
   );
 }

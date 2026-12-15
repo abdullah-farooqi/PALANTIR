@@ -31,6 +31,8 @@ ANALYST = {
     ("POST", "/api/v1/views"),
     ("DELETE", "/api/v1/views/{view_id}"),
     ("POST", "/api/v1/investigations/{investigation_id}/comments"),
+    ("POST", "/api/v1/investigations/{investigation_id}/pins"),
+    ("DELETE", "/api/v1/investigations/{investigation_id}/pins/{pin_id}"),
     ("GET", "/api/v1/investigations/{investigation_id}/evidence/{file_id}/download"),
     ("GET", "/api/v1/investigations/{investigation_id}/analysis/{run_id}/artifacts/{artifact_id}/download"),
     ("GET", "/api/v1/investigations/{investigation_id}/analysis/{run_id}/sessions/{session_id}/stream"),

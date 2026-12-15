@@ -51,3 +51,17 @@ class InvestigationComment(Base):
     author = Column(String(128), nullable=True)
     body = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class InvestigationPin(Base):
+    """A finding an analyst pinned to the case. The snapshot is a copy, so re-running or purging an analysis keeps it."""
+
+    __tablename__ = "investigation_pins"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    investigation_id = Column(Integer, ForeignKey("agent_investigations.id", ondelete="CASCADE"), nullable=False)
+    kind = Column(String(16), nullable=False)
+    label = Column(String(200), nullable=False)
+    snapshot = Column(JSONB, nullable=False, default=dict)
+    author = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

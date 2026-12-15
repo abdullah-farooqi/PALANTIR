@@ -28,7 +28,7 @@ from reportlab.platypus.tableofcontents import TableOfContents
 from services.attack_reference import ATTACK
 
 MARKING = "TLP:AMBER"  # FIRST TLP 2.0: need-to-know in the receiving organisation and its clients; change before wider sharing
-MAX_ROWS = {"evidence": 30, "factors": 15, "detections": 500, "iocs": 100, "artifacts": 50, "cves": 50, "notes": 200}
+MAX_ROWS = {"evidence": 30, "factors": 15, "detections": 500, "iocs": 100, "artifacts": 50, "cves": 50, "notes": 200, "pins": 50}
 SEVERITY_COLOUR = {"critical": "#8b0000", "high": "#c0392b", "medium": "#b9770e", "low": "#1e7e34", "info": "#555555"}
 SEVERITY_RANK = {name: rank for rank, name in enumerate(SEVERITY_COLOUR)}
 NAVY = colors.HexColor("#1f2d3d")
@@ -356,6 +356,10 @@ def _case(story: list[Any], payload: dict[str, Any], st: dict[str, ParagraphStyl
         story += [Spacer(1, 6), Paragraph("Analyst notes", st["sub"]), Spacer(1, 3)]
         story.append(_table([["When", "Author", "Note"]] + [[_stamp(n.get("created_at")), n.get("author") or "unknown", n.get("body")]
                                                          for n in payload["notes"][:MAX_ROWS["notes"]]], [36, 30, 108], st))
+    if payload.get("pins"):
+        story += [Spacer(1, 6), Paragraph("Pinned evidence", st["sub"]), Spacer(1, 3)]
+        story.append(_table([["When", "Pinned by", "Kind", "Finding"]] + [[_stamp(x.get("created_at")), x.get("author") or "unknown", x.get("kind"), x.get("label")]
+                                                                         for x in payload["pins"][:MAX_ROWS["pins"]]], [36, 28, 22, 90], st))
 
 
 def _timeline(story: list[Any], payload: dict[str, Any], st: dict[str, ParagraphStyle]) -> None:

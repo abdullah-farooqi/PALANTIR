@@ -6,6 +6,7 @@ import { formatNumber, formatRelative } from '../../lib/format';
 import { CAN_WRITE } from '../../lib/role';
 import { resultLimitMessages, trimNote } from '../../lib/analysis';
 import { runChoice } from '../../lib/snapshots';
+import { pinOf } from '../../lib/cases';
 import { ARTIFACT_GROUPS, NEEDS_RUN, STAGE_FOR_TAB, TABS, TAB_FOR_STAGE, collectionFor, defaultSubs, locate, subCount, threatCount } from '../../lib/evidenceTabs';
 import { Badge, ErrorLine } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
@@ -22,6 +23,7 @@ import CveMatchesTab from '../analysis/CveMatchesTab';
 import DetectionsTab from '../analysis/DetectionsTab';
 import FlowsTab from '../analysis/FlowsTab';
 import IocsTab from '../analysis/IocsTab';
+import PinnedList from '../investigations/PinnedList';
 import AnalysisGate from './AnalysisGate';
 import PipelineStrip from './PipelineStrip';
 import CapturesPanel from './CapturesPanel';
@@ -58,6 +60,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
   const [quarantine, setQuarantine] = useState(null);
   const [defang, setDefang] = useState(true);
   const [toasts, setToasts] = useState([]);
+  const [pinned, setPinned] = useState(0);
   const panel = useRef(null);
   const tabButtons = useRef({});
 
@@ -159,6 +162,16 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
     );
   };
 
+  const pinToCase = async (kind, row) => {
+    try {
+      await api.addInvestigationPin(investigationId, pinOf(kind, row));
+      setPinned((n) => n + 1);
+      toast('Pinned to case', `Added to investigation #${investigationId}`);
+    } catch (error) {
+      toast('Could not pin', error.message, 'error');
+    }
+  };
+
   const run = selectedRun;
   const keyed = `${run?.run_id}-${view}`;
   let body;
@@ -176,6 +189,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
       EMPTY_HINTS, collectionItems: collection.items, collectionState: collection.state, detail, emptyCollection: collection.empty,
       filter: collection.filter, hasMore: collection.hasMore, loadMore: collection.loadMore, loadingMore: collection.loadingMore, onPivot,
       selectedRecord: collection.selectedRecord, setFilter: collection.setFilter, setSelectedRecord: collection.setSelectedRecord,
+      onPin: CAN_WRITE && investigationId ? pinToCase : null,
     };
     body = (
       <>
@@ -268,6 +282,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
       )}
 
       <div ref={panel} id="ev-panel" role="tabpanel" aria-labelledby={`ev-tab-${tab}`} className="ev-panel">{body}</div>
+      <PinnedList investigationId={investigationId} version={pinned} refreshMs={refreshMs} onToast={(text, isError) => toast('Pinned evidence', text, isError ? 'error' : 'success')} hideWhenEmpty />
 
       <ReRunAnalysisModal isOpen={reRunOpen} onClose={() => setReRunOpen(false)} onConfirm={() => triggerAnalysis()} isSubmitting={triggering} investigationId={investigationId} scope={detail?.scope} latestRunId={run?.run_id} />
       <ArtifactQuarantineModal
