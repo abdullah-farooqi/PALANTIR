@@ -5,6 +5,7 @@ import { CAN_WRITE } from '../../lib/role';
 import { CASE_STATUSES, caseLabel, caseTone, parseTags } from '../../lib/cases';
 import { formatDateTime } from '../../lib/format';
 import { Badge, ErrorLine } from '../ui/ui';
+import PinnedList from './PinnedList';
 
 const LABEL = { fontSize: 12, color: '#B5B5B5' };
 const BOX = { background: 'rgba(6, 12, 8, 0.6)', border: '1px solid #2A2A2A', borderRadius: 8, padding: '12px 14px', marginBottom: 12 };
@@ -84,6 +85,7 @@ export default function CaseBlock({ inv, refreshMs, onChanged, onToast }) {
           <button type="button" className="btn sm" onClick={addNote} disabled={busy || !note.trim()}>Add note</button>
         </div>
       )}
+      <PinnedList investigationId={inv.id} refreshMs={refreshMs} onToast={onToast} />
     </div>
   );
 }

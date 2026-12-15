@@ -253,6 +253,16 @@ CREATE TABLE IF NOT EXISTS investigation_comments (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_investigation_comments_investigation ON investigation_comments(investigation_id, id);
+CREATE TABLE IF NOT EXISTS investigation_pins (
+    id               BIGSERIAL PRIMARY KEY,
+    investigation_id INTEGER NOT NULL REFERENCES agent_investigations(id) ON DELETE CASCADE,
+    kind             VARCHAR(16) NOT NULL CHECK (kind IN ('detection', 'connection', 'artifact')),
+    label            VARCHAR(200) NOT NULL,
+    snapshot         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    author           VARCHAR(128),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_investigation_pins_investigation ON investigation_pins(investigation_id, id);
 ALTER TABLE agent_investigations DROP CONSTRAINT IF EXISTS ck_investigation_progress;
 ALTER TABLE agent_investigations ADD CONSTRAINT ck_investigation_progress
     CHECK (progress >= 0 AND progress <= 100);

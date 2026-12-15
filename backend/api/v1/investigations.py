@@ -21,7 +21,7 @@ from core.cursors import decode_cursor, encode_cursor
 from urllib.parse import urlparse
 from models.alert import AlertEvent
 from models.anomaly import AnomalyEvent
-from models.investigation import AgentInvestigation, InvestigationComment
+from models.investigation import AgentInvestigation, InvestigationComment, InvestigationPin
 from models.investigation_evidence import InvestigationEvidence
 from models.node import MonitoredNode
 from models.pcap_analysis import (
@@ -1853,6 +1853,9 @@ async def export_investigation_report(
     notes = (await session.execute(
         select(InvestigationComment).where(InvestigationComment.investigation_id == investigation_id).order_by(InvestigationComment.id)
     )).scalars().all()
+    pins = (await session.execute(
+        select(InvestigationPin).where(InvestigationPin.investigation_id == investigation_id).order_by(InvestigationPin.id)
+    )).scalars().all()
 
     bundle = {
         "report_type": "palantir_investigation_bundle",
@@ -1873,6 +1876,10 @@ async def export_investigation_report(
         "notes": [
             {"author": n.author, "body": n.body, "created_at": n.created_at.isoformat()}
             for n in notes
+        ],
+        "pins": [
+            {"kind": x.kind, "label": x.label, "snapshot": x.snapshot, "author": x.author, "created_at": x.created_at.isoformat()}
+            for x in pins
         ],
         "evidence_count": len(evidence),
         "flows_count": flows_count,
