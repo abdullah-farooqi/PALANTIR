@@ -1560,7 +1560,7 @@ button.fleet-stat-card { cursor: pointer; }
 .ev-drop { padding: 18px; border: 1px dashed #3C3C3C; border-radius: 8px; color: #aab3ac; font-size: 12.5px; text-align: center; cursor: pointer; }
 .ev-drop:hover, .ev-drop.over, .ev-drop:focus-visible { border-color: #2196F3; color: #FFFFFF; outline: none; }
 .ev-upload-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; }
-.ev-upload-name { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #FFFFFF; }
+.ev-upload-name { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; color: #FFFFFF; }
 .ev-upload-bar { flex: 1 1 140px; height: 8px; accent-color: #4CAF50; }
 .ev-note { margin: 8px 0 0; color: #aab3ac; font-size: 12px; line-height: 1.45; }
 .ev-note.warn { color: #FB8C00; }

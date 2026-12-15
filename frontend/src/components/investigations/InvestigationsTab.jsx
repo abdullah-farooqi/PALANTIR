@@ -4,7 +4,6 @@ import { usePolling } from '../../hooks/usePolling';
 import { Badge, Box, Chips, DataTable, Empty, ErrorLine, Spinner } from '../ui/ui';
 import NodeHeaderNav from '../layout/NodeHeaderNav';
 import PipelineLinks from '../evidence/PipelineLinks';
-import CaseBlock from './CaseBlock';
 import DeleteInvestigationModal from '../modals/DeleteInvestigationModal';
 import { CAN_WRITE } from '../../lib/role';
 import { describeTrigger, severityTone, statusTone } from '../../lib/events';
@@ -223,7 +222,7 @@ function Evidence({ inv }) {
   );
 }
 
-export default function InvestigationsTab({ node, scope, setScope, refreshMs, focusId, onToast, onBack, onChangeView, fleet, onPivot }) {
+export default function InvestigationsTab({ node, scope, setScope, refreshMs, focusId, onOpenCase, onToast, onBack, onChangeView, fleet, onPivot }) {
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState(null);
   const [creating, setCreating] = useState(false);
@@ -515,7 +514,11 @@ export default function InvestigationsTab({ node, scope, setScope, refreshMs, fo
                   {current.summary}
                 </div>
               )}
-              <CaseBlock key={current.id} inv={current} refreshMs={refreshMs} onChanged={state.refresh} onToast={onToast} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '8px 0 12px', fontSize: 12.5, color: '#FFFFFF' }}>
+                <Badge tone={caseTone(current.case_status)}>{caseLabel(current.case_status)}</Badge>
+                <span style={{ overflowWrap: 'anywhere' }}>Assigned to {current.assignee || 'nobody'}{(current.tags || []).length ? ` · ${current.tags.join(', ')}` : ''}</span>
+                {onOpenCase && <button type="button" className="btn sm" onClick={() => onOpenCase(current.id)}>Open case</button>}
+              </div>
               <Evidence inv={current} />
 
               {current.raw_output && (
