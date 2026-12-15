@@ -15,6 +15,7 @@ from models.log_event import LogEvent
 from models.metric import MetricSnapshot
 from models.node import MonitoredNode
 from models.threshold import SystemAlertThreshold
+from services import log_rules
 from services.investigations import enqueue_investigation_async, repeated_alert, request_pcap_evidence_for_alert
 
 logger = logging.getLogger(__name__)
@@ -569,6 +570,7 @@ class MetricsService:
 
     async def _collect_logs(self, node_id: int, session) -> None:
         assert self.collector is not None
+        fresh: List[str] = []  # messages stored for the first time in this poll
         try:
             newest = (await _maybe_await(
                 session.execute(select(func.max(LogEvent.event_at)).where(LogEvent.node_id == node_id))
@@ -601,12 +603,35 @@ class MetricsService:
                     }
                     statement = pg_insert(LogEvent).values(**values).on_conflict_do_nothing(
                         constraint="uq_log_events_node_event"
-                    )
-                    await _maybe_await(session.execute(statement))
+                    ).returning(LogEvent.message)
+                    fresh.extend(row[0] for row in await _maybe_await(session.execute(statement)))
                 except (KeyError, TypeError, ValueError) as exc:
                     logger.debug("Skipping malformed host log event from node %s: %s", node_id, exc)
         except Exception as exc:
             logger.info("Host log collection unavailable for node %s: %s", node_id, exc)
+        try:
+            await self._log_alerts(node_id, session, fresh)
+        except Exception as exc:  # a failing rule must not cost the logs already stored
+            logger.warning("Log rules failed for node %s: %s", node_id, exc)
+
+    async def _log_alerts(self, node_id: int, session, fresh: List[str]) -> None:
+        """Raise an alert for each rule the new lines matched; clear the ones whose rule has been quiet for an hour."""
+        now = datetime.now(timezone.utc)
+        for rule in log_rules.RULES:
+            hits = sum(1 for message in fresh if rule in log_rules.matching(message))
+            last = (await _maybe_await(session.execute(
+                select(AlertEvent).where(AlertEvent.node_id == node_id, AlertEvent.alert_name == rule.alert_name,
+                                         AlertEvent.chart == log_rules.CHART)
+                .order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc()).limit(1)))).scalar_one_or_none()
+            if hits:
+                event = AlertEvent(node_id=node_id, alert_name=rule.alert_name, chart=log_rules.CHART, status=rule.severity,
+                                   value=float(hits), units="log lines", triggered_agent=False, received_at=now)
+                session.add(event)
+                await _maybe_await(session.flush())
+                await self._investigate(session, node_id, event)
+            elif last is not None and last.status != "CLEAR" and (now - last.received_at).total_seconds() > log_rules.QUIET_SECONDS:
+                session.add(AlertEvent(node_id=node_id, alert_name=rule.alert_name, chart=log_rules.CHART, status="CLEAR",
+                                       triggered_agent=False, received_at=now))
 
     async def _evaluate_alerts(self, node_id: int, session, values: Dict[str, Optional[float]]) -> None:
         """Compare collected values with the stored thresholds and record one event per change of level."""
@@ -643,19 +668,23 @@ class MetricsService:
             await _maybe_await(session.flush())
             if new_status not in {"WARNING", "CRITICAL"}:
                 continue
-            try:
-                earlier = await repeated_alert(session, event)
-                if earlier is not None:
-                    # The same episode: the open investigation and its capture already cover it.
-                    event.investigation_id = earlier.investigation_id
-                    continue
-                investigation, dispatched = await enqueue_investigation_async(
-                    session, node_id=node_id, trigger_type="alert", trigger_id=event.id,
+            await self._investigate(session, node_id, event)
+
+    async def _investigate(self, session, node_id: int, event: AlertEvent) -> None:
+        """Open an investigation, and ask the host for the traffic around it, unless this alert's episode already has one."""
+        try:
+            earlier = await repeated_alert(session, event)
+            if earlier is not None:
+                # The same episode: the open investigation and its capture already cover it.
+                event.investigation_id = earlier.investigation_id
+                return
+            investigation, dispatched = await enqueue_investigation_async(
+                session, node_id=node_id, trigger_type="alert", trigger_id=event.id,
+            )
+            if dispatched:
+                await request_pcap_evidence_for_alert(
+                    session, event_id=event.id, node_id=node_id, investigation_id=investigation.id,
                 )
-                if dispatched:
-                    await request_pcap_evidence_for_alert(
-                        session, event_id=event.id, node_id=node_id, investigation_id=investigation.id,
-                    )
-            except Exception as inv_exc:
-                logger.warning("Could not auto-enqueue investigation for native alert %s: %s", event.id, inv_exc)
+        except Exception as inv_exc:
+            logger.warning("Could not auto-enqueue investigation for native alert %s: %s", event.id, inv_exc)
 
