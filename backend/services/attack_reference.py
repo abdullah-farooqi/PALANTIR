@@ -10,6 +10,8 @@ ATTACK: dict[str, tuple[str, str, str]] = {
               "Change the passwords that crossed the network unencrypted and move those services to TLS or SSH."),
     "T1046": ("Network Service Discovery", "Discovery",
               "Identify the scanning host. If it is not an approved scanner, isolate it and close unneeded ports."),
+    "T1070.002": ("Indicator Removal: Clear Linux or Mac System Logs", "Defense Evasion",
+                  "Find who ran the command and why, restore the logs from backup or a log server, and ship host logs off the machine."),
     "T1071": ("Application Layer Protocol", "Command and Control",
               "Identify the process behind the connection and block the destination if it is not expected."),
     "T1071.004": ("Application Layer Protocol: DNS", "Command and Control",
@@ -34,6 +36,8 @@ ATTACK: dict[str, tuple[str, str, str]] = {
                   "Locate the unapproved DHCP server and enable DHCP snooping on the switch."),
     "T1558.003": ("Kerberoasting", "Credential Access",
                   "Give the service accounts long random passwords and require AES encryption for their tickets."),
+    "T1562.001": ("Impair Defenses: Disable or Modify Tools", "Defense Evasion",
+                  "Treat the host as suspect: find who stopped the logging service, restart it and review what happened while it was off."),
     "T1573": ("Encrypted Channel", "Command and Control",
               "Isolate the host that connected, block the listed server and search other hosts for the same certificate."),
 }

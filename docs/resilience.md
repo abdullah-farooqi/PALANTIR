@@ -85,6 +85,10 @@ It needs `python3`, `python3-venv` and `tcpdump`, and runs as root because it re
 
 Docker alternative: `bash scripts/Automatic-Host-Setup.sh`, without sudo (uses a rootless Docker socket when one exists). Run one or the other, not both.
 
+### Log tampering alerts
+
+The master reads each host's journal and raises an alert, with an investigation and a capture, when a line shows someone covering their tracks through `sudo`: clearing the journal (`journalctl --vacuum-*`, warning), stopping or disabling a logging service such as journald, rsyslog or auditd (critical), or deleting files under `/var/log` (warning). The alert names the ATT&CK technique and clears by itself after an hour without a new match. It only sees what reaches the journal, which is what sudo and systemd log: a root shell that skips sudo leaves no line, and catching that needs auditd on the host. The rules are the `RULES` table in `backend/services/log_rules.py`.
+
 ## 3. Changing IP addresses
 
 **Heartbeat (built in).** The collector reports its address every minute.
