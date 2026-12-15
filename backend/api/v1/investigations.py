@@ -21,7 +21,7 @@ from core.cursors import decode_cursor, encode_cursor
 from urllib.parse import urlparse
 from models.alert import AlertEvent
 from models.anomaly import AnomalyEvent
-from models.investigation import AgentInvestigation
+from models.investigation import AgentInvestigation, InvestigationComment
 from models.investigation_evidence import InvestigationEvidence
 from models.node import MonitoredNode
 from models.pcap_analysis import (
@@ -87,6 +87,9 @@ class InvestigationResponse(BaseModel):
     summary: Optional[str] = None
     raw_output: Optional[Any] = None
     evidence_count: int = 0
+    case_status: str = "new"
+    assignee: Optional[str] = None
+    tags: List[str] = []
 
 
 class InvestigationEvidenceItem(BaseModel):
@@ -209,6 +212,9 @@ def _serialize(row: AgentInvestigation) -> dict[str, Any]:
         "error_message": row.error_message,
         "summary": summary,
         "raw_output": row.raw_output,
+        "case_status": row.case_status,
+        "assignee": row.assignee,
+        "tags": row.tags or [],
     }
 
 async def _serialize_with_evidence_counts(
@@ -1835,6 +1841,10 @@ async def export_investigation_report(
             "objects": stix_objects,
         }
 
+    notes = (await session.execute(
+        select(InvestigationComment).where(InvestigationComment.investigation_id == investigation_id).order_by(InvestigationComment.id)
+    )).scalars().all()
+
     bundle = {
         "report_type": "palantir_investigation_bundle",
         "exported_at": now_iso,
@@ -1847,7 +1857,14 @@ async def export_investigation_report(
             "started_at": inv.started_at.isoformat() if inv.started_at else None,
             "completed_at": inv.completed_at.isoformat() if inv.completed_at else None,
             "summary": inv.summary,
+            "case_status": inv.case_status,
+            "assignee": inv.assignee,
+            "tags": inv.tags or [],
         },
+        "notes": [
+            {"author": n.author, "body": n.body, "created_at": n.created_at.isoformat()}
+            for n in notes
+        ],
         "evidence_count": len(evidence),
         "flows_count": flows_count,
         "iocs_count": len(iocs),

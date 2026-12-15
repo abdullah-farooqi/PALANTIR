@@ -111,6 +111,10 @@ export const api = {
       body: JSON.stringify({ node_id: nodeId, trigger_type: triggerType, trigger_id: triggerId }),
     }),
   deleteInvestigation: (id) => request(`/investigations/${id}`, { method: 'DELETE' }),
+  // body: any of case_status (new|in_progress|closed), assignee (null clears it), tags (list)
+  updateInvestigationCase: (id, body) => request(`/investigations/${id}/case`, { method: 'PATCH', body: JSON.stringify(body) }),
+  getInvestigationNotes: (id) => request(`/investigations/${id}/comments`),
+  addInvestigationNote: (id, body) => request(`/investigations/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
   getInvestigationEvidence: (id) => request(`/investigations/${id}/evidence`),
   combineSnapshot: (id, snapshotId) => request(`/investigations/${id}/snapshots/${snapshotId}/combine`, { method: 'POST' }),
   // ---- network evidence by host ---------------------------------------------

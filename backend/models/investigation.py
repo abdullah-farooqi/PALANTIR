@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, Integer, String, Text, DateTime, ForeignKey, CheckConstraint
+from sqlalchemy import BigInteger, Boolean, Column, Integer, String, Text, DateTime, ForeignKey, CheckConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from .base import Base
@@ -28,8 +28,26 @@ class AgentInvestigation(Base):
     # The one internal record per host that holds captures taken by hand; never shown as an investigation.
     is_workspace = Column(Boolean, nullable=False, default=False, server_default="false")
 
+    # Who is working it and where it stands. The analysts' notes live in investigation_comments.
+    case_status = Column(String(16), nullable=False, default="new", server_default="new")
+    assignee = Column(String(64), nullable=True)
+    tags = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+
     __table_args__ = (
         CheckConstraint("progress >= 0 AND progress <= 100", name="ck_investigation_progress"),
+        CheckConstraint("case_status IN ('new', 'in_progress', 'closed')", name="ck_investigation_case_status"),
     )
 
     node = relationship("MonitoredNode", back_populates="investigations")
+
+
+class InvestigationComment(Base):
+    """One note an analyst wrote on an investigation. Notes are never edited."""
+
+    __tablename__ = "investigation_comments"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    investigation_id = Column(Integer, ForeignKey("agent_investigations.id", ondelete="CASCADE"), nullable=False)
+    author = Column(String(128), nullable=True)
+    body = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
