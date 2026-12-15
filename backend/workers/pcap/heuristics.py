@@ -16,6 +16,8 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 
 from models.pcap_analysis import PcapArtifacts, PcapCveMatches, PcapDetections, PcapFlows, PcapIocs, TcpSessions
+from core.storage import get_storage_backend
+from services import yara_rules
 from services.detection_rules import load_rules
 from services.pcap_views import internal_traffic
 from workers.pcap import certs
@@ -69,7 +71,8 @@ _TABS = {"syn_flood": "sessions", "port_scan": "sessions", "datagram_flood": "co
          "smb_auth_failures": "artifacts", "lateral_movement": "artifacts", "admin_share_access": "artifacts", "kerberoasting": "artifacts",
          "kerberos_failures": "artifacts", "expired_certificate": "artifacts", "self_signed_certificate": "artifacts",
          "certificate_name_mismatch": "artifacts", "weak_certificate": "artifacts", "known_bad_tls_fingerprint": "artifacts",
-         "known_bad_certificate": "artifacts", "known_bad_domain": "iocs", "rule_match": "detections"}
+         "known_bad_certificate": "artifacts", "known_bad_domain": "iocs", "rule_match": "detections",
+         "yara_match": "artifacts"}
 
 
 MAX_RULE_ALERTS, MAX_NAME_RECORDS = 200, 100_000
@@ -362,6 +365,42 @@ def _rule_detections(session: Any, run_id: str, add: Any) -> None:
             f"the {MAX_RULE_ALERTS} most severe are shown", kind="signature_alert")
 
 
+def _yara_detections(session: Any, run_id: str, add: Any) -> None:
+    """Run the operator's YARA rules over the rebuilt files: one finding per rule and file, however often it was fetched."""
+    if not yara_rules.has_rules():
+        return
+    storage, seen, hits = get_storage_backend(), set(), {}
+    files = session.execute(select(PcapArtifacts).where(
+        PcapArtifacts.run_id == run_id, PcapArtifacts.storage_key.is_not(None), PcapArtifacts.size_bytes > 0,
+    ).order_by(PcapArtifacts.id)).scalars().all()
+    unique = []
+    for artifact in files:
+        if (artifact.sha256 or artifact.id) not in seen:
+            seen.add(artifact.sha256 or artifact.id)
+            unique.append(artifact)
+    failed = 0
+    for artifact in unique[:yara_rules.MAX_FILES]:
+        try:
+            matches = yara_rules.scan(storage.read_artifact(artifact.storage_key))
+        except Exception:  # a file that is gone or a rule that timed out must not stop the rest
+            failed += 1
+            continue
+        for match in matches:
+            hits.setdefault((match.rule, artifact.sha256 or str(artifact.id)), (match, artifact))
+    for (rule, _file), (match, artifact) in list(hits.items())[:MAX_RULE_ALERTS]:
+        what = str(match.meta.get("description") or rule)
+        add("yara_match", yara_rules.severity_of(match), f"YARA rule {rule} matched {artifact.filename or 'a recovered file'}: {what}",
+            kind="signature_alert", confidence="medium", signature_id=rule[:64], signature=what[:512],
+            flow_id=artifact.flow_id, session_id=artifact.session_id,
+            details={"rule": rule, "sha256": artifact.sha256, "file": artifact.filename, "tags": list(match.tags),
+                     "namespace": match.namespace})
+    if len(unique) > yara_rules.MAX_FILES:
+        add("yara_match", "info", f"{len(unique) - yara_rules.MAX_FILES:,} more files were not scanned with YARA; "
+            f"the first {yara_rules.MAX_FILES} were", kind="signature_alert")
+    if failed:
+        add("yara_match", "info", f"{failed:,} file(s) could not be scanned with YARA (missing or too slow to scan)", kind="signature_alert")
+
+
 def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: Any,
                     intel_hits: list[PcapIocs]) -> list[PcapDetections]:
     found: list[PcapDetections] = []
@@ -586,4 +625,5 @@ def find_detections(session: Any, run_id: str, evidence_id: int, own_traffic: An
                 kind="signature_alert", confidence="medium", details={"address": ioc.ioc_value})
 
     _rule_detections(session, run_id, add)
+    _yara_detections(session, run_id, add)
     return sorted(found, key=lambda d: (floor(d.severity), d.severity != "info"), reverse=True)

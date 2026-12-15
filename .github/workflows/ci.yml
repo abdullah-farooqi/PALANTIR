@@ -244,7 +244,7 @@ jobs:
             -e REDIS_URL=redis://127.0.0.1:6379/0 -e PALANTIR_API_READ_TOKEN \
             -e PALANTIR_API_ADMIN_TOKEN -e PALANTIR_API_ENROLL_TOKEN -e AGENT_AUTH_TOKEN \
             abdullahahmadfarooqi/palantir-backend:latest \
-            python -c "import main, shutil, workers.celery_app, workers.pcap_tasks, workers.reconcile; assert shutil.which('tshark'), 'tshark is missing from the image'"
+            python -c "import main, shutil, yara, workers.celery_app, workers.pcap_tasks, workers.reconcile; assert shutil.which('tshark'), 'tshark is missing from the image'"
 
       - name: Start Docker Stack in Background
         run: docker compose up -d

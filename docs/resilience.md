@@ -128,6 +128,9 @@ These need no key and keep working when the services above are off or failing. T
 
 **Blocklists.** Downloaded at most once a day, matched on your server; no capture data is sent. They cover IP addresses only, not domains or files. Credit: Spamhaus DROP (c) The Spamhaus Project, free to use with credit, keeping its notice with the data (<https://www.spamhaus.org/drop/terms/>). The raw files, including notices, are kept in `<evidence volume>/.threat-feeds/`. FireHOL combines third-party lists whose licences are not all stated; check them before commercial use. FireHOL includes private ranges, so only public addresses are matched. A listing is a reason to investigate, not proof of compromise. `PCAP_THREAT_FEEDS_ENABLED=0` stops all downloads.
 
+### Your own YARA rules
+No YARA rules are shipped. Put your `.yar` or `.yara` files in the `yara` folder inside the evidence store's `.threat-feeds` folder (for example `/var/lib/palantir-evidence/.threat-feeds/yara/`). They are read again whenever a file changes, with no restart. After each analysis the files rebuilt from the capture are scanned, up to 200 files per run and 10 seconds per file. A match becomes a detection named after the rule, shown on the file in the Artifacts tab. Give a rule `meta: severity = "critical"` (or `high`, `medium`, `low`, `info`) to set how it counts; the default is `high`. A rule file that does not compile is skipped and named in the analysis' threat intelligence sources. `include` lines in a rule are not followed.
+
 ### Other free tools
 | Tool | State | If it fails or is missing |
 |---|---|---|

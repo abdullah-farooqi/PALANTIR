@@ -578,6 +578,19 @@ async def download_pcap_evidence(
     )
 
 
+async def _add_yara_rules(session: AsyncSession, run_id: str, items: list[dict[str, Any]]) -> None:
+    """Name the YARA rules that matched each listed file, so the Artifacts tab can say so."""
+    digests = {item["sha256"] for item in items if item["sha256"]}
+    found: dict[str, list[str]] = {}
+    if digests:
+        sha = PcapDetections.details["sha256"].astext
+        for digest, rule in (await session.execute(select(sha, PcapDetections.signature_id).where(
+                PcapDetections.run_id == run_id, PcapDetections.category == "yara_match", sha.in_(digests)))).all():
+            found.setdefault(digest, []).append(rule)
+    for item in items:
+        item["yara_rules"] = found.get(item["sha256"], [])
+
+
 def _serialize_artifact(row: PcapArtifacts) -> dict[str, Any]:
     metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
     return {
@@ -1181,6 +1194,7 @@ async def get_investigation_analysis_collection(
         } for row in page]
     elif collection == "artifacts":
         items = [_serialize_artifact(row) for row in page]
+        await _add_yara_rules(session, run_id, items)
     elif collection == "iocs":
         items = [{
             "id": row.id, "ioc_type": row.ioc_type, "ioc_value": row.ioc_value,
