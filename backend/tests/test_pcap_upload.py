@@ -31,7 +31,7 @@ def _host() -> int:
 
 
 def _as(monkeypatch, role: str) -> AsyncClient:
-    token = role[0] * 40
+    token = f"{role}-token-".ljust(40, "x")  # distinct per role, or the server refuses them all
     monkeypatch.setattr(settings, f"PALANTIR_API_{role.upper()}_TOKEN", token)
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {token}"})
 

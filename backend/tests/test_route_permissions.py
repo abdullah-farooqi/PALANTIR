@@ -28,6 +28,8 @@ READ_WRITES = {("POST", "/api/v1/copilot/query")}
 # and the case work an analyst does on an investigation: its status, owner, tags and notes.
 ANALYST = {
     ("PATCH", "/api/v1/investigations/{investigation_id}/case"),
+    ("POST", "/api/v1/views"),
+    ("DELETE", "/api/v1/views/{view_id}"),
     ("POST", "/api/v1/investigations/{investigation_id}/comments"),
     ("GET", "/api/v1/investigations/{investigation_id}/evidence/{file_id}/download"),
     ("GET", "/api/v1/investigations/{investigation_id}/analysis/{run_id}/artifacts/{artifact_id}/download"),

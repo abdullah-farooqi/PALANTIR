@@ -641,6 +641,18 @@ CREATE INDEX IF NOT EXISTS idx_pcap_artifacts_sha256 ON pcap_artifacts(sha256) W
 CREATE INDEX IF NOT EXISTS idx_pcap_artifacts_storage_prefix ON pcap_artifacts(storage_prefix) WHERE storage_prefix IS NOT NULL;
 
 
+-- Saved filter views of the analysis tables
+CREATE TABLE IF NOT EXISTS saved_views (
+    id         SERIAL PRIMARY KEY,
+    owner      VARCHAR(128) NOT NULL,
+    name       VARCHAR(64) NOT NULL,
+    tab        VARCHAR(32) NOT NULL,
+    filters    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    shared     BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_saved_views_owner_tab_name ON saved_views(owner, tab, name);
+
 -- PCAP IOC Allowlist
 CREATE TABLE IF NOT EXISTS pcap_ioc_allowlist (
     id                  SERIAL PRIMARY KEY,

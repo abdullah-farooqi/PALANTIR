@@ -4,7 +4,7 @@ import { usePolling } from '../../hooks/usePolling';
 import { formatBytes, formatNumber, formatTime } from '../../lib/format';
 import { formatSpan, serviceName } from '../../lib/analysis';
 import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
-import { LocalTrafficToggle, Pager, SearchBox } from './tableControls';
+import { LocalTrafficToggle, Pager, SearchBox, ViewsMenu } from './tableControls';
 
 const LIMIT = 100;
 const MONO = { fontFamily: "'JetBrains Mono', monospace" };
@@ -39,7 +39,9 @@ export default function Connections({ investigationId, runId, refreshMs, initial
   return (
     <div className="analysis-records" style={{ marginTop: 14 }}>
       <div className="analysis-filter-row">
-        <SearchBox initial={query} label="Search IP address, port or protocol" onSearch={reset(setQuery)} />
+        <SearchBox key={query} initial={query} label="Search IP address, port or protocol" onSearch={reset(setQuery)} />
+        <ViewsMenu tab="connections" filters={{ q: query, problems_only: problemsOnly, include_internal: showLocal }}
+          onApply={(f) => { setQuery(String(f.q ?? '')); setProblemsOnly(Boolean(f.problems_only)); setShowLocal(Boolean(f.include_internal)); setOffset(0); }} />
         <Chips options={[{ value: false, label: 'All connections' }, { value: true, label: 'With problems' }]} value={problemsOnly} onChange={reset(setProblemsOnly)} />
         <LocalTrafficToggle show={showLocal} hidden={data?.hidden_internal_flows} noun="flows" onChange={reset(setShowLocal)} />
         <span className="analysis-record-count">{formatNumber(data?.total, 0)} groups</span>

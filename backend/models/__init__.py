@@ -4,6 +4,7 @@ from .metric import MetricSnapshot
 from .anomaly import AnomalyEvent
 from .alert import AlertEvent
 from .investigation import AgentInvestigation, InvestigationComment
+from .saved_view import SavedView
 from .investigation_evidence import InvestigationEvidence
 from .log_event import LogEvent
 from .category_status import CategoryCollectionStatus
@@ -31,6 +32,7 @@ __all__ = [
     "AlertEvent",
     "AgentInvestigation",
     "InvestigationComment",
+    "SavedView",
     "InvestigationEvidence",
     "LogEvent",
     "CategoryCollectionStatus",
