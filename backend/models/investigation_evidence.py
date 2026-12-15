@@ -58,6 +58,8 @@ class InvestigationEvidence(Base):
     capture_trim = Column(JSONB(none_as_null=True), nullable=True)
     # Packets tcpdump reported the host's kernel dropped while recording this file: the capture is incomplete.
     capture_dropped_packets = Column(Integer, nullable=True)
+    # Set when an operator uploaded the file instead of a host collector sending it: who did.
+    uploaded_by = Column(String(128), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("investigation_id", "collector_file_id", name="uq_inv_evidence_collector_file"),

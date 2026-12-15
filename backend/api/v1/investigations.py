@@ -413,6 +413,7 @@ async def _evidence_items(session: AsyncSession, condition) -> list[dict[str, An
             "snapshot_files": parts_per_snapshot.get(row.capture_snapshot_id, 1) if row.capture_snapshot_id else 1,
             "file_id": row.id,
             "evidence_type": row.evidence_type,
+            "uploaded_by": row.uploaded_by,
             "collector_file_id": row.collector_file_id,
             "filename": _safe_evidence_filename(row.file_name),
             "size_bytes": row.size_bytes,
@@ -1267,7 +1268,7 @@ async def trigger_pcap_analysis_endpoint(
 
     if (
         ev.status != "complete"
-        or ev.evidence_type not in ("pcap_collection", "pcap_snapshot")
+        or ev.evidence_type not in ("pcap_collection", "pcap_snapshot", "pcap_upload")
         or not _evidence_download_available(ev)
     ):
         raise HTTPException(
@@ -1888,7 +1889,7 @@ async def export_investigation_report(
              "capture_started_at": e.capture_started_at.isoformat() if e.capture_started_at else None,
              "capture_finished_at": e.capture_finished_at.isoformat() if e.capture_finished_at else None,
              "uploaded_at": e.uploaded_at.isoformat() if e.uploaded_at else None, "capture_interface": e.capture_interface,
-             "snaplen": e.snaplen, "dropped_packets": e.capture_dropped_packets, "status": e.status}
+             "snaplen": e.snaplen, "dropped_packets": e.capture_dropped_packets, "status": e.status, "uploaded_by": e.uploaded_by}
             for e in evidence
         ],
         "detections": [
@@ -1945,7 +1946,8 @@ async def list_host_evidence(
     _role: None = Depends(require_read),
 ) -> dict[str, Any]:
     await _host_or_404(session, node_id)
-    return {"schema_version": 1, "node_id": node_id, "items": await _evidence_items(session, InvestigationEvidence.node_id == node_id)}
+    return {"schema_version": 1, "node_id": node_id, "upload_limit_mb": settings.PCAP_MAX_UPLOAD_MB,
+            "items": await _evidence_items(session, InvestigationEvidence.node_id == node_id)}
 
 
 @host_router.get("/{node_id}/analysis")
