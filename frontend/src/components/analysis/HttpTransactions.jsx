@@ -5,7 +5,7 @@ import { usePolling } from '../../hooks/usePolling';
 import { formatBytes, formatTime } from '../../lib/format';
 import { serviceName } from '../../lib/analysis';
 import { Badge, Chips, Empty, ErrorLine, Spinner } from '../ui/ui';
-import { LocalTrafficToggle, Pager, SearchBox } from './tableControls';
+import { LocalTrafficToggle, Pager, SearchBox, ViewsMenu } from './tableControls';
 import { rowKeys } from '../../lib/a11y';
 import { defang } from './analysisShared';
 
@@ -107,7 +107,9 @@ export default function HttpTransactions({ investigationId, runId, refreshMs, in
   return (
     <div className="analysis-records" style={{ marginTop: 14 }}>
       <div className="analysis-filter-row">
-        <SearchBox initial={query} label="Search URL, status, IP, file name or hash" onSearch={reset(setQuery)} />
+        <SearchBox key={query} initial={query} label="Search URL, status, IP, file name or hash" onSearch={reset(setQuery)} />
+        <ViewsMenu tab="http" filters={{ view, q: query, include_internal: showLocal }}
+          onApply={(f) => { setView(VIEWS.some(([value]) => value === f.view) ? f.view : 'all'); setQuery(String(f.q ?? '')); setShowLocal(Boolean(f.include_internal)); setOffset(0); setOpenId(null); }} />
         <Chips options={VIEWS.map(([value, label]) => ({ value, label: `${label}${data ? ` ${data.counts[value]}` : ''}` }))} value={view} onChange={reset(setView)} />
         <LocalTrafficToggle show={showLocal} hidden={data?.hidden_internal} noun="requests" onChange={reset(setShowLocal)} />
         {setDefangActive && (

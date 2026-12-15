@@ -139,6 +139,10 @@ export const api = {
     };
     xhr.send(file);
   }),
+  // Saved filter views of an analysis table. filters: small object of strings, numbers or booleans.
+  listViews: (tab) => request(`/views${qs({ tab })}`),
+  saveView: (view) => request('/views', { method: 'POST', body: JSON.stringify(view) }),
+  deleteView: (id) => request(`/views/${id}`, { method: 'DELETE' }),
   getHostTimeline: (nodeId, { at, investigationId } = {}) =>
     request(`/nodes/${nodeId}/timeline${qs({ at, investigation_id: investigationId })}`),
   retryInvestigationEvidenceTransfer: (id, fileId) =>
