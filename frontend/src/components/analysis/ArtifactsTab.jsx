@@ -1,6 +1,6 @@
 import { formatBytes } from '../../lib/format';
 import { artifactEmptyHint, artifactLabel, artifactStatus } from '../../lib/analysis';
-import { Empty } from '../ui/ui';
+import { Badge, Empty } from '../ui/ui';
 import { rowKeys } from '../../lib/a11y';
 import { ARTIFACT_GROUPS } from '../../lib/evidenceTabs';
 import { defang, ARTIFACT_STATUS_COLORS } from './analysisShared';
@@ -96,6 +96,7 @@ export default function ArtifactsTab({ group = 'artifacts', EMPTY_HINTS, collect
                               <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={rawName}>
                                 <span style={{ color: isFile ? '#2196F3' : '#FFFFFF', fontWeight: isFile ? 600 : 400 }}>{defangActive && !isFile ? defang(rawName) : rawName}</span>
                                 {art.metadata?.direction === 'upload' && <span style={{ color: '#B5B5B5', fontSize: 12, marginLeft: 6 }}>uploaded</span>}
+                                {(art.yara_rules || []).length > 0 && <Badge tone="red" title="Matched a YARA rule you loaded">YARA: {art.yara_rules.join(', ')}</Badge>}
                               </td>
                               <td>
                                 <div>{art.detected_type || '—'}</div>

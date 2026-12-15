@@ -28,7 +28,7 @@ from models.pcap_analysis import (
     PcapThreatIntelCache,
 )
 from services.pcap_views import host_name, sent_hashes
-from services import detection_rules
+from services import detection_rules, yara_rules
 from services.threat_feeds import load_feeds, load_indicators, match_address, match_domain, match_file, source_records
 from workers.celery_app import celery_app
 from workers.pcap.artifacts import _clean
@@ -472,7 +472,7 @@ def pcap_analysis_enrich_iocs(
         {"name": _PROVIDER_NAMES[name], "covers": _PROVIDER_COVERS[name]} for name, key in (("abuseipdb", abuse_key), ("otx", otx_key)) if key
     ]
     rules = detection_rules.source_record()
-    _record_intel_sources(run_id, sources + ([rules] if rules else []))
+    _record_intel_sources(run_id, sources + ([rules] if rules else []) + ([yara_rules.source_record()] if yara_rules.has_rules() else []))
     if not abuse_key and not otx_key:
         return {
             "run_id": run_id,
