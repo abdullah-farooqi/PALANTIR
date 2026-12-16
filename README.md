@@ -511,6 +511,7 @@ PALANTIR/
 │   ├── tests/              # UI logic tests (npm test)
 │   ├── package.json        # Frontend npm dependencies
 │   └── vite.config.js      # Vite build and proxy configuration
+├── ml/                     # Offline model training (see ml/README.md); not in any image
 ├── scripts/                # Deployment and operations automation
 │   ├── Automatic-Master-Server-Setup.sh        # One-click Master server deployment
 │   ├── Automatic-Host-Setup.sh                 # One-click Target Host deployment

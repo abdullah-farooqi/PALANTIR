@@ -125,6 +125,9 @@ jobs:
         run: |
           pytest -v
 
+      - name: Test the model training workspace
+        run: python -m pytest ml/tests -v
+
   agent-tests:
     name: Host Collector Tests
     runs-on: ubuntu-latest
