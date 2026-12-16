@@ -59,6 +59,14 @@ graphify-out/
 *.pcapng
 *.pcap.zst
 *.pcap.gz
+*.pcap.bz2
+*.binetflow
+
+# Training data and models (ml/): derived from captures, and this repository is public
+/ml/data/
+*.parquet
+*.onnx
+
 *.sql.gz
 *.dump
 *.bak
