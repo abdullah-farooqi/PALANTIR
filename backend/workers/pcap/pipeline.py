@@ -37,12 +37,13 @@ from models.pcap_analysis import (
     TcpSessions,
 )
 from workers.celery_app import celery_app
-from workers.pcap import certs, dissect, limits
-from workers.pcap.artifacts import _ArtifactCollector, _HTTP_STARTS, _iter_dns_tcp_messages
-from workers.pcap.capture import ENGINE_NAME, _CopyFilter, _LINK_TYPES, iter_capture_packets, normalize_flow_key, open_decompressed_pcap, read_capture_header
+from workers.pcap import certs, dissect
+from workers.pcap.artifacts import _ArtifactCollector, _iter_dns_tcp_messages
+from workers.pcap.capture import ENGINE_NAME, _LINK_TYPES, normalize_flow_key, open_decompressed_pcap, read_capture_header
 from workers.pcap.common import _evidence_path, _heartbeat, _pipeline_step, _select_run, _task_ids
 from workers.pcap.detections import CVE_SIGNATURES, pcap_analysis_enrich_iocs, pcap_analysis_extract_iocs, pcap_analysis_match_cve
-from workers.pcap.flows import TCPStreamReassembler, _ByteBudget, _add_in_batches, _new_flow, _reverse_flow, _sender_is_initiator, _session_row
+from workers.pcap.extract import extract_capture, flow_columns
+from workers.pcap.flows import _add_in_batches, _session_row
 from workers.pcap.limits import _HEARTBEAT_SECONDS
 
 # shortcut: a fixed budget for the extra tshark pass, not tied to the task's remaining time; revisit if captures near the upload cap time out.
@@ -102,133 +103,25 @@ def pcap_analysis_parse_capture(
     evidence_id, run_id = _task_ids(prev_result_or_evidence_id, run_id)
     logger.info("Parsing capture for evidence %s (run %s)", evidence_id, run_id)
 
-    flows: dict[str, dict[str, Any]] = {}
-    sessions: dict[str, dict[str, Any]] = {}
-    retired: list[tuple[str, dict[str, Any]]] = []
-    udp_dns: list[tuple[str, bytes]] = []
-    udp_dns_dropped = 0
-    packets_over_connection_cap = 0
-    budget = _ByteBudget(limits._STREAM_BUDGET_BYTES)
-    copies = _CopyFilter()
-    skipped: dict[str, int] = {}
-    # shortcut: fragments are matched to their first fragment by (addresses, protocol, id) only; a reused id could mix two datagrams.
-    fragment_ports: dict[tuple, tuple[int, int]] = {}
-    head_count = 0
-    wire_payload = 0
-    kept_payload = 0
-    interfaces_seen = False
-    stream_cap = 4 * settings.PCAP_ARTIFACT_MAX_SIZE_MB * 1024 * 1024
-    packet_count = 0
-    truncated_packets = 0
-
     # "extract_flows" covers the single packet pass, which also feeds reassembly.
     with _pipeline_step(run_id, "extract_flows"):
         pcap_path = _evidence_path(evidence_id)
+        last_beat = time.monotonic()
+
+        def beat(packets: int) -> None:
+            nonlocal last_beat
+            if time.monotonic() - last_beat >= _HEARTBEAT_SECONDS:
+                _heartbeat(run_id, "extract_flows", packets_processed=packets)
+                last_beat = time.monotonic()
+
         with open_decompressed_pcap(pcap_path) as capture:
-            with capture.open("rb") as stream:
-                snaplen, _linktype = read_capture_header(stream.read(4096))
-            last_beat = time.monotonic()
-            for pkt in iter_capture_packets(capture, skipped):
-                packet_count += 1
-                if packet_count % 5000 == 0 and time.monotonic() - last_beat >= _HEARTBEAT_SECONDS:
-                    _heartbeat(run_id, "extract_flows", packets_processed=packet_count)
-                    last_beat = time.monotonic()
-                interfaces_seen = interfaces_seen or pkt["capture_point"] is not None
-                if copies.is_copy(pkt):
-                    continue
-                if pkt["frag_id"] is not None:
-                    fragment = (pkt["src_ip"], pkt["dst_ip"], pkt["protocol"], pkt["frag_id"])
-                    if pkt["src_port"] is not None:
-                        if len(fragment_ports) < limits._MAX_FLOWS_PER_RUN:
-                            fragment_ports[fragment] = (pkt["src_port"], pkt["dst_port"])
-                    elif fragment in fragment_ports:  # only the first fragment carries ports; count the rest in its flow
-                        pkt = {**pkt, "src_port": fragment_ports[fragment][0], "dst_port": fragment_ports[fragment][1],
-                               "later_fragment": True}
-                truncated_packets += pkt["truncated"]
-                wire_payload += pkt["wire_payload_len"]
-                kept_payload += len(pkt["payload"])
-
-                flow_key, is_forward = normalize_flow_key(
-                    pkt["src_ip"], pkt["dst_ip"], pkt["src_port"], pkt["dst_port"], pkt["protocol"]
-                )
-                ts = pkt["timestamp"]
-                flow = flows.get(flow_key)
-                if flow is None:
-                    if len(flows) >= limits._MAX_FLOWS_PER_RUN:
-                        packets_over_connection_cap += 1
-                        continue
-                    flow = flows[flow_key] = _new_flow(pkt, flow_key, _sender_is_initiator(pkt))
-                elif pkt["flags"].get("SYN") and not pkt["flags"].get("ACK") and not flow["syn_oriented"] \
-                        and (pkt["src_ip"], pkt["src_port"]) != (flow["src_ip"], flow["src_port"]):
-                    _reverse_flow(flow)
-                if pkt["flags"].get("SYN") and not pkt["flags"].get("ACK"):
-                    flow["syn_oriented"] = True
-                flow["first_seen"] = min(flow["first_seen"], ts)
-                flow["last_seen"] = max(flow["last_seen"], ts)
-                from_initiator = (pkt["src_ip"], pkt["src_port"]) == (flow["src_ip"], flow["src_port"])
-                prefix = "" if from_initiator else "reverse_"
-                flow[f"{prefix}packet_count"] += 1
-                flow[f"{prefix}byte_count"] += pkt["length"]
-                flow["fragment_count"] += pkt["fragment_count"]
-                for flag, value in pkt["flags"].items():
-                    flow["flags"][flag] += value
-
-                if pkt["src_port"] is None or pkt.get("later_fragment"):
-                    continue
-                if pkt["protocol"] == "udp":
-                    if 53 in (pkt["src_port"], pkt["dst_port"]) and pkt["payload"]:
-                        if len(udp_dns) < limits._MAX_ARTIFACTS_PER_RUN:
-                            udp_dns.append((flow_key, pkt["payload"]))
-                        else:
-                            udp_dns_dropped += 1
-                    continue
-                if pkt["protocol"] != "tcp":
-                    continue
-
-                src = (pkt["src_ip"], pkt["src_port"])
-                dst = (pkt["dst_ip"], pkt["dst_port"])
-                is_syn = bool(pkt["flags"]["SYN"] and not pkt["flags"]["ACK"])
-                entry = sessions.get(flow_key)
-                # A fresh SYN with a new ISN is port reuse: never splice two connections.
-                if entry is not None and is_syn and entry["reassembler"].client_isn not in (None, pkt["seq"]):
-                    retired.append((flow_key, sessions.pop(flow_key)))
-                    entry = None
-                if entry is None:
-                    if len(sessions) + len(retired) >= limits._MAX_FLOWS_PER_RUN:
-                        packets_over_connection_cap += 1
-                        continue
-                    client, server = (src, dst) if _sender_is_initiator(pkt) else (dst, src)
-                    entry = sessions[flow_key] = {
-                        "client_ip": client[0], "client_port": client[1],
-                        "server_ip": server[0], "server_port": server[1],
-                        "first_seen": ts, "last_seen": ts, "truncated": False, "heads": [], "head_keys": set(),
-                        "reassembler": TCPStreamReassembler(snaplen=snaplen, max_bytes=stream_cap, budget=budget),
-                    }
-                if is_syn:
-                    entry.update(client_ip=src[0], client_port=src[1], server_ip=dst[0], server_port=dst[1])
-                entry["first_seen"] = min(entry["first_seen"], ts)
-                entry["last_seen"] = max(entry["last_seen"], ts)
-                entry["truncated"] = entry["truncated"] or pkt["truncated"]
-                from_client = src == (entry["client_ip"], entry["client_port"])
-                entry["reassembler"].add_packet(pkt, is_client=from_client)
-                if pkt["payload"].startswith(_HTTP_STARTS) and head_count < limits._MAX_ARTIFACTS_PER_RUN \
-                        and (from_client, pkt["seq"]) not in entry["head_keys"]:
-                    head_count += 1
-                    entry["head_keys"].add((from_client, pkt["seq"]))
-                    entry["heads"].append((ts.isoformat(), from_client, pkt["payload"][:4096]))
-
-        if not flows:
+            found = extract_capture(capture, beat)
+        snaplen = found.snaplen
+        if not found.flows:
             raise ValueError("No supported network flows could be extracted from this capture")
 
         flow_rows = [
-            PcapFlows(
-                run_id=run_id, evidence_id=evidence_id,
-                duration_seconds=max(0.0, (f["last_seen"] - f["first_seen"]).total_seconds()),
-                bidirectional=f["packet_count"] > 0 and f["reverse_packet_count"] > 0,
-                **{k: v for k, v in f.items() if k not in ("flags", "syn_oriented")},
-                flags=f["flags"] if f["protocol"] == "tcp" else None,
-            )
-            for f in flows.values()
+            PcapFlows(run_id=run_id, evidence_id=evidence_id, **flow_columns(flow)) for flow in found.flows.values()
         ]
         with get_sync_session() as session:
             for model in (PcapArtifacts, TcpSessions, PcapFlows):
@@ -238,24 +131,24 @@ def pcap_analysis_parse_capture(
             run = _select_run(session, run_id)
             evidence = session.get(InvestigationEvidence, evidence_id)
             run.snaplen = snaplen
-            run.is_truncated = truncated_packets > 0 or snaplen <= 128
+            run.is_truncated = found.truncated_packets > 0 or snaplen <= 128
             run.capture_summary = {
-                "packets_in_file": packet_count + skipped.get("not_decoded", 0),
-                "packets_not_decoded": skipped.get("not_decoded", 0),
-                "not_decoded_by_kind": {k[len("skipped_"):]: v for k, v in sorted(skipped.items()) if k.startswith("skipped_")},
+                "packets_in_file": found.packet_count + found.skipped.get("not_decoded", 0),
+                "packets_not_decoded": found.skipped.get("not_decoded", 0),
+                "not_decoded_by_kind": {k[len("skipped_"):]: v for k, v in sorted(found.skipped.items()) if k.startswith("skipped_")},
                 # Lost on the host before the Master ever saw the file; None for captures from older collectors.
                 "host_dropped_packets": evidence.capture_dropped_packets if evidence else None,
-                "duplicate_copies_removed": copies.removed,
-                "packets_analysed": packet_count - copies.removed,
-                "truncated_packets": truncated_packets,
+                "duplicate_copies_removed": found.copies_removed,
+                "packets_analysed": found.packet_count - found.copies_removed,
+                "truncated_packets": found.truncated_packets,
                 "snaplen": snaplen,
-                "payload_bytes_on_wire": wire_payload,
-                "payload_bytes_captured": kept_payload,
-                "multi_interface": interfaces_seen,
+                "payload_bytes_on_wire": found.wire_payload,
+                "payload_bytes_captured": found.kept_payload,
+                "multi_interface": found.interfaces_seen,
             }
             session.commit()
 
-    all_sessions = retired + list(sessions.items())
+    all_sessions = found.sessions
     linked: list[tuple[str, dict[str, Any], tuple[int | None, int | None]]] = []
     with _pipeline_step(run_id, "reconstruct_sessions"):
         rows = [
@@ -269,7 +162,7 @@ def pcap_analysis_parse_capture(
 
     with _pipeline_step(run_id, "carve_artifacts"):
         collector = _ArtifactCollector(run_id, evidence_id)
-        for key, payload in udp_dns:
+        for key, payload in found.udp_dns:
             collector.dns(payload, (flow_ids.get(key), None), "udp", key)
 
         last_beat = time.monotonic()
@@ -317,8 +210,8 @@ def pcap_analysis_parse_capture(
         partial = {
             name: count
             for name, count in (
-                ("artifacts_dropped", collector.dropped + udp_dns_dropped),
-                ("packets_over_connection_cap", packets_over_connection_cap),
+                ("artifacts_dropped", collector.dropped + found.udp_dns_dropped),
+                ("packets_over_connection_cap", found.packets_over_connection_cap),
                 ("capped_streams", sum(r.client_capped or r.server_capped for r in reassemblers)),
                 ("ooo_dropped_bytes", sum(r.ooo_dropped_bytes for r in reassemblers)),
                 ("tshark_pass_skipped", tshark_skipped),  # TLS server side, QUIC and other tshark findings are missing
@@ -338,7 +231,7 @@ def pcap_analysis_parse_capture(
     return {
         "run_id": run_id,
         "evidence_id": evidence_id,
-        "packet_count": packet_count,
+        "packet_count": found.packet_count,
         "flow_count": len(flow_rows),
         "session_count": len(rows),
         "artifact_count": len(collector.rows),
