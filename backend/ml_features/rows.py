@@ -33,5 +33,6 @@ def rows_from_capture(found: CaptureExtract) -> CaptureRows:
     for key, payload in found.udp_dns:
         message = _safe_parse(parse_dns_packet, payload)
         if message and message.get("query_name"):
-            dns.append({**message, "host": found.flows[key]["src_ip"]})
+            flow = found.flows[key]
+            dns.append({**message, "host": flow["src_ip"], "server": flow["dst_ip"]})
     return CaptureRows([flow_columns(flow) for flow in found.flows.values()], sessions, dns, first)

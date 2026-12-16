@@ -1,0 +1,135 @@
+import json
+import struct
+
+import polars as pl
+import pytest
+
+from ml.intake.pseudonymize import Pseudonymizer
+from ml.intake.verify import register_capture
+from ml.pipeline import reparse
+from ml_features import schema
+from ml_features.entity import source_features
+from ml_features.rows import rows_from_capture
+from tests.test_pcap_pipeline import build_custom_tcp_packet, build_custom_udp_packet
+from workers.pcap import limits
+from workers.pcap.extract import extract_capture
+
+KEY = "k" * 32
+CODES = Pseudonymizer(KEY)
+START = 1_700_000_000
+A, B, OUTSIDE, SILENT = "10.0.0.1", "10.0.0.2", "203.0.113.9", "10.0.0.77"
+
+
+def question(number: int) -> bytes:
+    return number.to_bytes(2, "big") + b"\x01\x00\x00\x01" + b"\x00" * 6 + b"\x04n%03d\x07example\x04test\x00\x00\x01\x00\x01" % number
+
+
+def syn(at: float, src: str, dst: str, sport: int = 50000, dport: int = 80) -> tuple[float, bytes]:
+    return at, build_custom_tcp_packet(src, dst, sport, dport, 100, 0, 0x02)
+
+
+def pcap(packets: list[tuple[float, bytes]]) -> bytes:
+    out = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+    for at, frame in packets:
+        out += struct.pack("<IIII", START + int(at), round(at % 1 * 1e6), len(frame), len(frame)) + frame
+    return out
+
+
+@pytest.fixture
+def build(tmp_path, monkeypatch):
+    monkeypatch.setenv("ML_PSEUDONYM_KEY", KEY)
+
+    def run(packets, *options: str, sizes: tuple[int, ...] = (60,)):
+        path = tmp_path / "c.pcap"
+        if packets is not None:
+            path.write_bytes(pcap(packets))
+            register_capture(path, tmp_path / "register.jsonl", dataset="ds-0001", source="public")
+        code = reparse.main(["--dataset", "ds-0001", "--home", "10.0.0.0/8", "--register", str(tmp_path / "register.jsonl"),
+                             "--out", str(tmp_path / "out"), "--windows", *map(str, sizes), *options])
+        return code, lambda kind, size=60: pl.read_parquet(tmp_path / "out" / "ds-0001" / kind / f"w{size}" / "*.parquet"), tmp_path
+    return run
+
+
+def test_each_window_becomes_rows_with_codes_for_names(build):
+    code, table, _ = build([syn(0, A, OUTSIDE), syn(61, A, OUTSIDE, 50001), syn(62, A, B, 50002), syn(125, A, B, 50003)])
+    assert code == 0
+    source = table("source").filter(pl.col("host") == CODES.address(A)).sort("window_start")
+    assert source["entity"].to_list() == [CODES.address(A)] * 2 and source["flows"].to_list() == [1, 2]
+    assert [t.timestamp() - START for t in source["window_start"]] == [0, 60]  # the last, unfinished minute is left out
+    assert tuple(source.columns[-len(schema.names("source")):]) == schema.names("source")
+    assert set(source.schema[name] for name in schema.names("source")) == {pl.Float32}
+    flows = table("flow")
+    assert len(flows) == 3 and set(flows["src"]) == {CODES.address(A)} and set(flows["dst_port"]) == {80}
+
+
+def test_a_row_is_what_the_live_code_calculates_for_the_same_packets(build, tmp_path):
+    packets = [syn(n * 3 + 0.5, A, OUTSIDE, 50000 + n, 80 + n % 2) for n in range(20)]
+    _, table, _ = build([*packets, syn(60.5, A, OUTSIDE)])
+    alone = tmp_path / "alone.pcap"
+    alone.write_bytes(pcap(packets))
+    rows = rows_from_capture(extract_capture(alone))
+    expected = schema.to_vector("source", source_features(rows.flows, rows.sessions, rows.dns, 60)[A])
+    assert table("source").select(schema.names("source")).row(0) == tuple(expected)
+
+
+def test_a_host_sees_only_its_own_traffic(build):
+    asks = [(n, build_custom_udp_packet(client, OUTSIDE, 40000 + n, 53, question(n))) for n, client in enumerate((A, A, B))]
+    _, table, _ = build([*asks, syn(3, A, SILENT), syn(4, OUTSIDE, B), syn(61, A, B)])
+    domains = {row["host"]: row["queries"] for row in table("dns").iter_rows(named=True)}
+    assert domains == {CODES.address(A): 2, CODES.address(B): 1}  # a collector on B never saw what A asked
+    seen = set(table("source").select("host", "entity").iter_rows())
+    assert (CODES.address(A), CODES.address(A)) in seen
+    assert CODES.address(SILENT) not in {host for host, _ in seen}  # it never sent a packet, so no collector runs there
+    assert CODES.address(OUTSIDE) not in {host for host, _ in seen}
+
+
+def test_the_caller_is_described_in_the_view_of_the_host_it_called(build):
+    _, table, _ = build([syn(1, OUTSIDE, B), (2, build_custom_tcp_packet(B, OUTSIDE, 80, 50000, 1, 101, 0x12)), syn(61, A, B)])
+    assert (CODES.address(B), CODES.address(OUTSIDE)) in set(table("source").select("host", "entity").iter_rows())
+
+
+def test_a_window_that_reaches_a_parser_limit_is_split_until_nothing_is_lost(build, monkeypatch):
+    monkeypatch.setattr(limits, "_MAX_ARTIFACTS_PER_RUN", 6)
+    asks = [(n * 2.5, build_custom_udp_packet(A, OUTSIDE, 40000 + n, 53, question(n))) for n in range(8)]  # all in the first 20 s
+    _, table, path = build([*asks, syn(61, A, B)])
+    dns = table("dns")
+    assert dns["queries"].sum() == 8 and set(dns["window_seconds"]) == {15}
+    report = json.loads(next(path.rglob("*.json")).read_text())
+    assert report["sizes"]["60"]["windows_split"] == 2 and report["sizes"]["60"]["windows_lost"] == 0
+
+
+def test_a_rerun_changes_nothing_and_new_settings_rebuild(build, monkeypatch):
+    _, _, path = build([syn(0, A, B), syn(61, A, B)])
+    files = {p: p.stat().st_mtime_ns for p in (path / "out").rglob("*") if p.is_file()}
+    assert build(None)[0] == 0
+    assert {p: p.stat().st_mtime_ns for p in (path / "out").rglob("*") if p.is_file()} == files
+    monkeypatch.setattr(schema, "VERSION", schema.VERSION + 1)
+    build(None)
+    assert all(p.stat().st_mtime_ns != before for p, before in files.items())
+
+
+def test_captures_can_be_built_side_by_side(build, tmp_path):
+    other = tmp_path / "d.pcap"
+    other.write_bytes(pcap([syn(0, B, A), syn(61, B, A)]))
+    register_capture(other, tmp_path / "register.jsonl", dataset="ds-0001", source="public")
+    code, table, _ = build([syn(0, A, B), syn(61, A, B)], "--jobs", "2")
+    assert code == 0 and table("flow")["capture"].n_unique() == 2
+
+
+def test_bad_input_is_refused_with_a_reason(build, capsys, monkeypatch):
+    code, _, path = build([syn(0, A, B), syn(61, A, B)], "--home", "172.16.0.0/12")
+    assert code == 1 and "home network" in capsys.readouterr().out
+    (path / "c.pcap").write_bytes((path / "c.pcap").read_bytes() + b"x")
+    assert build(None)[0] == 1 and "changed" in capsys.readouterr().out
+    assert build([syn(0, A, B), syn(5, A, B)])[0] == 1 and "shorter" in capsys.readouterr().out
+    jumbled = [syn(n if n % 2 else 120 - n, A, B, 50000 + n) for n in range(120)]
+    assert build(jumbled)[0] == 1 and "time order" in capsys.readouterr().out
+    assert not list((path / "out").rglob("*.tmp"))
+
+
+def test_a_dataset_without_accepted_captures_is_an_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ML_PSEUDONYM_KEY", KEY)
+    (tmp_path / "register.jsonl").write_text("")
+    with pytest.raises(SystemExit):
+        reparse.main(["--dataset", "ds-0009", "--home", "10.0.0.0/8", "--register", str(tmp_path / "register.jsonl")])
+    assert "ds-0009" in capsys.readouterr().err

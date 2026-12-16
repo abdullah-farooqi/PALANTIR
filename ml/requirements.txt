@@ -1,3 +1,4 @@
 # The parser's own dependencies plus pytest, at the versions production uses.
 # Training libraries are added by the step that first needs them.
 -r ../backend/requirements-dev.txt
+polars==2.2.0

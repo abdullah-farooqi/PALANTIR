@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from core.config import settings
 from workers.pcap import limits
@@ -46,6 +46,15 @@ def flow_columns(flow: dict[str, Any]) -> dict[str, Any]:
 
 def extract_capture(capture: Path, on_progress: Callable[[int], None] | None = None) -> CaptureExtract:
     """Read an uncompressed capture once. on_progress gets the packet count every few thousand packets."""
+    with capture.open("rb") as stream:
+        snaplen, _linktype = read_capture_header(stream.read(4096))
+    skipped: dict[str, int] = {}
+    return extract_packets(iter_capture_packets(capture, skipped), snaplen, skipped, on_progress)
+
+
+def extract_packets(packets: Iterable[dict[str, Any]], snaplen: int, skipped: dict[str, int],
+                    on_progress: Callable[[int], None] | None = None) -> CaptureExtract:
+    """The same for packets already decoded, such as one time window of a capture."""
     flows: dict[str, dict[str, Any]] = {}
     sessions: dict[str, dict[str, Any]] = {}
     retired: list[tuple[str, dict[str, Any]]] = []
@@ -54,7 +63,6 @@ def extract_capture(capture: Path, on_progress: Callable[[int], None] | None = N
     packets_over_connection_cap = 0
     budget = _ByteBudget(limits._STREAM_BUDGET_BYTES)
     copies = _CopyFilter()
-    skipped: dict[str, int] = {}
     # shortcut: fragments are matched to their first fragment by (addresses, protocol, id) only; a reused id could mix two datagrams.
     fragment_ports: dict[tuple, tuple[int, int]] = {}
     head_count = 0
@@ -65,9 +73,7 @@ def extract_capture(capture: Path, on_progress: Callable[[int], None] | None = N
     packet_count = 0
     truncated_packets = 0
 
-    with capture.open("rb") as stream:
-        snaplen, _linktype = read_capture_header(stream.read(4096))
-    for pkt in iter_capture_packets(capture, skipped):
+    for pkt in packets:
         packet_count += 1
         if on_progress and packet_count % _PROGRESS_EVERY_PACKETS == 0:
             on_progress(packet_count)
