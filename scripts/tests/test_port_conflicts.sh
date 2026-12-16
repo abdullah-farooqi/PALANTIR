@@ -147,6 +147,8 @@ rm -f "$WORK/repo/.env"; ask_master 'n\n'
 check "master: answering no keeps it closed" 'bind_is 127.0.0.1'
 ask_master ''
 check "master: the question is not repeated" '! grep -q "Will other machines connect" "$WORK/out" && bind_is 127.0.0.1'
+echo "PALANTIR_BACKEND_IMAGE=my-backend:test" >> "$WORK/repo/.env"; reset_state; run_master
+check "master: uses the backend image named in .env" 'grep -qx "docker pull my-backend:test" "$STATE/calls.log"'
 reset_state; PALANTIR_API_BIND_IP=0.0.0.0 run_master
 check "master: a value given on the command line is saved" 'bind_is 0.0.0.0'
 mkdir -p "$WORK/root"; printf '#!/bin/sh\necho 0\n' > "$WORK/root/id"; chmod +x "$WORK/root/id"

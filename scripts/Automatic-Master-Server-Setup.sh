@@ -353,7 +353,7 @@ require_all_ports() {
 require_all_ports
 
 # 5. Pull published images, then start the backend stack
-BACKEND_IMAGE="${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}"
+BACKEND_IMAGE=$(setting PALANTIR_BACKEND_IMAGE abdullahahmadfarooqi/palantir-backend:latest)
 export PALANTIR_BACKEND_IMAGE="${BACKEND_IMAGE}"
 
 echo -e "${CYAN}[3/4] Pulling master images and starting the backend stack...${NC}"
