@@ -6,6 +6,7 @@ import hashlib
 import re
 import socket
 import struct
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -367,6 +368,25 @@ def test_capped_results_are_recorded_instead_of_looking_complete(tmp_path, monke
     assert run.result_limits["capped_streams"] == 1
     assert confidence == "medium"
     assert run.result_limits["artifacts_dropped"] >= 1
+
+
+def _numbered_dns_query(number: int) -> bytes:
+    name = b"host%03d" % number
+    return number.to_bytes(2, "big") + b"\x01\x00\x00\x01" + b"\x00" * 6 + bytes([len(name)]) + name + b"\x04test\x00\x00\x01\x00\x01"
+
+
+@pytest.mark.parametrize("web, expected", [(True, {"dns_query": 4, "http_request": 1, "http_response": 1}),
+                                           (False, {"dns_query": 6})])
+def test_a_dns_flood_does_not_push_web_records_out(tmp_path, monkeypatch, web, expected):
+    packets = [build_custom_udp_packet("192.168.5.10", "192.168.5.1", 40000, 53, _numbered_dns_query(n)) for n in range(20)]
+    if web:
+        packets += _conversation(50300, 80, b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n", b"HTTP/1.1 204 No Content\r\n\r\n")
+    ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap(packets))
+    monkeypatch.setattr(limits, "_MAX_ARTIFACTS_PER_RUN", 6)
+    pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    with get_sync_session() as session:
+        stored = Counter(session.execute(select(PcapArtifacts.artifact_type).where(PcapArtifacts.run_id == run_id)).scalars())
+    assert stored == expected
 
 
 def test_connection_flood_is_capped_and_recorded(tmp_path, monkeypatch):

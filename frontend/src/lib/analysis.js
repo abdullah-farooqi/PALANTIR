@@ -122,6 +122,8 @@ export function captureFindings(detail) {
     add('info', plural(seen.http_requests, 'HTTP request') + ' found', '', 'http', 'all');
   } else if (seen.local_http_requests) {
     add('muted', `The only HTTP found (${plural(seen.local_http_requests, 'request')}) is PALANTIR's own local traffic`, 'Turn on “Show PALANTIR local traffic” in the HTTP tab to see it.', 'http', 'all');
+  } else if (detail.result_limits?.artifacts_dropped) {
+    add('warn', 'No HTTP was stored, but this capture may contain some', 'Some records were left out because the limit for one run was reached.', 'connections');
   } else if (capture) {
     add('muted', 'No unencrypted HTTP in this capture', 'HTTPS contents are encrypted. Server names from TLS handshakes are listed under Artifacts.', 'artifacts');
   }

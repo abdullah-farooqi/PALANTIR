@@ -37,7 +37,7 @@ from models.pcap_analysis import (
     TcpSessions,
 )
 from workers.celery_app import celery_app
-from workers.pcap import certs, dissect
+from workers.pcap import certs, dissect, limits
 from workers.pcap.artifacts import _ArtifactCollector, _iter_dns_tcp_messages
 from workers.pcap.capture import ENGINE_NAME, _LINK_TYPES, normalize_flow_key, open_decompressed_pcap, read_capture_header
 from workers.pcap.common import _evidence_path, _heartbeat, _pipeline_step, _select_run, _task_ids
@@ -162,7 +162,10 @@ def pcap_analysis_parse_capture(
 
     with _pipeline_step(run_id, "carve_artifacts"):
         collector = _ArtifactCollector(run_id, evidence_id)
-        for key, payload in found.udp_dns:
+        # A DNS flood must not push web and TLS records out of the store: until those are in, DNS gets half of it.
+        # shortcut: DNS over TCP is carved with the other streams and is not held to this half.
+        dns_first = limits._MAX_ARTIFACTS_PER_RUN // 2
+        for key, payload in found.udp_dns[:dns_first]:
             collector.dns(payload, (flow_ids.get(key), None), "udp", key)
 
         last_beat = time.monotonic()
@@ -205,6 +208,8 @@ def pcap_analysis_parse_capture(
             key, _forward = normalize_flow_key(item["src"], item["dst"], item["sport"], item["dport"], item["proto"])
             collector.add(item["type"], by_key.get(key) or (flow_ids.get(key), None),
                           {**item["metadata"], "flow_key": key}, item["size"], source_protocol=item["protocol"])
+        for key, payload in found.udp_dns[dns_first:]:
+            collector.dns(payload, (flow_ids.get(key), None), "udp", key)
 
         reassemblers = [entry["reassembler"] for _key, entry in all_sessions]
         partial = {

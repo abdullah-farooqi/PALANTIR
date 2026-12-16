@@ -205,7 +205,7 @@ export default function EvidenceWorkspace({ host, picker, onBack, onOpenHost, ro
           />
         )}
         {sub === 'flows' && <FlowsTab {...shared} searchText={collection.searchText} setSearchText={collection.setSearchText} submitSearch={collection.submitSearch} />}
-        {sub === 'http' && <HttpTransactions key={keyed} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialView={view || 'all'} onDownload={setQuarantine} onPivot={onPivot} defangActive={defang} setDefangActive={setDefang} />}
+        {sub === 'http' && <HttpTransactions key={keyed} recordsDropped={Boolean(detail?.result_limits?.artifacts_dropped)} investigationId={investigationId} runId={run.run_id} refreshMs={refresh} initialView={view || 'all'} onDownload={setQuarantine} onPivot={onPivot} defangActive={defang} setDefangActive={setDefang} />}
         {ARTIFACT_GROUPS[sub] && <ArtifactsTab key={sub} group={sub} {...shared} defangActive={defang} setDefangActive={setDefang} setQuarantineModalArtifact={setQuarantine} />}
         {sub === 'iocs' && <IocsTab {...shared} defangActive={defang} setDefangActive={setDefang} selectedRun={run} />}
         {sub === 'detections' && <DetectionsTab {...shared} />}

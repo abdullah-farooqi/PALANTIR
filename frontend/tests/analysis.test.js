@@ -18,6 +18,13 @@ test('capped results are spelled out and complete results say nothing', () => {
   assert.match(resultLimitMessages({ packets_over_connection_cap: 9 })[0], /9 packet\(s\)/);
 });
 
+test('missing HTTP is not reported as absent when records were dropped', () => {
+  const titles = (limits) => captureFindings({ status: 'complete', counts: {}, highlights: {}, metrics_summary: {}, capture_summary: {}, result_limits: limits }).map((f) => f.title);
+  assert.ok(titles(null).includes('No unencrypted HTTP in this capture'));
+  assert.ok(!titles({ artifacts_dropped: 5 }).includes('No unencrypted HTTP in this capture'));
+  assert.ok(titles({ artifacts_dropped: 5 }).includes('No HTTP was stored, but this capture may contain some'));
+});
+
 test('investigations are found by number or host', () => {
   const items = [{ id: 1029, node_hostname: 'Arch' }, { id: 77, node_hostname: 'My-System' }];
   assert.deepEqual(filterInvestigations(items, 'INV #1029').map((i) => i.id), [1029]);

@@ -88,7 +88,7 @@ function Headers({ title, part }) {
   );
 }
 
-export default function HttpTransactions({ investigationId, runId, refreshMs, initialView = 'all', initialQuery = '', onDownload, onPivot, defangActive = false, setDefangActive }) {
+export default function HttpTransactions({ investigationId, runId, recordsDropped = false, refreshMs, initialView = 'all', initialQuery = '', onDownload, onPivot, defangActive = false, setDefangActive }) {
   const [view, setView] = useState(initialView);
   const [query, setQuery] = useState(initialQuery);
   const [showLocal, setShowLocal] = useState(false);
@@ -184,7 +184,9 @@ export default function HttpTransactions({ investigationId, runId, refreshMs, in
         <Empty>
           {data.counts.all || data.hidden_internal
             ? 'No HTTP transaction matches this view. Try “All”, clear the search, or show local traffic.'
-            : 'No unencrypted HTTP was found. HTTPS is encrypted, so its requests and files cannot be read from a capture.'}
+            : recordsDropped
+              ? 'No HTTP was stored, but this capture may contain some: records were left out because the limit for one run was reached.'
+              : 'No unencrypted HTTP was found. HTTPS is encrypted, so its requests and files cannot be read from a capture.'}
         </Empty>
       )}
       <Pager offset={offset} limit={LIMIT} total={data?.total || 0} onChange={setOffset} />
