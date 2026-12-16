@@ -89,7 +89,7 @@ def source_features(flows: Iterable[Row], sessions: Iterable[Row], dns: Iterable
     flows_of, sessions_of = _group(flows, lambda f: f["src_ip"]), _group(sessions, lambda s: s["src_ip"])
     queries_of = _group((q for q in dns if not q["is_response"]), lambda q: q["host"])
     return {host: _one_source(flows_of.get(host, []), sessions_of.get(host, []), queries_of.get(host, []), window_seconds)
-            for host in {*flows_of, *queries_of}}
+            for host in dict.fromkeys([*flows_of, *queries_of])}
 
 
 def destination_features(flows: Iterable[Row], sessions: Iterable[Row], window_seconds: float) -> dict[tuple, dict[str, float]]:

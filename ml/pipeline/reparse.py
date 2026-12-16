@@ -35,6 +35,7 @@ from workers.pcap.extract import CaptureExtract, extract_packets
 
 LAYOUT = 1  # raise when the tables change without a feature changing, so that they are built again
 DEFAULT_WINDOWS = (60, 300, 900)
+ROWS_IN_MEMORY = 50_000  # per table; a connection row takes about 2 KB
 PRIVATE_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 SECOND = timedelta(seconds=1)
 MAX_LATE_SHARE = 0.01  # packets that arrive after their window was finished
@@ -87,7 +88,7 @@ def _views(rows: CaptureRows, is_home: Any) -> dict[str, tuple[list, list, list]
     views: dict[str, tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
     for place, table, ends in ((0, rows.flows, ("src_ip", "dst_ip")), (1, rows.sessions, ("src_ip", "dst_ip")), (2, rows.dns, ("host", "server"))):
         for row in table:
-            for host in {row[ends[0]], row[ends[1]]}:
+            for host in dict.fromkeys((row[ends[0]], row[ends[1]])):  # a set would order rows differently in every run
                 if host in sent and is_home(host):
                     views[host][place].append(row)
     return views
@@ -108,11 +109,47 @@ def _window_rows(rows: CaptureRows, seconds: float, is_home: Any, codes: Pseudon
             yield "dns", (host, codes.domain(domain), *schema.to_vector("dns", features))
 
 
-def _build_size(capture: Path, entry: dict[str, Any], seconds: int, is_home: Any, codes: Pseudonymizer) -> tuple[dict[str, list[tuple]], dict[str, int]]:
-    """All rows for one window size. A window that reaches a parser limit is read again in halves, so nothing is lost."""
+class _Table:
+    """One output file. Rows go to disk in pieces, so a long capture does not have to fit in memory."""
+
+    def __init__(self, kind: str, path: Path) -> None:
+        self.path, self.count = path, 0
+        self._columns = {**_WINDOW, **KEYS[kind], **dict.fromkeys(schema.names(kind), pl.Float32)}
+        self._rows: list[tuple] = []
+        self._pieces: list[Path] = []
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    def add(self, row: tuple) -> None:
+        self._rows.append(row)
+        self.count += 1
+        if len(self._rows) >= ROWS_IN_MEMORY:
+            self._write_piece()
+
+    def _write_piece(self) -> None:
+        table = pl.DataFrame(self._rows, schema=self._columns, orient="row")
+        refuse_raw_names(table)
+        piece = self.path.with_suffix(f".{len(self._pieces)}.tmp")
+        self._pieces.append(piece)
+        table.write_parquet(piece)
+        self._rows = []
+
+    def save(self) -> None:
+        if self._rows or not self._pieces:
+            self._write_piece()
+        joined = self.path.with_suffix(".tmp")
+        self._pieces.append(joined)
+        pl.scan_parquet(self._pieces[:-1]).sink_parquet(joined)
+        joined.replace(self.path)
+
+    def clean_up(self) -> None:
+        for piece in self._pieces:
+            piece.unlink(missing_ok=True)
+
+
+def _build_size(capture: Path, entry: dict[str, Any], seconds: int, is_home: Any, codes: Pseudonymizer, tables: dict[str, _Table]) -> dict[str, int]:
+    """Add all rows for one window size. A window that reaches a parser limit is read again in halves, so nothing is lost."""
     start, end = datetime.fromisoformat(entry["first_packet"]), datetime.fromisoformat(entry["last_packet"])
     size, wanted = seconds * SECOND, set(range((end - start) // (seconds * SECOND)))  # an unfinished window would show too low rates
-    tables: dict[str, list[tuple]] = {kind: [] for kind in KEYS}
     report = Counter(windows=0, windows_split=0, windows_lost=0)
     while wanted:
         counts: Counter = Counter()
@@ -124,24 +161,14 @@ def _build_size(capture: Path, entry: dict[str, Any], seconds: int, is_home: Any
             report["windows"] += 1
             place = (entry["dataset"], entry["sha256"][:16], start + window * size, size / SECOND)
             for kind, row in _window_rows(rows_from_capture(found), size / SECOND, is_home, codes):
-                tables[kind].append((*place, *row))
+                tables[kind].add((*place, *row))
         report.update(packets_read=counts["packets"], packets_late=counts["late"])
         if size < 2 * SECOND:
             report["windows_lost"] = len(split)
             break
         report["windows_split"] += len(split)
         wanted, size = {half for window in split for half in (2 * window, 2 * window + 1)}, size / 2
-    return tables, dict(report)
-
-
-def _save(kind: str, rows: list[tuple], path: Path) -> None:
-    columns = {**_WINDOW, **KEYS[kind], **dict.fromkeys(schema.names(kind), pl.Float32)}
-    table = pl.DataFrame(rows, schema=columns, orient="row")
-    refuse_raw_names(table)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".tmp")
-    table.write_parquet(partial)
-    partial.replace(path)
+    return dict(report)
 
 
 def build_capture(entry: dict[str, Any], settings: Settings) -> str:
@@ -167,14 +194,18 @@ def build_capture(entry: dict[str, Any], settings: Settings) -> str:
 
     began, sizes = time.monotonic(), {}
     with open_decompressed_pcap(path) as capture:
-        # shortcut: all rows of one window size are held in memory; cut captures above a few GB into parts first.
         for seconds in settings.windows:
-            tables, report = _build_size(capture, entry, seconds, is_home, codes)
-            if report["windows"] and not tables["source"]:
-                raise ValueError("no host of the home network sent anything; check --home")
-            for kind, rows in tables.items():
-                _save(kind, rows, folder / kind / f"w{seconds}" / f"{capture_id}.parquet")
-            sizes[str(seconds)] = {**report, "rows": {kind: len(rows) for kind, rows in tables.items()}}
+            tables = {kind: _Table(kind, folder / kind / f"w{seconds}" / f"{capture_id}.parquet") for kind in KEYS}
+            try:
+                report = _build_size(capture, entry, seconds, is_home, codes, tables)
+                if report["windows"] and not tables["source"].count:
+                    raise ValueError("no host of the home network sent anything; check --home")
+                for table in tables.values():
+                    table.save()
+            finally:
+                for table in tables.values():
+                    table.clean_up()
+            sizes[str(seconds)] = {**report, "rows": {kind: table.count for kind, table in tables.items()}}
     if not any(size["windows"] for size in sizes.values()):
         raise ValueError(f"the capture is shorter than the smallest window ({min(settings.windows)} s)")
     took = time.monotonic() - began

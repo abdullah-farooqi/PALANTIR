@@ -1,11 +1,14 @@
 import json
+import os
 import struct
+import subprocess
+import sys
 
 import polars as pl
 import pytest
 
 from ml.intake.pseudonymize import Pseudonymizer
-from ml.intake.verify import register_capture
+from ml.intake.verify import REPO, register_capture
 from ml.pipeline import reparse
 from ml_features import schema
 from ml_features.entity import source_features
@@ -106,6 +109,48 @@ def test_a_rerun_changes_nothing_and_new_settings_rebuild(build, monkeypatch):
     monkeypatch.setattr(schema, "VERSION", schema.VERSION + 1)
     build(None)
     assert all(p.stat().st_mtime_ns != before for p, before in files.items())
+
+
+def test_saving_in_small_pieces_gives_the_same_tables_and_leaves_nothing_behind(build, monkeypatch):
+    packets = [syn(n * 7, A if n % 3 else B, OUTSIDE, 50000 + n) for n in range(30)]
+    _, table, path = build(packets)
+    whole = {kind: table(kind) for kind in reparse.KEYS}
+    (path / "out" / "ds-0001").rename(path / "first")
+    largest = []
+    real = reparse.refuse_raw_names
+    monkeypatch.setattr(reparse, "refuse_raw_names", lambda piece: (largest.append(piece.height), real(piece)))
+    monkeypatch.setattr(reparse, "ROWS_IN_MEMORY", 4)
+    assert build(None)[0] == 0
+    assert all(table(kind).equals(whole[kind]) for kind in whole) and max(largest) == 4
+    names = lambda root: sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+    assert names(path / "out" / "ds-0001") == names(path / "first")
+
+
+def test_rows_come_in_the_same_order_every_time(build, tmp_path):
+    packets = [syn(n * 3, f"10.0.0.{n + 1}", f"10.0.1.{n + 1}", 50000 + n) for n in range(19)]
+    packets += [syn(n * 3 + 1, f"10.0.1.{n + 1}", f"10.0.0.{n + 1}", 51000 + n) for n in range(19)]
+    build([*sorted(packets), syn(61, A, B)])
+    files = []
+    for seed in ("1", "2"):  # Python orders sets differently in every process
+        out = tmp_path / seed
+        subprocess.run([sys.executable, "-m", "ml.pipeline.reparse", "--dataset", "ds-0001", "--register", str(tmp_path / "register.jsonl"),
+                        "--out", str(out), "--windows", "60"], cwd=REPO, env={**os.environ, "PYTHONHASHSEED": seed}, check=True, capture_output=True)
+        files.append([p.read_bytes() for p in sorted(out.rglob("*.parquet"))])
+    assert len(files[0]) == 4 and files[0] == files[1]
+
+
+def test_a_failed_build_leaves_no_table_and_no_pieces(build, monkeypatch, capsys):
+    monkeypatch.setattr(reparse, "ROWS_IN_MEMORY", 4)
+    calls = []
+
+    def refuse_the_third(_piece):
+        calls.append(1)
+        if len(calls) == 3:
+            raise ValueError("looks real")
+    monkeypatch.setattr(reparse, "refuse_raw_names", refuse_the_third)
+    code, _, path = build([syn(n * 7, A, OUTSIDE, 50000 + n) for n in range(30)])
+    assert code == 1 and "looks real" in capsys.readouterr().out
+    assert not [p for p in (path / "out").rglob("*") if p.is_file()]
 
 
 def test_captures_can_be_built_side_by_side(build, tmp_path):
