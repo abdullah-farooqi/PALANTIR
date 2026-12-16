@@ -8,7 +8,7 @@ it is not part of any Docker image.
 | What | Where | On GitHub? |
 |---|---|---|
 | Code, tests, settings, documentation | `ml/` | Yes |
-| Feature code shared with the live system | `backend/ml_features/` (planned) | Yes |
+| Feature code shared with the live system | `backend/ml_features/` | Yes |
 | Raw captures, labels, intake register | `~/palantir-ml-data/` (change with `ML_DATA_DIR`) | **Never** |
 | Datasets built from them | `ml/data/` (planned, versioned with DVC) | Only the small DVC pointer files |
 | Trained models | MLflow and the server's models folder (planned) | **Never** |
@@ -23,6 +23,13 @@ ml/
 ├── requirements.txt
 ├── intake/verify.py     # checks raw captures and keeps the register
 └── tests/
+
+backend/ml_features/     # what a model sees, for training and the live system alike
+├── schema.py            # names and order of every feature, and the hash a model is tied to
+├── flow.py              # one connection
+├── entity.py            # one host, or one service, over a time window
+├── dns.py               # one parent domain over a time window
+└── rows.py              # turns a parsed capture into the rows the others read
 
 planned, created by the step that needs them:
 ├── pipeline/            # captures to feature tables
@@ -62,6 +69,14 @@ The exit code is 1 if any file was refused. Files are never moved or changed. Co
 | `unreadable` | Damaged header or compression |
 | `unsupported_link_type`, `no_usable_packets` | Nothing in it that the parser can decode |
 | `bad_time_range` | Packet times before 2000 or in the future |
+
+## Feature rules
+
+- Addresses, raw port numbers, dates, ids and capture settings are never features. A model would learn the dataset, not the attack.
+- If a feature keeps its name but is calculated differently, raise `VERSION` in `schema.py`. Models trained before that stop matching.
+- The parser reads at most 20,000 DNS messages and a fixed number of connections per call. Split a window that reaches a limit
+  (`udp_dns_dropped`, `packets_over_connection_cap`); never train on what is left of it.
+- The DNS features need whole packets.
 
 ## Datasets
 

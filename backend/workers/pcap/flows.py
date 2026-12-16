@@ -320,8 +320,8 @@ def _new_flow(pkt: dict[str, Any], flow_key: str, sender_first: bool) -> dict[st
     }
 
 
-def _session_row(run_id: str, evidence_id: int, flow_id: int | None, entry: dict[str, Any],
-                 snaplen: int) -> TcpSessions:
+def session_columns(entry: dict[str, Any], snaplen: int) -> dict[str, Any]:
+    """A session as the columns of tcp_sessions, without the run and flow it belongs to."""
     r: TCPStreamReassembler = entry["reassembler"]
     r.finalize()
     if not r.syn_seen and r.state == "open":
@@ -335,8 +335,7 @@ def _session_row(run_id: str, evidence_id: int, flow_id: int | None, entry: dict
         confidence = "medium"
     else:
         confidence = "high"
-    return TcpSessions(
-        run_id=run_id, evidence_id=evidence_id, flow_id=flow_id,
+    return dict(
         src_ip=entry["client_ip"], dst_ip=entry["server_ip"],
         src_port=entry["client_port"], dst_port=entry["server_port"],
         state=r.state,
@@ -357,6 +356,11 @@ def _session_row(run_id: str, evidence_id: int, flow_id: int | None, entry: dict
         first_seen=entry["first_seen"], last_seen=entry["last_seen"],
         duration_seconds=max(0.0, (entry["last_seen"] - entry["first_seen"]).total_seconds()),
     )
+
+
+def _session_row(run_id: str, evidence_id: int, flow_id: int | None, entry: dict[str, Any],
+                 snaplen: int) -> TcpSessions:
+    return TcpSessions(run_id=run_id, evidence_id=evidence_id, flow_id=flow_id, **session_columns(entry, snaplen))
 
 
 def _add_in_batches(session: Any, rows: list[Any]) -> None:

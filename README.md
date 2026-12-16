@@ -500,6 +500,7 @@ PALANTIR/
 ├── backend/                # FastAPI Master Backend & Celery Workers
 │   ├── api/v1/             # REST API routers (nodes, metrics, alerts, thresholds)
 │   ├── core/               # App configuration, database, Redis & authentication
+│   ├── ml_features/        # What the models read: one implementation for training and live use
 │   ├── models/             # SQLAlchemy ORM models (Nodes, Snapshots, Alerts)
 │   ├── services/           # Metric scrapers, threshold engine, investigations
 │   ├── workers/            # Celery background tasks (scrapes, pruning, health)

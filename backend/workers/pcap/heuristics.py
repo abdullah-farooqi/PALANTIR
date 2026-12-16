@@ -32,6 +32,14 @@ FAILED_ATTEMPT = or_(
     and_(TcpSessions.state == "reset", TcpSessions.client_isn.is_not(None), TcpSessions.handshake_complete.is_(False)),
 )
 
+
+def is_failed_attempt(session: dict[str, Any]) -> bool:
+    """FAILED_ATTEMPT for a row in memory. A test compares the two on every combination."""
+    started = session["client_isn"] is not None
+    return session["state"] == "half_open" or (session["state"] == "open" and started) \
+        or (session["state"] == "reset" and started and not session["handshake_complete"])
+
+
 # The overall score a run cannot fall below once it holds a finding of this severity.
 SEVERITY_FLOOR = {"medium": 4.0, "high": 7.0, "critical": 9.0}
 
@@ -141,14 +149,20 @@ def stealth_scan_kind(flags: dict[str, int] | None, answered: bool = False) -> s
     return None
 
 
-def beacon_period(times: list[float]) -> float | None:
-    """The call interval when the gaps are steady enough to be a timer, not a person; else None."""
+def call_regularity(times: list[float]) -> tuple[float, float] | None:
+    """(usual gap between calls, how far gaps stray from it as a share of it); None with too few calls or too short a gap."""
     gaps = [b - a for a, b in zip(sorted(times), sorted(times)[1:])]
     if len(gaps) < BEACON_MIN_CALLS - 1:
         return None
     period = statistics.median(gaps)
     spread = statistics.median(abs(gap - period) for gap in gaps)  # robust to the odd missed call
-    return period if period >= BEACON_MIN_PERIOD and spread / period <= BEACON_MAX_JITTER else None
+    return (period, spread / period) if period >= BEACON_MIN_PERIOD else None
+
+
+def beacon_period(times: list[float]) -> float | None:
+    """The call interval when the gaps are steady enough to be a timer, not a person; else None."""
+    timing = call_regularity(times)
+    return timing[0] if timing and timing[1] <= BEACON_MAX_JITTER else None
 
 
 def disguise(filename: str | None, detected_type: str | None) -> str | None:
