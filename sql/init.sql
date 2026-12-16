@@ -235,9 +235,6 @@ ALTER TABLE agent_investigations DROP CONSTRAINT IF EXISTS agent_investigations_
 ALTER TABLE agent_investigations ADD CONSTRAINT agent_investigations_status_check
     CHECK (status IN ('queued','running','complete','failed','cancelled'));
 
--- Who put a capture on the master by hand. Captures the collector sent have no uploader.
-ALTER TABLE investigation_evidence ADD COLUMN IF NOT EXISTS uploaded_by VARCHAR(128);
-
 ALTER TABLE agent_investigations ADD COLUMN IF NOT EXISTS case_status VARCHAR(16) NOT NULL DEFAULT 'new';
 ALTER TABLE agent_investigations ADD COLUMN IF NOT EXISTS assignee VARCHAR(64);
 ALTER TABLE agent_investigations ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb;
@@ -335,6 +332,8 @@ ALTER TABLE investigation_evidence ADD COLUMN IF NOT EXISTS snaplen INT;
 ALTER TABLE investigation_evidence ADD COLUMN IF NOT EXISTS packet_count BIGINT;
 ALTER TABLE investigation_evidence ADD COLUMN IF NOT EXISTS collector_sha256 VARCHAR(64);
 ALTER TABLE investigation_evidence ADD COLUMN IF NOT EXISTS hash_status VARCHAR(16);
+-- Who put a capture on the master by hand. Captures the collector sent have no uploader.
+ALTER TABLE investigation_evidence ADD COLUMN IF NOT EXISTS uploaded_by VARCHAR(128);
 CREATE INDEX IF NOT EXISTS idx_investigation_evidence_inv
     ON investigation_evidence (investigation_id);
 CREATE INDEX IF NOT EXISTS idx_investigation_evidence_node
