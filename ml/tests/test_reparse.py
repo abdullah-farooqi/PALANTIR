@@ -178,3 +178,29 @@ def test_a_dataset_without_accepted_captures_is_an_error(tmp_path, monkeypatch, 
     with pytest.raises(SystemExit):
         reparse.main(["--dataset", "ds-0009", "--home", "10.0.0.0/8", "--register", str(tmp_path / "register.jsonl")])
     assert "ds-0009" in capsys.readouterr().err
+
+
+def _binetflow_row(at: float, src: str, dst: str, sport: int, dport: int, label: str) -> str:
+    import datetime
+    import zoneinfo
+    local = datetime.datetime.fromtimestamp(START + at, tz=datetime.timezone.utc).astimezone(zoneinfo.ZoneInfo("Europe/Prague"))
+    return f"{local.strftime('%Y/%m/%d %H:%M:%S.%f')},1.0,tcp,{src},{sport},->,{dst},{dport},S_,0,0,4,240,120,flow={label}"
+
+
+def test_labels_are_joined_from_the_binetflow_file(build, tmp_path):
+    binetflow = tmp_path / "c.binetflow"
+    binetflow.write_text(
+        "StartTime,Dur,Proto,SrcAddr,Sport,Dir,DstAddr,Dport,State,sTos,dTos,TotPkts,TotBytes,SrcBytes,Label\n"
+        + _binetflow_row(0, A, OUTSIDE, 50000, 80, "From-Botnet-V42-TCP-Established") + "\n"
+        + _binetflow_row(5, A, B, 50001, 80, "From-Normal-V42-TCP-WEB") + "\n",
+        encoding="utf-8",
+    )
+    # the anchor packet at t=61 only pushes the capture past 60s, so window 0 counts as complete and is kept
+    anchor = syn(61, A, OUTSIDE, 59999)
+    code, table, _ = build([syn(0, A, OUTSIDE), syn(5, A, B, 50001), anchor], "--labels", str(binetflow))
+    assert code == 0
+    flow = table("flow").filter(pl.col("dst_port") != 59999).sort("first_seen")
+    assert flow["label"].to_list() == ["malicious", "normal"]
+    assert flow["label_source"].to_list() == ["public_gt", "public_gt"]
+    source = table("source").filter((pl.col("host") == CODES.address(A)) & (pl.col("entity") == CODES.address(A)))
+    assert source["label"].to_list() == ["malicious"]  # A's own outbound flows in that window include the botnet one

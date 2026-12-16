@@ -15,7 +15,8 @@ import polars as pl
 KEY_VARIABLE = "ML_PSEUDONYM_KEY"
 MIN_KEY_LENGTH = 32
 # Everything text may be in a dataset: a code, a dataset id, a capture id, a protocol. Any other text is a leak.
-_ALLOWED_TEXT = r"^(?:(?:ip|dn)_[0-9a-f]{16}|ds-[0-9]{4}|[0-9a-f]{16}|tcp|udp|icmp|icmpv6|sctp|gre|esp|other)$"
+_ALLOWED_TEXT = (r"^(?:(?:ip|dn)_[0-9a-f]{16}|ds-[0-9]{4}|[0-9a-f]{16}|tcp|udp|icmp|icmpv6|sctp|gre|esp|other"
+                  r"|malicious|normal|background|unknown|public_gt|none)$")
 
 
 class Pseudonymizer:
