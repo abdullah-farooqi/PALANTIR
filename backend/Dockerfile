@@ -36,6 +36,8 @@ COPY . .
 
 FROM runtime AS test
 COPY --from=test-deps /opt/venv /opt/venv
+# The final stage's CMD is not inherited here; CI starts the API from this image.
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 # Final stage: the runtime filesystem as ONE layer. Files deleted above (pip, apt lists) are gone from the image
 # instead of staying hidden inside the base layers.
