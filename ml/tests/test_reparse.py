@@ -204,3 +204,20 @@ def test_labels_are_joined_from_the_binetflow_file(build, tmp_path):
     assert flow["label_source"].to_list() == ["public_gt", "public_gt"]
     source = table("source").filter((pl.col("host") == CODES.address(A)) & (pl.col("entity") == CODES.address(A)))
     assert source["label"].to_list() == ["malicious"]  # A's own outbound flows in that window include the botnet one
+
+
+def test_adding_labels_to_an_already_built_capture_forces_a_rebuild(build, tmp_path):
+    # the anchor at t=61 only pushes the capture past 60s so window 0 counts as complete; built once, with no --labels
+    anchor = syn(61, A, OUTSIDE, 59999)
+    code, table, _ = build([syn(0, A, B), anchor])
+    flow = table("flow").filter(pl.col("dst_port") != 59999)
+    assert code == 0 and flow["label"].to_list() == ["unknown"]
+    binetflow = tmp_path / "c.binetflow"
+    binetflow.write_text(
+        "StartTime,Dur,Proto,SrcAddr,Sport,Dir,DstAddr,Dport,State,sTos,dTos,TotPkts,TotBytes,SrcBytes,Label\n"
+        + _binetflow_row(0, A, B, 50000, 80, "From-Botnet") + "\n",
+        encoding="utf-8",
+    )
+    code, table, _ = build(None, "--labels", str(binetflow))  # same capture, same register: only --labels is new
+    flow = table("flow").filter(pl.col("dst_port") != 59999)
+    assert code == 0 and flow["label"].to_list() == ["malicious"]

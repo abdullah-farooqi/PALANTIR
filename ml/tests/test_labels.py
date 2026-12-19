@@ -62,6 +62,41 @@ def test_largest_overlap_wins_among_several_candidates(tmp_path):
     assert index.category(A, B, 50000, 80, "tcp", START + timedelta(seconds=11), START + timedelta(seconds=14)) == "malicious"
 
 
+def test_a_zero_duration_record_still_matches_a_flow_that_contains_it(tmp_path):
+    index = write(tmp_path, [row(5, A, B, 50000, 80, "tcp", "From-Botnet", dur=0.0)])
+    assert index.category(A, B, 50000, 80, "tcp", START, START + timedelta(seconds=10)) == "malicious"
+
+
+def test_an_exact_match_wins_over_a_wrong_record_that_is_merely_near(tmp_path):
+    # a record at t (normal) and one at t+1.5 (malicious); a flow exactly at t+1.5 must not fall back to the
+    # record that is only within the near-tolerance window of the first one
+    index = write(tmp_path, [
+        row(0, A, B, 50000, 80, "tcp", "Normal", dur=0.0),
+        row(1.5, A, B, 50000, 80, "tcp", "From-Botnet", dur=0.0),
+    ])
+    at = START + timedelta(seconds=1.5)
+    assert index.category(A, B, 50000, 80, "tcp", at, at) == "malicious"
+
+
+def test_equal_distance_candidates_break_the_tie_toward_the_worse_category(tmp_path):
+    index = write(tmp_path, [
+        row(0, A, B, 50000, 80, "tcp", "Background", dur=1.0),
+        row(2, A, B, 50000, 80, "tcp", "From-Botnet", dur=1.0),
+    ])
+    # a flow with no true overlap, equidistant (0.5s) from both candidates
+    assert index.category(A, B, 50000, 80, "tcp", START + timedelta(seconds=1.5), START + timedelta(seconds=1.5)) == "malicious"
+
+
+def test_a_missing_label_field_does_not_crash(tmp_path):
+    header = "StartTime,Dur,Proto,SrcAddr,Sport,Dir,DstAddr,Dport,State,sTos,dTos,TotPkts,TotBytes,SrcBytes,Label\n"
+    when = START.astimezone(_CTU13_TZ).strftime("%Y/%m/%d %H:%M:%S.%f")
+    path = tmp_path / "c.binetflow"
+    # one field short: csv.DictReader fills the missing trailing "Label" with None
+    path.write_text(f"{header}{when},1.0,tcp,{A},50000,->,{B},80,S_,0,0,4,240,120\n", encoding="utf-8")
+    index = BinetflowIndex.load(path)
+    assert index.category(A, B, 50000, 80, "tcp", START, START + timedelta(seconds=1)) == "unknown"
+
+
 def test_icmp_hex_type_code_is_not_mistaken_for_a_port(tmp_path):
     header = "StartTime,Dur,Proto,SrcAddr,Sport,Dir,DstAddr,Dport,State,sTos,dTos,TotPkts,TotBytes,SrcBytes,Label\n"
     when = START.astimezone(_CTU13_TZ).strftime("%Y/%m/%d %H:%M:%S.%f")

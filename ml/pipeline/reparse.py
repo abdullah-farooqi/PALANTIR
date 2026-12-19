@@ -113,11 +113,18 @@ def _window_rows(rows: CaptureRows, seconds: float, is_home: Any, codes: Pseudon
         yield "flow", (*key, category(f), label_source, *schema.to_vector("flow", flow_features(f, rows.session_of(f))))
     for address, (flows, sessions, dns) in _views(rows, is_home).items():
         host = codes.address(address)
+        # each flow's category is looked up once, not once per source/destination group it could belong to
+        by_source: dict[str, list[str]] = defaultdict(list)
+        by_destination: dict[tuple, list[str]] = defaultdict(list)
+        for f in flows:
+            cat = category(f)
+            by_source[f["src_ip"]].append(cat)
+            by_destination[(f["dst_ip"], f["dst_port"], f["protocol"])].append(cat)
         for source, features in source_features(flows, sessions, dns, seconds).items():
-            label = reduce_categories([category(f) for f in flows if f["src_ip"] == source])
+            label = reduce_categories(by_source.get(source, []))
             yield "source", (host, codes.address(source), label, label_source, *schema.to_vector("source", features))
         for (target, port, protocol), features in destination_features(flows, sessions, seconds).items():
-            label = reduce_categories([category(f) for f in flows if (f["dst_ip"], f["dst_port"], f["protocol"]) == (target, port, protocol)])
+            label = reduce_categories(by_destination.get((target, port, protocol), []))
             yield "destination", (host, codes.address(target), port, protocol, label, label_source,
                                    *schema.to_vector("destination", features))
         for domain, features in domain_features(dns, seconds).items():
@@ -190,8 +197,12 @@ def _build_size(capture: Path, entry: dict[str, Any], seconds: int, is_home: Any
 
 def used_settings(settings: Settings, key_id: str) -> dict[str, Any]:
     """What a capture was built with; a capture already built with the same settings is skipped."""
+    labels_hash = None
+    if settings.labels:
+        with settings.labels.open("rb") as stream:
+            labels_hash = hashlib.file_digest(stream, "sha256").hexdigest()
     return {"layout": LAYOUT, "schema": {kind: schema.schema_hash(kind) for kind in KEYS}, "home": list(settings.home),
-            "windows": list(settings.windows), "key_id": key_id}
+            "windows": list(settings.windows), "key_id": key_id, "labels": labels_hash}
 
 
 def already_built(entry: dict[str, Any], settings: Settings, used: dict[str, Any]) -> bool:
@@ -230,11 +241,11 @@ def _build_task(entry: dict[str, Any], seconds: int, settings: Settings) -> tupl
     """One (capture, window size) unit of work: safe to run in its own process alongside any other."""
     codes = Pseudonymizer.from_environment()
     capture_id = entry["sha256"][:16]
-    labels = BinetflowIndex.load(settings.labels) if settings.labels else None
     try:
+        labels = BinetflowIndex.load(settings.labels) if settings.labels else None
         report, took = _build_one_size(entry, settings, seconds, codes, labels)
         return capture_id, seconds, report, took, None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         return capture_id, seconds, None, 0.0, str(exc)
 
 

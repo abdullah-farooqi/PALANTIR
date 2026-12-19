@@ -16,13 +16,14 @@ from zoneinfo import ZoneInfo
 
 _CTU13_TZ = ZoneInfo("Europe/Prague")  # Argus wrote StartTime in local time where the capture was taken, not UTC
 
-CATEGORIES = ("malicious", "normal", "background")  # priority order when a group mixes categories
+CATEGORIES = ("malicious", "normal", "background")  # priority order when a group, or a time tie, mixes categories
+_RANK = {category: index for index, category in enumerate(CATEGORIES)}
 _CATEGORY_IN_LABEL = re.compile(r"(botnet|normal|background)", re.IGNORECASE)
-_NEAR_SECONDS = 2.0  # a flow with no true overlap still counts if it starts or ends within this
+_NEAR_SECONDS = 2.0  # a flow with no true overlap still counts if the gap to the nearest candidate is within this
 
 
-def _category(label: str) -> str:
-    match = _CATEGORY_IN_LABEL.search(label)
+def _category(label: str | None) -> str:
+    match = _CATEGORY_IN_LABEL.search(label) if label else None
     return "malicious" if match and match.group(1).lower() == "botnet" else match.group(1).lower() if match else "unknown"
 
 
@@ -35,8 +36,9 @@ def _key(ip_a: str, port_a: int | None, ip_b: str, port_b: int | None, protocol:
     return frozenset({(ip_a, -1 if port_a is None else port_a), (ip_b, -1 if port_b is None else port_b)}), protocol.lower()
 
 
-def _overlap(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
-    return max(0.0, min(a_end, b_end) - max(a_start, b_start))
+def _distance(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
+    """<= 0 when the intervals touch, more negative the more they overlap; otherwise the size of the gap between them."""
+    return max(a_start, b_start) - min(a_end, b_end)
 
 
 @dataclass(frozen=True)
@@ -71,10 +73,9 @@ class BinetflowIndex:
         if not candidates:
             return "unknown"
         start, end = first_seen.timestamp(), last_seen.timestamp()
-        best = max(candidates, key=lambda r: _overlap(r.start, r.end, start, end))
-        touches = _overlap(best.start, best.end, start, end) > 0 or abs(best.start - start) <= _NEAR_SECONDS \
-            or abs(best.end - end) <= _NEAR_SECONDS
-        return best.category if touches else "unknown"
+        # closest (most negative = most overlap) first; a tie breaks toward the worst category, not the earliest record
+        best = min(candidates, key=lambda r: (_distance(r.start, r.end, start, end), _RANK.get(r.category, len(CATEGORIES))))
+        return best.category if _distance(best.start, best.end, start, end) <= _NEAR_SECONDS else "unknown"
 
 
 def reduce_categories(categories: list[str]) -> str:
