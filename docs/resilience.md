@@ -12,7 +12,7 @@
 | Redis restart or crash | AOF was already on. | `appendfsync everysec`: at most about one second of queued jobs can be lost. Reconciliation re-queues lost rows. |
 | Docker daemon crash | `restart: unless-stopped` restarted containers. | Unchanged. Postgres now gets 60 s to shut down cleanly. |
 | Power cut | PostgreSQL write-ahead log on a named volume. | Unchanged: keep `fsync` and `full_page_writes` on (the defaults). This protects against corruption only if the disk honours flushes. It is not a backup. |
-| Host changes IP | The master polled the old address. | Optional signed heartbeat updates it. |
+| Host changes IP | The master polled the old address. | Optional signed heartbeat updates it, for hosts with a key of their own. A host still on the shared key must run host setup again. |
 | Port or container name already in use | Setup scripts could `kill -9` the owner. | They resolve it without asking and never use `kill -9`: PALANTIR containers are removed, other containers and services are stopped, and a port that cannot be freed is replaced. Rules and opt-out (`PALANTIR_FREE_PORTS=0`): README, "Automatic conflict handling". A stopped system service can take its port back at the next boot; rerun the setup script then. |
 
 ### Why `unless-stopped`, not `always`
@@ -49,7 +49,7 @@ The `ui` proxy adds your API token, so it listens on `127.0.0.1` only and reject
 ### B. Dedicated master server (checkout in `/opt/palantir`)
 ```bash
 cd /opt/palantir
-cp -n .env.example .env && chmod 600 .env      # fill in secrets, or run the setup script once
+(umask 077 && cp -n .env.example .env) && chmod 600 .env   # fill in secrets, or run the setup script once
 (cd frontend && npm ci && npm run build)
 docker compose --profile ui up -d postgres redis backend celery_worker celery_beat ui
 sudo cp deploy/systemd/palantir-master.service /etc/systemd/system/
@@ -58,21 +58,28 @@ sudo systemctl enable --now docker.service palantir-master.service
 ```
 If the checkout is elsewhere, edit `WorkingDirectory` first. To include the SSO gateway, set `PALANTIR_SERVICES="postgres redis backend celery_worker celery_beat ui caddy authentik-postgres authentik-server authentik-worker"` in `/etc/palantir/master.env`.
 
-**Nightly backup.** The database holds hosts, alert history, investigations and evidence rows. Install the timer, which keeps 7 daily dumps in `/var/backups/palantir`:
+**Nightly backup.** The database holds hosts, their keys, alert history, investigations, evidence rows and the audit log. Install the timer, which runs `deploy/systemd/palantir-backup.sh` and keeps 7 daily dumps in `/var/backups/palantir`, readable only by root:
 ```bash
 sudo cp deploy/systemd/palantir-backup.service deploy/systemd/palantir-backup.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now palantir-backup.timer
-sudo systemctl start palantir-backup.service && ls -l /var/backups/palantir   # run once to prove it works
+sudo systemctl start palantir-backup.service && sudo ls -l /var/backups/palantir   # run once to prove it works
 ```
-Restore into an empty database: `docker compose exec -T postgres pg_restore -U palantir -d palantir --clean --if-exists < /var/backups/palantir/palantir-YYYY-MM-DD.dump`. The dumps live on the same machine, so copy them off the host too. Your `.env` is not included.
+Each night it writes `palantir-<date>.dump` and, when the login stack runs, `authentik-<date>.dump`. Metric samples are left out: they are a 24-hour buffer the next polls refill. A failed backup keeps the last good dump, fails the service (`systemctl status palantir-backup`), logs an error and, when `ALERT_WEBHOOK_URL` is set in `.env`, posts `{"text": "..."}` to it. The dumps live on the same machine, so copy them off the host too. Your `.env` is not included: keep a copy of it, above all `PALANTIR_DATA_KEY`, without which the stored host keys cannot be read.
+
+**Restore.** Stop everything that writes, replace each database with an empty one, restore into it, then start the stack; its `migrate` step adds anything newer than the dump. (`pg_restore --clean` cannot restore over the partitioned metrics table, so the database is recreated instead.) On a new server, run `docker compose up -d postgres authentik-postgres` instead of the `stop` line.
+```bash
+docker compose stop backend celery_worker celery_worker_core celery_worker_transfer celery_worker_metrics celery_beat ui caddy edge authentik-server authentik-worker
+for service in postgres authentik-postgres; do
+  docker compose exec -T "$service" sh -c 'dropdb -U "$POSTGRES_USER" --force --if-exists "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+done
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction' < /var/backups/palantir/palantir-YYYY-MM-DD.dump
+docker compose exec -T authentik-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction' < /var/backups/palantir/authentik-YYYY-MM-DD.dump
+docker compose up -d   # or: sudo systemctl start palantir-master
+```
 
 Caddy proxies the API, not the web UI. To reach the UI from another computer, use an SSH tunnel: `ssh -L 3000:127.0.0.1:3000 you@master`.
 
-**After every upgrade apply the migrations** (the systemd unit does not; the setup script does). Back up first: `20261130_remove_synthetic_forensic_values.sql` deletes old placeholder values.
-```bash
-docker compose exec -T postgres pg_dump -U palantir palantir > palantir-backup.sql
-for m in sql/migrations/*.sql; do docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U palantir -d palantir < "$m"; done
-```
+**Upgrades update the schema by themselves.** The one-shot `migrate` service runs `sql/migrate.sh` before the backend and workers start, on every `docker compose up`: `sql/init.sql` once, then each file in `sql/migrations/` not yet listed in `palantir_schema_migrations`. A second start applies nothing. A failed update keeps the backend and workers down; read why with `docker compose logs migrate`. Back up before an upgrade (see the restore steps below).
 
 ### C. Monitored host
 Native service (starts at boot without a login; no Docker):
@@ -81,7 +88,7 @@ bash scripts/Install-Collector-Service.sh --dry-run
 sudo PALANTIR_AGENT_TOKEN='<AGENT_AUTH_TOKEN from the master>' bash scripts/Install-Collector-Service.sh
 systemctl status palantir-collector
 ```
-It needs `python3`, `python3-venv` and `tcpdump`, and runs as root because it reads other processes and opens capture sockets. Measured memory with capture off: about 71 MB; `tcpdump` adds to that. It does not fit in 25 MB.
+It needs `python3` (3.10 or newer), `python3-venv` and `tcpdump`, and runs as root because it reads other processes and opens capture sockets. Measured memory with capture off: about 71 MB; `tcpdump` adds to that. It does not fit in 25 MB.
 
 Docker alternative: `bash scripts/Automatic-Host-Setup.sh`, without sudo (uses a rootless Docker socket when one exists). Run one or the other, not both.
 

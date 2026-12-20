@@ -8,8 +8,8 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.v1.health import queue_depths
 from core.api_auth import require_read
-from core.config import settings
 from core.database import get_session
 from models.investigation_evidence import InvestigationEvidence
 from models.node import MonitoredNode
@@ -18,16 +18,6 @@ from models.service_heartbeat import ServiceHeartbeat
 from services.threat_feeds import load_feeds
 
 router = APIRouter(tags=["Metrics"])
-
-
-def _queue_depths() -> dict[str, int]:
-    from redis import Redis
-
-    client = Redis.from_url(settings.REDIS_URL, socket_timeout=2)
-    try:
-        return {name: int(client.llen(name)) for name in ("default", "pcap_transfer", "pcap_analysis")}
-    finally:
-        client.close()
 
 
 class _Page:
@@ -66,7 +56,7 @@ async def prometheus_metrics(session: AsyncSession = Depends(get_session)) -> Pl
     except Exception:
         page.gauge("palantir_database_up", "1 when PostgreSQL answers.", [({}, 0)])
     try:
-        depths = await asyncio.to_thread(_queue_depths)
+        depths = await asyncio.to_thread(queue_depths, 2)
         page.gauge("palantir_redis_up", "1 when Redis answers.", [({}, 1)])
         page.gauge("palantir_queue_depth", "Tasks waiting in each queue.", [({"queue": q}, d) for q, d in depths.items()])
     except Exception:

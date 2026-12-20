@@ -354,6 +354,7 @@ export function processSummary(latest) {
   const host = a
     ? (a.top_by_rss || []).map((x) => ({
         pid: x.pid, ppid: num(x.ppid), name: x.name, user: x.username, status: x.status,
+        startedAt: num(x.started_at), // kill sends it back: the collector refuses a reused process number
         command: x.command || '', elevated: typeof x.elevated === 'boolean' ? x.elevated : null,
         threads: num(x.threads), rss: num(x.rss_bytes), cpuTime: num(x.cpu_time_seconds),
         cpu: num(x.cpu_pct), // null = not measured yet (never shown as 0)

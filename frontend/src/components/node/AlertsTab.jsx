@@ -200,7 +200,7 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
   async function handleExportEvents(format = 'stix') {
     setExporting(true);
     try {
-      const res = await api.exportEvents(format);
+      const res = await api.exportEvents(format, { node_id: params.node_id });
       const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -208,7 +208,8 @@ function EventFeed({ node, scope, setScope, onInvestigate, refreshMs, onPivot, o
       a.download = `palantir-events-${format}-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      onToast?.(`Exported events feed as ${format.toUpperCase()}`);
+      const cut = res.truncated || res.x_palantir_truncated;
+      onToast?.(cut ? `Exported the newest alerts as ${format.toUpperCase()}; older ones matched too and were left out` : `Exported events feed as ${format.toUpperCase()}`, cut);
     } catch (err) {
       onToast?.(err.message || 'Failed to export events', true);
     } finally {

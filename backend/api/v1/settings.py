@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.api_auth import require_read, require_admin
@@ -12,6 +12,7 @@ from models.alert import AlertEvent
 from models.collection_settings import MAX_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, CollectionSettings
 from models.threshold import SystemAlertThreshold
 from services.metrics import METRICS
+from services.nodes import clear_active_alerts
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
 
@@ -174,16 +175,6 @@ async def delete_alert_threshold(
     if not threshold:
         raise HTTPException(status_code=404, detail="Alert threshold not found")
     # Nothing evaluates this rule any more, so an alert it raised would otherwise stay active for ever.
-    newest_ids = (
-        select(func.max(AlertEvent.id))
-        .where(AlertEvent.alert_name == threshold.name, AlertEvent.chart == threshold.chart)
-        .group_by(AlertEvent.node_id)
-    )
-    latest = (await session.execute(select(AlertEvent).where(AlertEvent.id.in_(newest_ids)))).scalars().all()
-    now = datetime.now(timezone.utc)
-    for event in latest:
-        if event.status in {"WARNING", "CRITICAL"}:
-            session.add(AlertEvent(node_id=event.node_id, alert_name=event.alert_name, chart=event.chart,
-                                   status="CLEAR", units=event.units, triggered_agent=False, received_at=now))
+    await clear_active_alerts(session, AlertEvent.alert_name == threshold.name, AlertEvent.chart == threshold.chart)
     await session.delete(threshold)
     await session.commit()

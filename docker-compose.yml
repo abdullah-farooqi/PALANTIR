@@ -1,3 +1,10 @@
+# Every service: logs rotate at 5 x 10 MB, so months unattended cannot fill the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 # Both Celery workers share this definition. They differ only in the queues they consume: a slow batch of
 # threat-intel lookups on the pcap worker must never keep the metrics and alert jobs (queue "default") waiting.
 x-celery-worker: &celery-worker
@@ -7,10 +14,19 @@ x-celery-worker: &celery-worker
   image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
   restart: unless-stopped
   stop_grace_period: 30s
+  logging: *logging
+  mem_limit: 1g  # the packet-analysis worker overrides this
+  # Healthy while this worker answers a ping through Redis.
+  healthcheck:
+    test: ["CMD-SHELL", "celery -A workers.celery_app.celery_app inspect ping -t 10 2>/dev/null | grep -q \"@$$HOSTNAME: OK\""]
+    interval: 60s
+    timeout: 30s
+    retries: 3
+    start_period: 60s
   cap_drop: [ALL]
   # run_tshark starts tshark as "nobody" (it reads untrusted captures), which needs these two and nothing else.
   # Without them the analysis still finishes but skips its protocol pass and says "results are partial".
-  cap_add: [SETUID, SETGID]
+  cap_add: [SETUID, SETGID, KILL]
   security_opt: ["no-new-privileges:true"]  # not read_only: the pcap worker writes temp files and the test stage runs pytest here
   extra_hosts:
     - "host.docker.internal:host-gateway"
@@ -51,11 +67,15 @@ x-celery-worker: &celery-worker
     PCAP_HASH_LOOKUP_MAX_FILES: ${PCAP_HASH_LOOKUP_MAX_FILES:-25}
     PCAP_ALLOWLIST_IPS: ${PCAP_ALLOWLIST_IPS:-}
     PCAP_ALLOWLIST_DOMAINS: ${PCAP_ALLOWLIST_DOMAINS:-}
+    ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    HEARTBEAT_PING_URL: ${HEARTBEAT_PING_URL:-}
 
 services:
   postgres:
     image: postgres:16-alpine
     container_name: palantir-postgres
+    logging: *logging
+    mem_limit: 3g
     restart: unless-stopped
     # Time to checkpoint and close the WAL cleanly on shutdown (default is only 10s).
     stop_grace_period: 60s
@@ -67,16 +87,38 @@ services:
       - "127.0.0.1:${PALANTIR_PORT_DB:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-palantir} -d ${POSTGRES_DB:-palantir}"]
+      # Over TCP: during first start-up a temporary server answers on the socket only, before it is ready for the migrator.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-palantir} -d ${POSTGRES_DB:-palantir}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
+  # One-shot: brings the schema up to date (sql/init.sql once, then each new file in sql/migrations/) and exits.
+  # Backend, workers and beat start only after it succeeds. See sql/migrate.sh.
+  migrate:
+    image: postgres:16-alpine
+    container_name: palantir-migrate
+    logging: *logging
+    mem_limit: 256m
+    restart: "no"
+    entrypoint: ["sh", "/sql/migrate.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-palantir}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-palantir}
+    volumes:
+      - ./sql:/sql:ro
+
   redis:
     image: redis:7-alpine
     container_name: palantir-redis
+    logging: *logging
+    mem_limit: 512m
     restart: unless-stopped
     # appendfsync everysec: queued jobs survive a crash, losing at most the last second.
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
@@ -102,9 +144,11 @@ services:
       dockerfile: Dockerfile
     image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
     container_name: palantir-backend
+    logging: *logging
+    mem_limit: 1g
     restart: unless-stopped
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID]  # the stream view runs tshark as "nobody", like the workers
+    cap_add: [SETUID, SETGID, KILL]  # the stream view runs tshark as "nobody", like the workers, and may stop it
     security_opt: ["no-new-privileges:true"]
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -113,6 +157,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - evidence_data:/var/lib/palantir-evidence
     environment:
@@ -169,6 +215,12 @@ services:
       PCAP_HASH_LOOKUP_MAX_FILES: ${PCAP_HASH_LOOKUP_MAX_FILES:-25}
       PCAP_ALLOWLIST_IPS: ${PCAP_ALLOWLIST_IPS:-}
       PCAP_ALLOWLIST_DOMAINS: ${PCAP_ALLOWLIST_DOMAINS:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     ports:
       # 127.0.0.1 by default. 0.0.0.0 lets hosts on the network register themselves and send heartbeats.
       - "${PALANTIR_API_BIND_IP:-127.0.0.1}:${PALANTIR_PORT_API:-8000}:8000"
@@ -178,6 +230,8 @@ services:
   ui:
     image: caddy:2-alpine
     container_name: palantir-ui
+    logging: *logging
+    mem_limit: 256m
     profiles: ["ui"]
     restart: unless-stopped
     depends_on:
@@ -212,6 +266,8 @@ services:
   edge:
     image: caddy:2-alpine
     container_name: palantir-edge
+    logging: *logging
+    mem_limit: 256m
     profiles: ["edge"]
     restart: unless-stopped
     cap_drop: [ALL]
@@ -231,6 +287,8 @@ services:
   authentik-postgres:
     image: postgres:16-alpine
     container_name: palantir-authentik-postgres
+    logging: *logging
+    mem_limit: 1g
     restart: unless-stopped
     environment:
       POSTGRES_USER: authentik
@@ -247,6 +305,8 @@ services:
   authentik-server:
     image: ${AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server}:${AUTHENTIK_TAG:-2026.8.3}
     container_name: palantir-authentik-server
+    logging: *logging
+    mem_limit: 1g
     command: server
     restart: unless-stopped
     depends_on:
@@ -267,6 +327,8 @@ services:
   authentik-worker:
     image: ${AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server}:${AUTHENTIK_TAG:-2026.8.3}
     container_name: palantir-authentik-worker
+    logging: *logging
+    mem_limit: 1g
     command: worker
     restart: unless-stopped
     depends_on:
@@ -286,6 +348,8 @@ services:
   caddy:
     image: caddy:2-alpine
     container_name: palantir-caddy
+    logging: *logging
+    mem_limit: 256m
     restart: unless-stopped
     depends_on:
       - backend
@@ -306,6 +370,7 @@ services:
       - "${PALANTIR_LAN_BIND_IP:-127.0.0.1}:${PALANTIR_HTTPS_PORT:-8443}:${PALANTIR_HTTPS_PORT:-8443}/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./frontend:/srv/frontend:ro
       - caddy_data:/data
       - caddy_config:/config
 
@@ -314,6 +379,7 @@ services:
   celery_worker:
     <<: *celery-worker
     container_name: palantir-celery-worker
+    mem_limit: 3g  # tshark and rebuilt files from captures up to PCAP_MAX_UPLOAD_MB, two at a time
     command: celery -A workers.celery_app.celery_app worker --loglevel=info -n pcap@%h --concurrency=${CELERY_WORKER_CONCURRENCY:-2} -Q pcap_analysis
     depends_on:
       backend:
@@ -322,6 +388,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       celery_worker_core:
         condition: service_started
       celery_worker_transfer:
@@ -333,7 +401,7 @@ services:
   celery_worker_transfer:
     <<: *celery-worker
     container_name: palantir-celery-worker-transfer
-    command: celery -A workers.celery_app.celery_app worker --loglevel=info -n transfer@%h --concurrency=${CELERY_WORKER_TRANSFER_CONCURRENCY:-2} -Q pcap_transfer
+    command: celery -A workers.celery_app.celery_app worker --loglevel=info -n transfer@%h --concurrency=${CELERY_WORKER_TRANSFER_CONCURRENCY:-2} -Q pcap_transfer,pcap_snapshot
     depends_on:
       backend:
         condition: service_started
@@ -341,6 +409,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # Fleet polling, anomaly scoring and the beat heartbeat.
   celery_worker_metrics:
@@ -354,6 +424,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # Investigations, hash lookups, maintenance and recovery of interrupted work (queue "default").
   celery_worker_core:
@@ -367,6 +439,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   celery_beat:
     build:
@@ -374,15 +448,26 @@ services:
       dockerfile: Dockerfile
     image: ${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}
     container_name: palantir-celery-beat
+    logging: *logging
+    mem_limit: 256m
     restart: unless-stopped
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: celery -A workers.celery_app.celery_app beat --loglevel=info
+    # Beat rewrites its schedule file at start and about every 3 minutes while it sends tasks (measured).
+    healthcheck:
+      test: ["CMD-SHELL", "find /app/celerybeat-schedule -mmin -10 | grep -q ."]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     depends_on:
       backend:
         condition: service_started
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - evidence_data:/var/lib/palantir-evidence
     environment:

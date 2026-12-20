@@ -173,7 +173,7 @@ def test_a_timeout_error_names_what_happened_instead_of_an_empty_reason(monkeypa
         async def __aexit__(self, *exc):
             return False
 
-        async def get(self, *args, **kwargs):
+        def stream(self, *args, **kwargs):
             raise httpx.ReadTimeout("")  # httpx gives timeouts an empty message
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: TimingOut())

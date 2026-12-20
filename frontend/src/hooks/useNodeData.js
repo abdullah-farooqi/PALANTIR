@@ -1,6 +1,6 @@
-import { api } from '../api';
-import { AGENT, CATEGORIES, seriesParams } from '../lib/metrics';
-import { usePolling } from './usePolling';
+import { api } from '../api.js';
+import { AGENT, CATEGORIES, seriesParams } from '../lib/metrics.js';
+import { usePolling } from './usePolling.js';
 
 const NET_MIN_MS = 30 * 60e3;
 const NET_MAX_MS = 2 * 60 * 60e3;
@@ -9,10 +9,8 @@ const NET_MAX_MS = 2 * 60 * 60e3;
 const SECTION_CATEGORY = { services: 'services', containers: 'containers', vms: 'vms', sockets: 'connections', storage: 'storage' };
 
 /**
- * Which snapshots a view needs. We deliberately do NOT call GET /nodes/{id}/metrics:
- * it returns up to 200 snapshots per category and the `connections` category can hold
- * thousands of sockets per snapshot. Instead we ask /series for just the newest
- * snapshot (limit=1) of the categories on screen.
+ * Which snapshots a view needs. The `connections` category can hold thousands of sockets
+ * per snapshot, so we ask /series for just the newest snapshot (limit=1) of the categories on screen.
  */
 function plan(view, section) {
   if (view === 'overview') return { agent: ['system', 'storage', 'processes', 'network'], cpu: true, net: true };
@@ -113,26 +111,17 @@ export function useNodeData(nodeId, range, refreshMs, view = 'overview', section
   );
 }
 
-export async function fetchNodeSummary(nodeId) {
-  if (!nodeId) return null;
-  const categories = ['system', 'storage'];
+const PART_NAMES = { status: 'collection status', active: 'active alerts', cpu: 'CPU history', net: 'network history', storageSeries: 'disk history' };
+
+/** One line per request that failed while others answered: the charts it fed would otherwise just look empty. */
+export function failedParts(errors) {
+  return Object.entries(errors || {}).map(([name, message]) => (
+    `Could not load ${PART_NAMES[name] || `${name.replace(/^agent:/, '')} readings`}: ${message}`
+  ));
+}
+
+/** A grid card's CPU sparkline: the last 5 minutes of per-second samples. Its numbers come from GET /fleet/hosts. */
+export function fetchCpuHistory(nodeId) {
   const since = new Date(Date.now() - 5 * 60e3).toISOString();
-  const tasks = [
-    ...categories.map((c) => newest(nodeId, c, AGENT)),
-    // Bandwidth needs two different readings; some stored snapshots repeat one, so ask for a few.
-    api.getSeries(nodeId, 'network', { source: AGENT, kind: 'full', since, limit: 5 }),
-    // The sparkline uses per-second samples only, not regular snapshots.
-    api.getSeries(nodeId, 'system', { source: AGENT, kind: 'samples', since, limit: 300 }),
-  ];
-  const results = await Promise.allSettled(tasks);
-  const agent = {};
-  categories.forEach((cat, idx) => {
-    const res = results[idx];
-    if (res.status === 'fulfilled' && res.value) agent[cat] = res.value;
-  });
-  const networkRes = results[categories.length];
-  const networkHistory = networkRes.status === 'fulfilled' ? networkRes.value?.items || [] : [];
-  const cpuSeriesRes = results[categories.length + 1];
-  const cpuItems = (cpuSeriesRes && cpuSeriesRes.status === 'fulfilled' && cpuSeriesRes.value && cpuSeriesRes.value.items) ? cpuSeriesRes.value.items : [];
-  return { latest: assemble(agent), history: cpuItems, networkHistory };
+  return api.getSeries(nodeId, 'system', { source: AGENT, kind: 'samples', since, limit: 300 }).then((r) => r.items || []);
 }

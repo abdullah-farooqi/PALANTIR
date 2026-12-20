@@ -83,8 +83,8 @@ def test_the_unspecified_address_is_not_a_collector(url):
         validate_collector_url(url)
 
 
-def _row(active=True, key=None, url=URL):
-    return SimpleNamespace(active=active, agent_token=key, collector_url=url)
+def _row(active=True, key=None, url=URL, pending=False):
+    return SimpleNamespace(active=active, agent_token=key, collector_url=url, pending_approval=pending)
 
 
 @pytest.mark.parametrize("row,asked_url,asked_key,words", [
@@ -98,6 +98,9 @@ def test_an_enrollment_refusal_names_its_reason_and_the_way_out(row, asked_url, 
     assert words in reason and "admin" in reason
 
 
-@pytest.mark.parametrize("row,asked_url,asked_key", [(_row(key=OWN_KEY), URL, OWN_KEY), (_row(key=None), URL, None)])
+@pytest.mark.parametrize("row,asked_url,asked_key", [
+    (_row(key=OWN_KEY), URL, OWN_KEY), (_row(key=None), URL, None),
+    (_row(active=False, key=OWN_KEY, pending=True), URL, OWN_KEY),  # waiting for approval, not deactivated
+])
 def test_the_hosts_own_record_is_not_refused(row, asked_url, asked_key):
     assert _enroll_refusal(row, asked_url, asked_key) is None

@@ -124,6 +124,10 @@ def _merge_locked(investigation_id: int, snapshot_id: str) -> dict[str, Any]:
     final = directory / f"evidence-snapshot-{snapshot_id}.pcap.zst"
     partial = final.with_suffix(".partial")
     try:
+        # One analysis is sized for one capture up to the upload limit. A bigger merge would hit its budgets or be
+        # killed at the time limit, and then no file of the snapshot would ever be analysed.
+        if sum(path.stat().st_size for path in info["paths"]) > settings.PCAP_MAX_UPLOAD_MB * 1024 * 1024:
+            raise MergeError("the files together are over the upload limit, too big for one analysis")
         stats = merge_captures(info["paths"], partial)
         os.replace(partial, final)
     except Exception as exc:

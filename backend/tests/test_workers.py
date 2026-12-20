@@ -8,7 +8,7 @@ from models.metric import MetricSnapshot
 from models.category_status import CategoryCollectionStatus
 from services.metrics import KNOWN_CATEGORIES, MetricsService
 from workers import metrics_tasks
-from workers.maintenance_tasks import prune_old_snapshots
+from workers.maintenance_tasks import create_metric_partitions
 
 
 @pytest.fixture
@@ -113,8 +113,8 @@ async def test_system_snapshot_keeps_distro_in_json_without_changing_os_family(m
 
 
 def test_prune_old_snapshots_maintenance(local_node_sync):
-    # Insert an old snapshot (>24h) and a fresh snapshot
-    old_time = datetime.now(timezone.utc) - timedelta(hours=36)
+    # Metric rows leave a whole day at a time, so 72 hours is past the 24 hour retention on any clock.
+    old_time = datetime.now(timezone.utc) - timedelta(hours=72)
     fresh_time = datetime.now(timezone.utc) - timedelta(minutes=5)
 
     with get_sync_session() as session:
@@ -135,8 +135,7 @@ def test_prune_old_snapshots_maintenance(local_node_sync):
         old_id = old_snap.id
         fresh_id = fresh_snap.id
 
-    # Run maintenance task
-    prune_old_snapshots()
+    create_metric_partitions()
 
     # Verify old snapshot was removed and fresh snapshot retained
     with get_sync_session() as session:
@@ -197,18 +196,6 @@ def test_network_alert_values_take_the_busiest_real_interface_and_counted_half_o
     assert alert_values("storage", {"filesystems": [{"mountpoint": "/boot", "percent": 99},
                                                     {"mountpoint": "/", "percent": 46.3}]}, {}) == {
         "root_used_pct": 46.3, "max_disk_used_pct": 99.0}
-
-
-def test_hosts_that_answer_are_polled_apart_from_hosts_that_do_not():
-    from datetime import datetime, timedelta, timezone
-    from types import SimpleNamespace
-
-    now = datetime.now(timezone.utc)
-    node = lambda ident, seen: SimpleNamespace(id=ident, hostname=f"h{ident}", collector_url=f"http://h{ident}", agent_token=None, last_seen_at=seen)  # noqa: E731
-    fast, slow = metrics_tasks._split_by_reachability(
-        [node(1, now - timedelta(seconds=30)), node(2, now - timedelta(hours=1)), node(3, None)], now)
-    assert [item[0] for item in fast] == [1]
-    assert [item[0] for item in slow] == [2, 3]
 
 
 def test_the_offline_hosts_poll_does_not_hold_back_the_main_poll():

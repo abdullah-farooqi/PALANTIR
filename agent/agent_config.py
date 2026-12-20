@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import psutil
 
 
-APP_VERSION = "0.1.0"
+APP_VERSION = os.getenv("APP_VERSION", "0.1.0")  # the image sets it from its build (git tag or commit)
 
 
 SCHEMA_VERSION = "1.0"
@@ -29,7 +29,7 @@ HOST_SYS = Path(os.getenv("HOST_SYS", "/host/sys" if Path("/host/sys").exists() 
 HOST_ROOT = Path(os.getenv("HOST_ROOT", "/host" if Path("/host").exists() else "/"))
 
 
-HOST_LOG = Path(os.getenv("HOST_LOG", "/host/var/log"))
+HOST_LOG = Path(os.getenv("HOST_LOG", str(HOST_ROOT / "var/log")))
 
 
 AGENT_TOKEN = os.getenv("PALANTIR_AGENT_TOKEN", "")
@@ -41,7 +41,7 @@ LOG_MIN_PRIORITY = int(os.getenv("LOG_MIN_PRIORITY", "7"))
 LOG_LIMIT_MAX = int(os.getenv("LOG_LIMIT_MAX", "5000"))
 
 
-APP_LOG_GLOBS = [item for item in os.getenv("APP_LOG_GLOBS", "/host/var/log/**/*.log").split(",") if item]
+APP_LOG_GLOBS = [item for item in os.getenv("APP_LOG_GLOBS", f"{HOST_LOG}/**/*.log").split(",") if item]
 
 
 def _first_socket(candidates: list[str], default: str) -> Path:

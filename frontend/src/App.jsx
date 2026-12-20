@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { api } from './api';
 import { useFleet } from './hooks/useFleet';
-import { useNodeData } from './hooks/useNodeData';
+import { failedParts, useNodeData } from './hooks/useNodeData';
 import { RANGES } from './lib/metrics';
 import { CAN_WRITE } from './lib/role';
 import ErrorBoundary from './components/ui/ErrorBoundary';
@@ -296,6 +296,8 @@ function Dashboard() {
         onSelectNode={selectNodeDetail}
         onAddNode={() => setShowAdd(true)}
         onRemoveNode={removeNode}
+        onHostsChanged={fleet.refresh}
+        onToast={notify}
         CAN_WRITE={CAN_WRITE}
         onPivot={openPivot}
       />
@@ -349,6 +351,7 @@ function Dashboard() {
         {fleet.data && <ConnectionBanner />}
         {nodeData.error && node && nodeData.data && ['overview', 'inventory', 'system', 'events'].includes(view) && <ErrorLine warn>{nodeData.error}</ErrorLine>}
         {nodeData.error && node && !nodeData.data && ['overview', 'inventory', 'system', 'events'].includes(view) && <ErrorLine>{nodeData.error}</ErrorLine>}
+        {node && ['overview', 'inventory', 'system'].includes(view) && failedParts(nodeData.data?.errors).map((line) => <ErrorLine warn key={line}>{line}</ErrorLine>)}
         {body}
       </TopBar>
       {showAdd && <AddNodeModal onClose={() => setShowAdd(false)} onCreated={(n) => { setShowAdd(false); setSelectedId(n.id); fleet.refresh(); notify(`registered ${n.hostname}`); }} />}

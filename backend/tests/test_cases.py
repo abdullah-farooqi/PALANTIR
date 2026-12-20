@@ -32,7 +32,7 @@ def _as(monkeypatch, role: str) -> AsyncClient:
 
 
 async def _listed(client: AsyncClient, inv_id: int) -> dict:
-    return next(i for i in (await client.get("/api/v1/investigations")).json() if i["id"] == inv_id)
+    return next(i for i in (await client.get("/api/v1/investigations/search", params={"limit": 500})).json()["items"] if i["id"] == inv_id)
 
 
 @pytest.mark.asyncio

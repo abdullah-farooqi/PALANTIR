@@ -172,13 +172,23 @@ palantir.home.arpa {
 			}
 		}
 
-		# Protect API docs and other non-API backend routes with any read-or-better role.
+		# The dashboard and the API docs need any read-or-better role. The API docs come from the backend; everything
+		# else is the built dashboard (cd frontend && npm run build).
 		handle @any_role {
-			reverse_proxy backend:8000 {
-				header_up -Authorization
-				header_up -X-Authentik-Groups
-				header_up -X-Authentik-Username
-				header_up -X-Palantir-Actor
+			@api_docs path /docs /docs/* /redoc /openapi.json
+			handle @api_docs {
+				reverse_proxy backend:8000 {
+					header_up -Authorization
+					header_up -X-Authentik-Groups
+					header_up -X-Authentik-Username
+					header_up -X-Palantir-Actor
+				}
+			}
+			handle {
+				# The parent folder is mounted, so Docker never creates a root-owned dist before the first build.
+				root * /srv/frontend/dist
+				try_files {path} /index.html
+				file_server
 			}
 		}
 		handle {

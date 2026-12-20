@@ -16,9 +16,8 @@ from sqlalchemy import or_, select
 
 from core.config import settings
 from core.database import get_sync_session
-from models.node import MonitoredNode
 from models.pcap_analysis import PcapAnalysisRuns, PcapArtifacts, PcapIocs
-from services.pcap_views import collector_endpoints, internal_session_ids, sent_hashes
+from services.pcap_views import collector_endpoints, internal_session_ids, sent_hashes, polled_collector_urls
 from workers.celery_app import celery_app
 from workers.pcap_pipeline import _cache_get, _cache_put, compute_severity
 
@@ -127,7 +126,7 @@ def _virustotal_slot(now: datetime) -> str:
 
 def rebuilt_files(session: Any, run_id: str) -> list[Any]:
     """Distinct rebuilt files, leaving out web pages, scripts, API bodies and PALANTIR's own traffic."""
-    own = collector_endpoints(session.execute(select(MonitoredNode.collector_url)).scalars())
+    own = collector_endpoints(session.execute(polled_collector_urls()).scalars())
     rows = session.execute(
         select(PcapArtifacts).where(
             PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type == "http_file",

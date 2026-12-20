@@ -17,11 +17,11 @@ TOKEN = "agent-token-for-heartbeat-tests-0123456789"
 URL = "/api/v1/nodes/heartbeat"
 
 
-def _node(active=True):
+def _node(active=True, own_key=None):
     machine = uuid4().hex
     with get_sync_session() as session:
         node = MonitoredNode(hostname=f"roaming-{machine[:8]}", machine_id=machine,
-                             collector_url="http://192.168.1.10:20000", active=active)
+                             collector_url="http://192.168.1.10:20000", active=active, agent_token=own_key)
         session.add(node)
         session.commit()
         return node.id, machine
@@ -50,12 +50,23 @@ async def _send(monkeypatch, report):
 
 @pytest.mark.asyncio
 async def test_signed_report_moves_the_host_and_replays_are_refused(monkeypatch):
-    node_id, machine = _node()
-    report = _report(machine, "http://10.8.0.5:20000")
+    own_key = "own-key-for-heartbeat-tests-0123456789abcdef"
+    node_id, machine = _node(own_key=own_key)
+    report = _report(machine, "http://10.8.0.5:20000", token=own_key)
     first = await _send(monkeypatch, report)
     assert first.status_code == 200 and first.json() == {"status": "updated", "node_id": node_id}
     assert (await _send(monkeypatch, report)).status_code == 409
     assert _stored(node_id)[0] == "http://10.8.0.5:20000"
+
+
+@pytest.mark.asyncio
+async def test_a_shared_key_host_cannot_be_moved_by_a_report(monkeypatch):
+    # Every shared-key host holds the same key, so one of them could sign a move for another.
+    node_id, machine = _node()
+    moved = await _send(monkeypatch, _report(machine, "http://10.8.0.5:20000"))
+    assert moved.status_code == 403 and "host setup" in moved.json()["detail"]
+    assert (await _send(monkeypatch, _report(machine, "http://192.168.1.10:20000"))).json()["status"] == "unchanged"
+    assert _stored(node_id)[0] == "http://192.168.1.10:20000"
 
 
 @pytest.mark.asyncio

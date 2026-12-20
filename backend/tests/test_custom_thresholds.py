@@ -15,7 +15,7 @@ from models.collection_settings import CollectionSettings
 from models.node import MonitoredNode
 from models.service_heartbeat import ServiceHeartbeat
 from models.threshold import SystemAlertThreshold
-from workers.metrics_tasks import HEARTBEAT, claim_poll
+from workers.metrics_tasks import ABANDONED_POLL_SECONDS, HEARTBEAT, claim_poll
 
 
 @pytest.fixture
@@ -113,6 +113,6 @@ def test_a_poll_starts_only_once_the_interval_has_passed_and_the_last_one_finish
         assert claim_poll(session, now) is False  # finished, but only 10 s of 30 have passed
         assert claim_poll(session, now + timedelta(seconds=28)) is True  # within the tick slack
         assert claim_poll(session, now + timedelta(seconds=90)) is False  # that poll never finished
-        assert claim_poll(session, now + timedelta(seconds=28 + 301)) is True  # an abandoned poll stops blocking
+        assert claim_poll(session, now + timedelta(seconds=28 + ABANDONED_POLL_SECONDS + 1)) is True  # an abandoned poll stops blocking
         session.get(CollectionSettings, 1).interval_seconds = 60
         session.commit()

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import itertools
 import os
 from collections import Counter
 import socket
 from pathlib import Path
 from typing import Any
-from common import _host_net_file, _read_text, _status_data
+from common import _host_net_lines, _read_text, _status_data
 import agent_config
 
 
@@ -75,7 +76,7 @@ def collect_connections() -> dict[str, Any]:
     total_count = 0
     states: Counter[str] = Counter()  # every TCP socket, so a SYN flood shows past the row limit
     for table, kind, ipv6 in (("tcp", "tcp", False), ("tcp6", "tcp", True), ("udp", "udp", False), ("udp6", "udp", True)):
-        for line in _host_net_file(table).splitlines()[1:]:
+        for line in itertools.islice(_host_net_lines(table), 1, None):
             fields = line.split()
             if len(fields) < 10:
                 continue

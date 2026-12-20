@@ -62,6 +62,7 @@ export function filterInvestigations(items, search) {
 export function resultLimitMessages(limits) {
   return [
     limits?.artifacts_dropped && `${limits.artifacts_dropped} artifact record(s) were not stored (per-run ceiling)`,
+    limits?.bodies_not_unpacked && `${limits.bodies_not_unpacked} compressed body(ies) were kept packed: the run reached its total unpacking limit, so their contents were not inspected`,
     limits?.packets_over_connection_cap && `${limits.packets_over_connection_cap} packet(s) from connections beyond the per-run connection ceiling were not inspected`,
     limits?.capped_streams && `${limits.capped_streams} TCP stream(s) hit the memory ceiling and were only partly inspected`,
     limits?.tshark_pass_skipped && 'The second analysis pass (TLS server details, QUIC) did not run, so those findings are missing from this result',

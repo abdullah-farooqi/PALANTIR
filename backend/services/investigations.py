@@ -352,6 +352,34 @@ def _schedule_alert_snapshot(job: dict[str, Any], countdown: int) -> bool:
         return False
 
 
+async def _history_start(session, node_id: int, now: float) -> float:
+    """As far back as the host is set to keep; a host without its own setting uses the default."""
+    kept = (await _execute(session, select(MonitoredNode.pcap_history_minutes).where(MonitoredNode.id == node_id))).scalar_one_or_none()
+    return now - (kept or settings.PCAP_ALERT_HISTORY_MINUTES) * 60
+
+
+async def queue_trigger_capture(
+    session, *, node_id: int, investigation_id: int, trigger_type: str, alert_event_id: int | None = None,
+) -> bool:
+    """Hand an alert or anomaly capture to the snapshot worker: the host can take minutes to answer, longer than a poll."""
+    job = {"node_id": node_id, "investigation_id": investigation_id, "trigger_type": trigger_type,
+           "alert_event_id": alert_event_id, "since": await _history_start(session, node_id, time.time())}
+    if _schedule_alert_snapshot(job, 0):
+        return True
+    session.add(InvestigationEvidence(
+        investigation_id=investigation_id,
+        alert_event_id=alert_event_id,
+        node_id=node_id,
+        evidence_type="pcap_collection",
+        capture_trigger_type=trigger_type,
+        captured_at=datetime.now(timezone.utc),
+        status="failed",
+        error_message="The capture could not be submitted to the worker queue.",
+    ))
+    await _maybe_await(session.commit())
+    return False
+
+
 async def capture_trigger_evidence(
     session,
     *,
@@ -370,9 +398,7 @@ async def capture_trigger_evidence(
     """
     now = time.time()
     if since is None:
-        # Ask for as much as the host is set to keep; a host without its own setting uses the default.
-        kept = (await _execute(session, select(MonitoredNode.pcap_history_minutes).where(MonitoredNode.id == node_id))).scalar_one_or_none()
-        since = now - (kept or settings.PCAP_ALERT_HISTORY_MINUTES) * 60
+        since = await _history_start(session, node_id, now)
     # Drop the notes left by earlier failed attempts; this attempt records its own result.
     stale = (await _execute(session, select(InvestigationEvidence).where(
         InvestigationEvidence.investigation_id == investigation_id,
@@ -428,40 +454,3 @@ async def repeated_alert(session, event: AlertEvent) -> AlertEvent | None:
         AlertEvent.received_at <= event.received_at,
         AlertEvent.received_at > event.received_at - timedelta(seconds=settings.PCAP_ALERT_COOLDOWN_SECONDS),
     ).order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc()).limit(1))).scalar_one_or_none()
-
-
-async def request_pcap_evidence_for_alert(
-    session,
-    event_id: int,
-    node_id: int,
-    investigation_id: int,
-) -> int:
-    """Pin an alert capture unless the event is outside severity or cooldown policy."""
-    event = (await _execute(session, select(AlertEvent).where(
-        AlertEvent.id == event_id,
-        AlertEvent.node_id == node_id,
-    ))).scalar_one_or_none()
-    if event is None or event.status not in {"WARNING", "CRITICAL"}:
-        return 0
-
-    if await repeated_alert(session, event) is not None:
-        session.add(InvestigationEvidence(
-            investigation_id=investigation_id,
-            alert_event_id=event_id,
-            node_id=node_id,
-            evidence_type="pcap_collection",
-            capture_trigger_type="alert",
-            captured_at=datetime.now(timezone.utc),
-            status="unavailable",
-            error_message="Capture skipped by the per-alert cooldown; this alert repeated within the active episode.",
-        ))
-        await _maybe_await(session.commit())
-        return 0
-
-    return await capture_trigger_evidence(
-        session,
-        node_id=node_id,
-        investigation_id=investigation_id,
-        trigger_type="alert",
-        alert_event_id=event_id,
-    )

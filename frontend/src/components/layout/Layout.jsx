@@ -41,6 +41,8 @@ const MAIN_NAV = [
 
 const OWN_HEADING = ['fleet-overview', 'fleet', 'pcap', 'agent'];
 
+const ROLE_NAMES = { admin: 'Administrator', operator: 'Operator', analyst: 'Analyst', read: 'Read only' };
+
 function getPage(view) {
   if (view === 'overview') return 'Host Overview';
   if (view === 'inventory') return 'Host Inventory';
@@ -127,8 +129,8 @@ export function TopBar({
           <Settings2 size={17} strokeWidth={1.8} /><span className="shell-nav-text">Settings</span>
         </button>
         <div className="shell-user-row">
-          <span className="shell-user-avatar">{UI_ROLE === 'admin' ? 'A' : 'R'}</span>
-          <span className="shell-user-copy"><strong>{UI_ROLE === 'admin' ? 'Administrator' : 'Read only'}</strong><small>{UI_ROLE === 'admin' ? 'Admin access' : 'Read access'}</small></span>
+          <span className="shell-user-avatar">{(UI_ROLE[0] || 'R').toUpperCase()}</span>
+          <span className="shell-user-copy"><strong>{ROLE_NAMES[UI_ROLE] || 'Read only'}</strong><small>{UI_ROLE === 'none' ? 'No access' : `${UI_ROLE[0].toUpperCase()}${UI_ROLE.slice(1)} access`}</small></span>
         </div>
       </aside>
 

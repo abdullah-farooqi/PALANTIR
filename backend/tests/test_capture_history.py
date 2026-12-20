@@ -211,7 +211,7 @@ def test_transfers_in_flight_count_against_the_storage_limit(case, monkeypatch):
         rows = [InvestigationEvidence(node_id=case[0], investigation_id=case[1], status=status,
                                       collector_file_id=f"capture_20261201T00000{n}Z_0123456789ab.pcap",
                                       collector_size_bytes=size, upload_started_at=datetime.now(timezone.utc))
-                for n, (status, size) in enumerate((("uploading", 900 * 1024**2), ("queued", 300 * 1024**2)))]
+                for n, (status, size) in enumerate((("uploading", 900 * 1024**2), ("queued", 150 * 1024**2)))]
         session.add_all(rows)
         session.commit()
         queued_id = rows[1].id
@@ -426,7 +426,7 @@ def test_an_alert_hovering_at_its_level_starts_one_investigation_and_one_capture
             AgentInvestigation.node_id == case[0], AgentInvestigation.trigger_type == "alert")).scalars().all()
 
     assert [e.status for e in events] == ["WARNING", "CLEAR", "WARNING"]
-    assert len(alert_investigations) == 1 and len(FakeCollector.calls) == 1
+    assert len(alert_investigations) == 1 and len(collector[0]) == 1  # one capture queued
     assert events[2].investigation_id == events[0].investigation_id == alert_investigations[0]
 
 
@@ -498,4 +498,4 @@ def test_an_alert_after_one_whose_investigation_never_started_gets_its_own(case,
     assert [e.status for e in events] == ["WARNING", "CLEAR", "WARNING"]
     assert events[0].threshold == 80.0 and events[1].threshold is None
     assert len(started) == 1 and events[2].investigation_id == started[0].id
-    assert len(FakeCollector.calls) == 1
+    assert len(collector[0]) == 1  # one capture queued

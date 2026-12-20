@@ -20,10 +20,12 @@ jobs:
   lint:
     name: Workflow & Script Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # scripts/tests/test_schema_migrate.sh upgrades from an older commit's schema
 
       # An invalid workflow file does not fail a check on GitHub; it just never runs.
       - name: Lint GitHub workflows
@@ -33,7 +35,7 @@ jobs:
           -color
 
       - name: Lint shell scripts
-        run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh
+        run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh sql/migrate.sh deploy/systemd/*.sh
 
       - name: Check installer port safety and piped installation
         run: |
@@ -50,7 +52,7 @@ jobs:
       - name: Audit Python dependencies
         run: |
           python -m pip install --quiet pip-audit
-          pip-audit -r backend/requirements.txt
+          pip-audit --no-deps -r backend/constraints.txt  # the exact versions the image installs
           pip-audit -r agent/requirements.txt
 
       - name: Audit frontend dependencies that ship to the browser
@@ -114,11 +116,12 @@ jobs:
         run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
 
       - name: Initialize Database Schema
-        run: |
-          for sql_file in sql/init.sql sql/migrations/*.sql; do
-            echo "Applying $sql_file..."
-            PGPASSWORD=palantir psql -v ON_ERROR_STOP=1 -q -h localhost -U palantir -d palantir -f "$sql_file"
-          done
+        run: sh sql/migrate.sh
+        env:
+          PGHOST: localhost
+          PGUSER: palantir
+          PGPASSWORD: palantir
+          PGDATABASE: palantir
 
       - name: Run Pytest Test Suite
         working-directory: backend
@@ -200,10 +203,14 @@ jobs:
       AGENT_AUTH_TOKEN: ci-agent-token-0123456789abcdef0123456789abcdef
       AUTHENTIK_SECRET_KEY: ci-only-authentik-secret-key-0123456789abcdef0123456789abcdef
       AUTHENTIK_POSTGRES_PASSWORD: ci-only-authentik-postgres-password-20261005
+      # .env.example starts new installs on false; the test suite checks the code default and changes it per test.
+      ALLOW_SHARED_AGENT_TOKEN: "true"
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the schema upgrade test reads an older commit's init.sql
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -227,7 +234,11 @@ jobs:
         run: docker compose build
 
       - name: Build host collector image
-        run: docker build -t palantir-host-collector:latest ./agent
+        run: |
+          # The collector reports this version: the release tag, or the commit for any other build.
+          version="sha-${GITHUB_SHA::7}"
+          [[ "$GITHUB_REF" != refs/tags/v* ]] || version="${GITHUB_REF_NAME#v}"
+          docker build --build-arg APP_VERSION="$version" -t palantir-host-collector:latest ./agent
 
       # Catches a module missing from the image, which the source-tree tests cannot see.
       - name: Verify the collector image starts
@@ -282,6 +293,10 @@ jobs:
           PALANTIR_BACKEND_IMAGE=palantir-backend:test docker compose up -d --no-deps --force-recreate backend
           timeout 60s bash -c 'until curl -sf http://localhost:8000/healthz; do sleep 2; done'
           docker compose exec -T backend pytest tests/ -v
+
+      # A fresh install and upgrades from the old schema must end with every column the models declare.
+      - name: Schema install and upgrade
+        run: PALANTIR_TEST_IMAGE=palantir-backend:test bash scripts/tests/test_schema_migrate.sh
 
       - name: Save smoke-tested images for delivery
         if: env.PUBLISH == 'true'

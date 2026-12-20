@@ -307,3 +307,15 @@ def test_real_tshark_reads_arp_senders_and_dhcp_servers(tmp_path):
     assert arp == [("10.0.0.1", "aa:aa:aa:aa:aa:01", 2), ("10.0.0.1", "bb:bb:bb:bb:bb:02", 1)]  # the 0.0.0.0 probe is not a binding
     dhcp = {i["metadata"]["server_id"]: i["metadata"]["offered"] for i in items if i["type"] == "dhcp_server"}
     assert dhcp == {"10.0.0.1": ["10.0.0.50"], "10.0.0.250": ["10.0.0.60"]}
+
+
+@pytest.mark.skipif(not shutil.which("tshark"), reason="tshark is not installed")
+def test_tshark_output_is_cut_at_the_cap_while_it_is_read(tmp_path):
+    from scapy.all import wrpcap
+
+    capture = tmp_path / "many.pcap"
+    wrpcap(str(capture), _tcp_session(40010, 21, [("c", b"USER a\r\n")] * 200))
+    whole = dissect.run_tshark(capture, ["-T", "fields", "-e", "frame.number"], 60, max_output=1 << 20)
+    assert len(whole.stdout) > 500
+    cut = dissect.run_tshark(capture, ["-T", "fields", "-e", "frame.number"], 60, max_output=100)
+    assert cut.stdout == whole.stdout[:100]

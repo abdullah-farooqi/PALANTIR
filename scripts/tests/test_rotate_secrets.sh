@@ -20,4 +20,27 @@ check "rotating again keeps both retired tokens" '[ "$(sed -n "s/^PALANTIR_API_P
 bash "$ROOT/scripts/Rotate-Secrets.sh" --finish >/dev/null 2>&1
 check "--finish drops the retired tokens" 'grep -qx "PALANTIR_API_PREVIOUS_TOKENS=" "$WORK/.env"'
 check "a token that is not set is not invented" '! bash "$ROOT/scripts/Rotate-Secrets.sh" read >/dev/null 2>&1'
+
+# In a checkout, the running containers that carry a token are recreated, ui and edge included (they are in compose
+# profiles, so a plain "docker compose up -d" would leave them on the old token). Docker is a stand-in.
+mkdir -p "$WORK/repo/scripts" "$WORK/bin"
+cp "$ROOT/scripts/Rotate-Secrets.sh" "$WORK/repo/scripts/"
+printf 'PALANTIR_API_ADMIN_TOKEN=%s\n' "$OLD" > "$WORK/repo/.env"
+cat > "$WORK/bin/docker" <<STUB
+#!/bin/sh
+echo "docker \$*" >> "$WORK/calls"
+case "\$1" in ps) cat "$WORK/running" ;; esac
+exit 0
+STUB
+chmod +x "$WORK/bin/docker"
+printf 'palantir-backend\npalantir-ui\npalantir-edge\npalantir-celery-beat\n' > "$WORK/running"; : > "$WORK/calls"
+env -u PALANTIR_ENV_FILE PATH="$WORK/bin:$PATH" bash "$WORK/repo/scripts/Rotate-Secrets.sh" admin > /dev/null 2>&1
+check "rotating recreates the running backend, ui and edge on the new token" \
+  'grep -qx "docker compose --profile ui --profile edge up -d --no-deps backend ui edge" "$WORK/calls"'
+: > "$WORK/calls"
+env -u PALANTIR_ENV_FILE PATH="$WORK/bin:$PATH" bash "$WORK/repo/scripts/Rotate-Secrets.sh" --finish > /dev/null 2>&1
+check "--finish recreates them too, so none keeps a dropped token" 'grep -q "up -d --no-deps backend ui edge" "$WORK/calls"'
+: > "$WORK/running"; : > "$WORK/calls"
+env -u PALANTIR_ENV_FILE PATH="$WORK/bin:$PATH" bash "$WORK/repo/scripts/Rotate-Secrets.sh" admin > /dev/null 2>&1
+check "with nothing running, nothing is started" '! grep -q "compose" "$WORK/calls"'
 exit "$FAILED"

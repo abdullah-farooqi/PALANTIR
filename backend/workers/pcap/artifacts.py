@@ -21,6 +21,7 @@ from models.pcap_analysis import (
 )
 
 from workers.pcap import limits
+from workers.pcap.flows import _ByteBudget
 
 logger = logging.getLogger(__name__)
 
@@ -210,11 +211,13 @@ def parse_http_messages(
     max_body: int | None = None,
     request_methods: list[str] | None = None,
     stream_closed: bool = False,
+    decode_budget: _ByteBudget | None = None,
 ) -> list[dict[str, Any]]:
     """Walk a reassembled TCP stream and return every HTTP request/response in order.
 
     request_methods (from the opposite direction) tells HEAD responses apart, and
     stream_closed says whether a close-delimited body is known to be whole.
+    decode_budget caps unpacked bodies across calls; past it a body stays packed.
     """
     limit = max_body if max_body is not None else settings.PCAP_ARTIFACT_MAX_SIZE_MB * 1024 * 1024
     results: list[dict[str, Any]] = []
@@ -281,11 +284,18 @@ def parse_http_messages(
         truncated = total > limit
         encoding = headers.get("content-encoding", "").strip().lower()
         decoded_from = None
+        unpack_cut = False
         if body and complete and not truncated:
-            decoded = _decode_content(body, encoding, limit)
+            room = limit if decode_budget is None else min(limit, decode_budget.limit - decode_budget.used)
+            decoded = _decode_content(body, encoding, room) if room > 0 else None
             if decoded is not None:
                 body, truncated = decoded
                 decoded_from = encoding
+                unpack_cut = truncated and room < limit
+                if decode_budget is not None:
+                    decode_budget.take(len(body))
+            elif room <= 0 and encoding in ("gzip", "x-gzip", "deflate"):
+                unpack_cut = True
 
         message: dict[str, Any] = {
             "version": version.decode(),
@@ -296,6 +306,7 @@ def parse_http_messages(
             "decoded_content_encoding": decoded_from,
             "complete": complete,
             "truncated": truncated,
+            "unpack_budget_hit": unpack_cut,
             "body": body,
         }
         if status_code is None:
@@ -617,6 +628,8 @@ class _ArtifactCollector:
         self.storage = get_storage_backend()
         self.rows: list[PcapArtifacts] = []
         self.dropped = 0
+        self.unpack_budget = _ByteBudget(limits._DECODED_BODY_BUDGET_BYTES)
+        self.not_unpacked = 0
 
     def add(self, artifact_type: str, ids: tuple[int | None, int | None], metadata: dict[str, Any],
             size_bytes: int, **columns: Any) -> None:
@@ -667,18 +680,22 @@ class _ArtifactCollector:
     def http(self, client: bytes, server: bytes, ids: tuple[int | None, int | None], flow_key: str,
              closed: bool, seen_at: str, after_gap: tuple[list[bytes], list[bytes]] = ([], [])) -> None:
         """Transactions from a reassembled stream, plus any readable data beyond gaps."""
-        requests = [m for m in parse_http_messages(client) if m["type"] == "http_request"]
+        budget = self.unpack_budget
+        requests = [m for m in parse_http_messages(client, decode_budget=budget) if m["type"] == "http_request"]
         responses = [
             m for m in parse_http_messages(
-                server, request_methods=[r["method"] for r in requests], stream_closed=closed,
+                server, request_methods=[r["method"] for r in requests], stream_closed=closed, decode_budget=budget,
             )
             if m["type"] == "http_response"
         ]
         for kind, bucket, islands in (("http_request", requests, after_gap[0]), ("http_response", responses, after_gap[1])):
             for island in islands:
-                bucket.extend({**m, "after_gap": True} for m in parse_http_messages(island) if m["type"] == kind)
+                bucket.extend(
+                    {**m, "after_gap": True} for m in parse_http_messages(island, decode_budget=budget) if m["type"] == kind
+                )
         for message in requests + responses:
             message["seen_at"] = seen_at
+            self.not_unpacked += message["unpack_budget_hit"]
         self._emit_http(requests, responses, ids, flow_key)
 
     def http_heads(self, heads: list[tuple[str, bool, bytes]], ids: tuple[int | None, int | None],

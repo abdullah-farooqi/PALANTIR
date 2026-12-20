@@ -33,6 +33,9 @@ for url in "$MASTER_URL" "$ADVERTISE_URL"; do
 done
 [[ "$MASTER_CA" =~ ^[^[:space:]]*$ ]] || fail "PALANTIR_MASTER_CA must be one path without spaces"
 command -v python3 >/dev/null || fail "python3 is required"
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
+  || fail "Python 3.10 or newer is required (this host has $(python3 -V 2>&1)). Use the Docker collector (scripts/Automatic-Host-Setup.sh) instead."
+python3 -c 'import ensurepip, venv' 2>/dev/null || fail "python3 cannot make a venv: install python3-venv (apt) or python3-virtualenv first"
 command -v systemctl >/dev/null || fail "systemd is required"
 command -v tcpdump >/dev/null || echo "WARNING: tcpdump is not installed; packet capture will be unavailable."
 

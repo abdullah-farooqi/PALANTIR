@@ -56,8 +56,15 @@ def collector_endpoints(urls: Iterable[str | None]) -> list[tuple[str, int]]:
     return sorted(endpoints)
 
 
+def polled_collector_urls():
+    """Collectors PALANTIR has really polled or is about to: traffic with these is its own. A host that enrolled
+    itself and was never approved must not be able to hide an address this way."""
+    return select(MonitoredNode.collector_url).where(
+        or_(MonitoredNode.active.is_(True), MonitoredNode.last_collection_at.is_not(None))).distinct()
+
+
 async def known_collectors(session: AsyncSession) -> list[tuple[str, int]]:
-    urls = (await session.execute(select(MonitoredNode.collector_url).distinct())).scalars()
+    urls = (await session.execute(polled_collector_urls())).scalars()
     return collector_endpoints(urls)
 
 
@@ -153,6 +160,17 @@ def _part(artifact: PcapArtifacts) -> dict[str, Any]:
     }
 
 
+# What build_exchanges, _part and the filters read: everything but the headers and body preview.
+_PART_COLUMNS = (
+    PcapArtifacts.id, PcapArtifacts.session_id, PcapArtifacts.artifact_type, PcapArtifacts.source_uri,
+    PcapArtifacts.filename, PcapArtifacts.detected_type, PcapArtifacts.content_type, PcapArtifacts.content_length,
+    PcapArtifacts.size_bytes, PcapArtifacts.sha256, PcapArtifacts.md5, PcapArtifacts.storage_key,
+    PcapArtifacts.is_complete, PcapArtifacts.max_size_exceeded, PcapArtifacts.extraction_error,
+)
+_EXCHANGE_KEYS = ("transaction_index", "direction", "method", "uri", "seen_at", "status_code", "reason",
+                  "uri_truncated", "headers_truncated", "body_missing")
+
+
 def build_exchanges(
     artifacts: list[PcapArtifacts], endpoints: dict[int, tuple[str, int, str, int]],
     signatures: dict[int, list[str]],
@@ -216,12 +234,17 @@ HTTP_VIEWS = {
 async def http_exchanges(
     session: AsyncSession, run_id: str, *, q: str, view: str, include_internal: bool, limit: int, offset: int,
 ) -> dict[str, Any]:
-    artifacts = (await session.execute(
-        select(PcapArtifacts).where(
-            PcapArtifacts.run_id == run_id,
-            PcapArtifacts.artifact_type.in_(("http_request", "http_response", "http_file")),
-        ).order_by(PcapArtifacts.id)
-    )).scalars().all()
+    # Every exchange is needed for the counts, but only its columns and a few metadata keys: the headers and
+    # body preview (several KB each, up to 20,000 per run) are read below for the shown page alone.
+    light_metadata = func.jsonb_build_object(*(part for key in _EXCHANGE_KEYS for part in (key, PcapArtifacts.metadata_json[key])))
+    artifacts = [
+        PcapArtifacts(**row._mapping) for row in (await session.execute(
+            select(*_PART_COLUMNS, light_metadata.label("metadata_json")).where(
+                PcapArtifacts.run_id == run_id,
+                PcapArtifacts.artifact_type.in_(("http_request", "http_response", "http_file")),
+            ).order_by(PcapArtifacts.id)
+        )).all()
+    ]
     collectors = await known_collectors(session)
     sessions = (await session.execute(
         select(TcpSessions.id, TcpSessions.src_ip, TcpSessions.src_port, TcpSessions.dst_ip, TcpSessions.dst_port,
@@ -249,6 +272,14 @@ async def http_exchanges(
         ]
     counts = {name: sum(1 for e in visible if match(e)) for name, match in HTTP_VIEWS.items()}
     chosen = [e for e in visible if HTTP_VIEWS[view](e)]
+    page = chosen[offset:offset + limit]
+    parts = [part for e in page for part in (e["request"], e["response"], *e["uploads"]) if part]
+    headers = dict((await session.execute(
+        select(PcapArtifacts.id, PcapArtifacts.metadata_json["headers"])
+        .where(PcapArtifacts.id.in_([part["artifact_id"] for part in parts]))
+    )).all()) if parts else {}
+    for part in parts:
+        part["headers"] = headers.get(part["artifact_id"]) or {}
     return {
         "total": len(chosen),
         "counts": counts,
@@ -256,5 +287,5 @@ async def http_exchanges(
             e for e in everything if e["session_id"] not in internal_ids
         ]),
         "headers_cut": sum(1 for e in visible if (e["request"] or {}).get("headers_truncated")),
-        "items": chosen[offset:offset + limit],
+        "items": page,
     }

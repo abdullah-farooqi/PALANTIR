@@ -4,7 +4,7 @@
 FROM python:3.12-slim AS builder
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python -m venv --without-pip /opt/venv
-COPY requirements.txt .
+COPY requirements.txt constraints.txt ./
 # zstandard ships its compiled backend twice; the C one is used whenever it exists.
 RUN pip --python /opt/venv/bin/python install --retries 5 --timeout 60 -r requirements.txt \
     && cd /opt/venv/lib/python3.12/site-packages \
@@ -14,7 +14,7 @@ RUN pip --python /opt/venv/bin/python install --retries 5 --timeout 60 -r requir
 
 # Test stage (not part of the default build): the same venv plus pytest, for `docker build --target test`.
 FROM builder AS test-deps
-COPY requirements-dev.txt requirements.txt ./
+COPY requirements-dev.txt requirements.txt constraints.txt ./
 RUN pip --python /opt/venv/bin/python install -r requirements-dev.txt
 
 # Runtime stage: the venv, tshark and the application.

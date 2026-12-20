@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import copy
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from concurrent.futures import TimeoutError as FutureTimeout  # not the builtin before Python 3.11
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import psutil
@@ -41,6 +43,8 @@ _CANONICAL_EXECUTOR = ThreadPoolExecutor(max_workers=len(COLLECTORS), thread_nam
 _CANONICAL_LOCK = threading.RLock()
 
 
+# last_attempt and last_success are time.monotonic() readings: a wall clock stepped back must not freeze
+# the cache or make old data look fresh. They become wall-clock times only when shown.
 _CANONICAL_CACHE: dict[str, dict[str, Any]] = {}
 
 
@@ -57,7 +61,7 @@ def _category_task(category: str) -> None:
         if state not in {"available", "partial", "not_configured", "unsupported", "permission_denied", "unavailable"}:
             state = "unavailable"
         with _CANONICAL_LOCK:
-            entry["last_attempt"] = datetime.now(timezone.utc)
+            entry["last_attempt"] = time.monotonic()
             entry["failure_reason"] = result.get("reason") or (
                 result.get("data", {}).get("reason") if isinstance(result.get("data"), dict) else None
             )
@@ -70,14 +74,14 @@ def _category_task(category: str) -> None:
             entry["future"] = None
     except Exception as exc:
         with _CANONICAL_LOCK:
-            entry["last_attempt"] = datetime.now(timezone.utc)
+            entry["last_attempt"] = time.monotonic()
             entry["failure_state"] = "unavailable"
             entry["failure_reason"] = f"{type(exc).__name__}: {exc}"[:300]
             entry["future"] = None
 
 
 def _ensure_category_task(category: str):
-    now = datetime.now(timezone.utc)
+    now = time.monotonic()
     with _CANONICAL_LOCK:
         entry = _CANONICAL_CACHE.setdefault(category, {
             "data": None, "state": "unavailable", "failure_state": "unavailable",
@@ -86,8 +90,8 @@ def _ensure_category_task(category: str):
         })
         future = entry.get("future")
         recently_attempted = entry["last_attempt"] is not None and (
-            now - entry["last_attempt"]
-        ).total_seconds() < agent_config.CATEGORY_REFRESH_SECONDS
+            now - entry["last_attempt"] < agent_config.CATEGORY_REFRESH_SECONDS
+        )
         if future is not None and not future.done():
             return future
         if recently_attempted:
@@ -199,7 +203,7 @@ def _canonical_data(category: str, original: dict[str, Any]) -> dict[str, Any]:
 
 def _canonical_envelope(category: str, override_reason: str | None = None) -> dict[str, Any]:
     entry = _CANONICAL_CACHE[category]
-    now = datetime.now(timezone.utc)
+    now, now_monotonic = datetime.now(timezone.utc), time.monotonic()
     with _CANONICAL_LOCK:
         data = entry.get("data")
         last_success = entry.get("last_success")
@@ -214,12 +218,14 @@ def _canonical_envelope(category: str, override_reason: str | None = None) -> di
         state = "stale" if data is not None else "unavailable"
         reason = "Collection is still in progress."
     elif data is not None and last_success is not None and (
-        now - last_success
-    ).total_seconds() > agent_config.CATEGORY_REFRESH_SECONDS * 3:
+        now_monotonic - last_success > agent_config.CATEGORY_REFRESH_SECONDS * 3
+    ):
         state, reason = "stale", "Last successful collection is older than three refresh intervals."
     elif data is not None and entry.get("failure_state") not in {"available", "partial"}:
         state = "stale"
     canonical_name = "virtual_machines" if category == "vms" else category
+    last_success, last_attempt = (None if reading is None else now - timedelta(seconds=now_monotonic - reading)
+                                  for reading in (last_success, last_attempt))
     return {
         "schema_version": agent_config.SCHEMA_VERSION,
         "category": canonical_name,
@@ -243,6 +249,6 @@ def _canonical_collect(category: str, wait_seconds: float | None = agent_config.
     if future is not None and wait_seconds is not None:
         try:
             future.result(timeout=wait_seconds)
-        except TimeoutError:
+        except FutureTimeout:
             return _canonical_envelope(category, "Category collection exceeded its time limit.")
     return _canonical_envelope(category)

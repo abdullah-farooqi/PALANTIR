@@ -42,7 +42,7 @@ def _why_unreachable(exc: Exception) -> str:
 def _enroll_refusal(node: MonitoredNode, collector_url: str, agent_token: Optional[str]) -> Optional[str]:
     """Why the enroll token may not change this record (None: it may). The enroll token is on every host,
     so by itself it may not change a record that is not the caller's."""
-    if not node.active:
+    if not node.active and not node.pending_approval:
         return "This host is deactivated on the master. An admin must register it again."
     if node.agent_token:
         if agent_token and hmac.compare_digest(node.agent_token.encode(), agent_token.encode()):
@@ -51,6 +51,38 @@ def _enroll_refusal(node: MonitoredNode, collector_url: str, agent_token: Option
     if node.collector_url != collector_url:
         return "The master knows this host at another address. An admin must register it again at this address."
     return None
+
+
+ACTIVE_LEVELS = ("WARNING", "CRITICAL")
+
+
+def active_alerts(*conditions):
+    """Each alert whose newest transition is WARNING or CRITICAL. AlertEvent is an append-only transition log, so an
+    alert identity (host, name, chart) is ranked by receipt time, with the ID breaking ties."""
+    latest = (
+        select(
+            AlertEvent.id.label("event_id"),
+            func.row_number().over(
+                partition_by=(AlertEvent.node_id, AlertEvent.alert_name, AlertEvent.chart),
+                order_by=(AlertEvent.received_at.desc(), AlertEvent.id.desc()),
+            ).label("transition_rank"),
+        )
+        .where(*conditions)
+        .subquery()
+    )
+    return (
+        select(AlertEvent)
+        .join(latest, AlertEvent.id == latest.c.event_id)
+        .where(latest.c.transition_rank == 1, AlertEvent.status.in_(ACTIVE_LEVELS))
+    )
+
+
+async def clear_active_alerts(session: AsyncSession, *conditions) -> None:
+    """Record a CLEAR for every open alert that nothing will evaluate again. The caller commits."""
+    now = datetime.now(timezone.utc)
+    for event in (await session.execute(active_alerts(*conditions))).scalars().all():
+        session.add(AlertEvent(node_id=event.node_id, alert_name=event.alert_name, chart=event.chart,
+                               status="CLEAR", units=event.units, triggered_agent=False, received_at=now))
 
 
 class NodeService:
@@ -129,7 +161,9 @@ class NodeService:
             if capabilities is not None:
                 existing.capabilities = capabilities
             existing.os_type = os_type
-            existing.active = True
+            if not enroll_only:  # an admin registering the host approves it
+                existing.pending_approval = False
+            existing.active = not existing.pending_approval
             existing.last_seen_at = datetime.now(timezone.utc)
             await session.commit()
             await session.refresh(existing)
@@ -142,7 +176,9 @@ class NodeService:
             agent_token=agent_token,
             capabilities=capabilities,
             os_type=os_type,
-            active=True,
+            # The install token is on every host, so a host it adds waits for an admin before it is polled.
+            active=not enroll_only,
+            pending_approval=enroll_only,
             context_count=None,
             alert_count=None,
         )
@@ -160,44 +196,13 @@ class NodeService:
         result = await session.execute(stmt)
         nodes = list(result.scalars().all())
 
-        # Efficiently calculate active alerts for all returned nodes
         if nodes:
-            node_ids = [n.id for n in nodes]
-            latest_transitions = (
-                select(
-                    AlertEvent.id.label("event_id"),
-                    AlertEvent.node_id.label("node_id"),
-                    AlertEvent.status.label("status"),
-                    func.row_number()
-                    .over(
-                        partition_by=(
-                            AlertEvent.node_id,
-                            AlertEvent.alert_name,
-                            AlertEvent.chart,
-                        ),
-                        order_by=(AlertEvent.received_at.desc(), AlertEvent.id.desc()),
-                    )
-                    .label("transition_rank"),
-                )
-                .where(AlertEvent.node_id.in_(node_ids))
-                .subquery()
-            )
-            count_stmt = (
-                select(
-                    latest_transitions.c.node_id,
-                    func.count().label("cnt"),
-                )
-                .where(
-                    latest_transitions.c.transition_rank == 1,
-                    latest_transitions.c.status.in_(["WARNING", "CRITICAL"]),
-                )
-                .group_by(latest_transitions.c.node_id)
-            )
-            counts_map = dict((await session.execute(count_stmt)).all())
+            open_alerts = active_alerts(AlertEvent.node_id.in_([n.id for n in nodes])).subquery()
+            counts_map = dict((await session.execute(
+                select(open_alerts.c.node_id, func.count()).group_by(open_alerts.c.node_id)
+            )).all())
             for n in nodes:
-                cnt = counts_map.get(n.id, 0)
-                n.active_alerts_count = cnt
-                n._active_alerts_count = cnt
+                n.active_alerts_count = counts_map.get(n.id, 0)
 
         return nodes
 
@@ -208,12 +213,29 @@ class NodeService:
         return result.scalar_one_or_none()
 
     @staticmethod
+    async def approve_node(node_id: int, session: AsyncSession) -> Optional[MonitoredNode]:
+        """Start polling a host that enrolled itself. Raises ValueError for a host that is not waiting."""
+        node = await session.get(MonitoredNode, node_id, with_for_update=True)
+        if node is None:
+            return None
+        if not node.pending_approval:
+            raise ValueError("This host is not waiting for approval. A deactivated host must be registered again." if not node.active
+                             else "This host is already approved.")
+        node.pending_approval = False
+        node.active = True
+        await session.commit()
+        await session.refresh(node)
+        return node
+
+    @staticmethod
     async def deactivate_node(node_id: int, session: AsyncSession) -> bool:
         stmt = (
             update(MonitoredNode)
             .where(MonitoredNode.id == node_id)
-            .values(active=False)
+            .values(active=False, pending_approval=False)  # rejecting a waiting host deactivates it
         )
         result = await session.execute(stmt)
+        # A host that is no longer polled can never clear its own alerts.
+        await clear_active_alerts(session, AlertEvent.node_id == node_id)
         await session.commit()
         return result.rowcount > 0

@@ -213,6 +213,8 @@ class Settings(BaseSettings):
         description="Hosts without a key of their own are called, and their address reports checked, with AGENT_AUTH_TOKEN. "
                     "Set false once every host has its own key (the node list shows which still do not)",
     )
+    ALERT_WEBHOOK_URL: str = Field(default="", description="New alerts and server problems are posted here as {\"text\"}; empty sends nothing")
+    HEARTBEAT_PING_URL: str = Field(default="", description="Outside dead-man check, fetched every minute; it warns when PALANTIR stops")
     AGENT_CA_FILE: str = Field(
         default="",
         description="Optional CA bundle used to verify https collectors; empty uses the system trust store",

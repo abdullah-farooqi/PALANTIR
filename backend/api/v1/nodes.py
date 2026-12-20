@@ -79,6 +79,7 @@ class NodeResponse(BaseModel):
     pcap_max_size_mb: Optional[int] = None
     os_type: str
     active: bool
+    pending_approval: bool = False
     uses_shared_key: bool = False
     context_count: Optional[int] = None
     alert_count: Optional[int] = None
@@ -146,7 +147,9 @@ async def hosts_evidence_summary(
             select(PcapAnalysisRuns.node_id, PcapSeverityScores.overall_score, PcapSeverityScores.overall_severity)
             .join(PcapAnalysisRuns, PcapAnalysisRuns.run_id == PcapSeverityScores.run_id)
             .where(PcapAnalysisRuns.status == "complete")
-            .order_by(PcapSeverityScores.overall_score.asc())  # the last row written per node is the highest
+            # One row per host, picked in SQL: loading every score ever stored grew with the evidence.
+            .distinct(PcapAnalysisRuns.node_id)
+            .order_by(PcapAnalysisRuns.node_id, PcapSeverityScores.overall_score.desc())
         )).all()
     }
     return [
@@ -418,15 +421,34 @@ async def deactivate_monitored_node(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
 
 
+@router.post("/{node_id}/approve", response_model=NodeResponse)
+async def approve_monitored_node(
+    node_id: int = Path(..., ge=1, description="Monitored node ID"),
+    session: AsyncSession = Depends(get_session),
+    _role: None = Depends(require_admin),
+):
+    """Start polling a host that enrolled itself with the install token."""
+    try:
+        node = await NodeService.approve_node(node_id, session)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if node is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    return node
+
+
 @router.post("/{node_id}/processes/{pid}/kill")
 async def kill_node_process(
     node_id: int = Path(..., ge=1, description="Monitored node ID"),
     pid: int = Path(..., ge=2, description="Target process ID to terminate"),
     signal_type: str = Query(default="SIGTERM", pattern="^(SIGTERM|SIGKILL|15|9)$"),
     tree: bool = Query(default=False, description="Also terminate every descendant process"),
+    expected_start_time: float = Query(..., ge=0, description="Start time (Unix seconds) of the process shown to the operator"),
+    expected_process_name: Optional[str] = Query(default=None, max_length=256),
     session: AsyncSession = Depends(get_session),
     _role: None = Depends(require_operator),
 ):
+    """The collector signals only a process that still has this start time (and name): process numbers are reused."""
     node = await NodeService.get_node(node_id, session)
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
@@ -436,7 +458,8 @@ async def kill_node_process(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=INACTIVE_HOST)
     collector = AgentCollectorClient(node.collector_url, token=node.agent_token)
     try:
-        res = await collector.kill_process(pid, signal_type=signal_type, tree=tree)
+        res = await collector.kill_process(pid, signal_type=signal_type, tree=tree, expected_process_name=expected_process_name,
+                                           expected_start_time=expected_start_time)
         return res
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to terminate process: {exc}")

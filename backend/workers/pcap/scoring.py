@@ -5,7 +5,6 @@ from typing import Any
 from sqlalchemy import delete, func, select
 
 from core.database import get_sync_session
-from models.node import MonitoredNode
 from models.pcap_analysis import (
     PcapCveMatches,
     PcapDetections,
@@ -14,7 +13,7 @@ from models.pcap_analysis import (
     PcapSeverityScores,
     TcpSessions,
 )
-from services.pcap_views import collector_endpoints, internal_traffic
+from services.pcap_views import collector_endpoints, internal_traffic, polled_collector_urls
 from workers.celery_app import celery_app
 from workers.pcap.common import _select_run, _task_ids, _tracked_step
 from workers.pcap.heuristics import FAILED_ATTEMPT, find_detections, floor, risk_factor
@@ -147,7 +146,7 @@ def compute_severity(evidence_id: int, run_id: str) -> dict[str, Any]:
             select(PcapIocs).where(PcapIocs.run_id == run_id)
         ).scalars().all()
 
-        own_traffic = collector_endpoints(session.execute(select(MonitoredNode.collector_url)).scalars())
+        own_traffic = collector_endpoints(session.execute(polled_collector_urls()).scalars())
         # Aggregated in SQL: a large capture holds hundreds of thousands of rows.
         count, failed, total_bytes, retransmit_bytes, truncated, min_snaplen = session.execute(
             select(

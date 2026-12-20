@@ -36,19 +36,27 @@ columns are added.
 source for each detected feature and runtime. `GET /v1/logs` accepts `since_cursor`,
 `limit`, `service`, `severity`, `contains`, `pid`, `source`, `since`, and `until`.
 Its `data` includes normalized `events`, `next_cursor`, `has_more`, `dropped`, and
-`redaction_applied`. Log messages and fields remain redacted by default; the
+`redaction_applied`. Journal lines come oldest first from the cursor, and
+`has_more` is true when the next read will find more, so a backlog arrives whole
+over several reads. Allowlisted files are read from where the last read stopped,
+through log rotation, and only once the journal has caught up. Syslog times
+without a zone are read in the host's zone (`/etc/localtime`); no event is ever
+stamped later than the collector's clock. Log messages and fields remain redacted by default; the
 canonical response explicitly reports whether redaction was applied. Setting
 `UNREDACTED_LOGS=1` opts the canonical route into raw values. Legacy routes remain
 redacted. Paths are never accepted from the request; file collection uses the
-configured `APP_LOG_GLOBS` allowlist.
+configured `APP_LOG_GLOBS` allowlist (default `$HOST_LOG/**/*.log`).
 
 ## Actions and packet capture
 
 Canonical action routes are `POST /v1/containers/{id}/action`,
 `POST /v1/vms/{id}/action`, and `POST /v1/processes/{pid}/terminate`. Action JSON
 uses an allowlisted `action`; VM actions may include boolean `force`, and process
-termination may include `signal`, `expected_process_name`, and
-`expected_start_time`. `ACTIONS_ENABLED=0` disables these endpoints. Actions require
+termination may include `signal` and `expected_process_name`, and must include
+`expected_start_time` (Unix seconds): a process number alone can already belong to
+another process, so a request without it is refused with `missing_start_time` and
+one whose start time differs is refused with `process_identity_mismatch`. The old
+unchecked `POST /api/v1/processes/{pid}/kill` route is removed. `ACTIONS_ENABLED=0` disables these endpoints. Actions require
 the configured token unless the existing explicit anonymous-control setting is
 enabled.
 
@@ -83,11 +91,13 @@ New settings are optional for existing deployments:
 | `PCAP_FULL_SECONDS` | `300` | How long segments stay complete before trimming |
 | `PCAP_TRIM_ENABLED` | `1` | `0` keeps every packet, so far less history fits |
 | `PCAP_MAX_SIZE_MB` | `50` | Size at which tcpdump starts another file inside a segment |
-| `PCAP_MAX_TOTAL_SIZE_MB` | `300` | Disk limit for the rolling history |
-| `PCAP_MAX_PINNED_SIZE_MB` | same as total | Extra disk for evidence waiting to be fetched |
+| `PCAP_MAX_TOTAL_SIZE_MB` | `300` | Disk limit for the rolling history and the evidence waiting to be fetched together |
+| `PCAP_MAX_PINNED_SIZE_MB` | same as total | Limit for the evidence waiting to be fetched, inside the total |
+| `APP_VERSION` | `0.1.0` | Reported as `collector_version`; the image sets it from its build |
 | `PCAP_SNAPSHOT_TTL_SECONDS` | `21600` | How long unfetched evidence is kept |
 
-`PCAP_MAX_FILES` is no longer used.
+`PCAP_MAX_FILES` is no longer used. Below 512 MB free on the capture disk, history
+is given up oldest first and capture pauses until space returns.
 
 See [the snapshot envelope schema](../schemas/agent/snapshot-envelope.schema.json) and
 the related endpoint schemas under `schemas/agent/`.

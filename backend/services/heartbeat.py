@@ -1,4 +1,4 @@
-"""Accept signed collector address reports, so a host that changes IP is not lost."""
+"""Accept signed collector address reports, so a host with its own key that changes IP is not lost."""
 
 from __future__ import annotations
 
@@ -92,6 +92,11 @@ async def apply_heartbeat(
         raise HeartbeatRejected(409, "This heartbeat is older than one already accepted")
 
     changed = node.collector_url != url
+    if changed and not own_key:
+        # Every shared-key host holds the same key, so this report could come from any of them.
+        raise HeartbeatRejected(
+            403, "This host uses the shared key, so a report cannot change its address. Run host setup again on it so it makes its own key"
+        )
     node.collector_url = url
     node.heartbeat_ts = timestamp
     node.last_seen_at = datetime.now(timezone.utc)

@@ -31,11 +31,11 @@ def follow(capture: Path, client: tuple[str, int], server: tuple[str, int], *, m
     (client_ip, client_port), (server_ip, server_port) = _endpoint(client), _endpoint(server)
     family = "ipv6" if ":" in client_ip else "ip"
     display = f"{family}.addr == {client_ip} && {family}.addr == {server_ip} && tcp.port == {client_port} && tcp.port == {server_port} && tcp.len > 0"
-    done = run_tshark(capture, ["-Y", display, "-T", "fields", *(a for f in _FIELDS for a in ("-e", f))], timeout)
+    done = run_tshark(capture, ["-Y", display, "-T", "fields", *(a for f in _FIELDS for a in ("-e", f))], timeout, _MAX_OUTPUT_BYTES)
 
     segments: list[dict[str, Any]] = []
     total = shown = retransmitted = 0
-    for line in done.stdout[:_MAX_OUTPUT_BYTES].decode("utf-8", "replace").splitlines():
+    for line in done.stdout.decode("utf-8", "replace").splitlines():
         seen_at, v4, v6, sport, retransmission, payload = (line.split("\t") + [""] * len(_FIELDS))[:len(_FIELDS)]
         if retransmission:
             retransmitted += 1
