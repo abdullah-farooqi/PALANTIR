@@ -1,5 +1,6 @@
 """HTTP client for the PALANTIR host collector (the only telemetry source)."""
 
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,8 @@ from core.config import settings
 from core.security import ensure_collector_host_allowed
 
 _PCAP_FILE_ID = re.compile(r"^capture_\d{8}T\d{6}Z_[0-9a-f]{12}\.pcap\d*$")
+# A reply is counted after decompression: a 194 KB gzip reply can unpack to 200 MB.
+MAX_REPLY_BYTES = 32 * 1024 * 1024
 
 
 class CollectorRequestError(RuntimeError):
@@ -27,10 +30,9 @@ def _why(exc: Exception) -> str:
     return str(exc) or type(exc).__name__
 
 
-def _status_error(exc: httpx.HTTPStatusError) -> CollectorRequestError:
-    response = exc.response
+def _status_error(response: httpx.Response, body: bytes) -> CollectorRequestError:
     try:
-        detail = response.json().get("detail")
+        detail = json.loads(body).get("detail")
     except (ValueError, AttributeError):
         detail = None
     if isinstance(detail, dict):
@@ -64,30 +66,9 @@ class AgentCollectorClient:
     def _canonical_route_missing(exc: RuntimeError) -> bool:
         return getattr(exc, "route_missing", False)
 
-    async def _get(
+    async def _request(
         self,
-        path: str,
-        params: dict[str, Any] | None = None,
-        timeout: float | None = None,
-    ) -> dict[str, Any]:
-        try:
-            await ensure_collector_host_allowed(self.base_url)
-            async with httpx.AsyncClient(timeout=timeout or self.timeout, verify=settings.AGENT_CA_FILE or True) as client:
-                response = await client.get(
-                    f"{self.base_url}{path}", params=params, headers=self._headers()
-                )
-                response.raise_for_status()
-                payload = response.json()
-        except httpx.HTTPStatusError as exc:
-            raise _status_error(exc) from exc
-        except (httpx.HTTPError, ValueError) as exc:
-            raise RuntimeError(f"Host collector request failed: {_why(exc)}") from exc
-        if not isinstance(payload, dict):
-            raise RuntimeError("Host collector returned a non-object response")
-        return payload
-
-    async def _post(
-        self,
+        method: str,
         path: str,
         params: dict[str, Any] | None = None,
         timeout: float | None = None,
@@ -96,18 +77,38 @@ class AgentCollectorClient:
         try:
             await ensure_collector_host_allowed(self.base_url)
             async with httpx.AsyncClient(timeout=timeout or self.timeout, verify=settings.AGENT_CA_FILE or True) as client:
-                response = await client.post(
-                    f"{self.base_url}{path}", params=params, json=json_body, headers=self._headers()
-                )
+                async with client.stream(
+                    method, f"{self.base_url}{path}", params=params, json=json_body, headers=self._headers()
+                ) as response:
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():  # decompressed
+                        body += chunk
+                        if len(body) > MAX_REPLY_BYTES:
+                            raise RuntimeError(
+                                f"Host collector reply is larger than {MAX_REPLY_BYTES // (1024 * 1024)} MB; refused"
+                            )
+            try:
                 response.raise_for_status()
-                payload = response.json()
-        except httpx.HTTPStatusError as exc:
-            raise _status_error(exc) from exc
+            except httpx.HTTPStatusError as exc:  # services/nodes.py reads the status from this cause
+                raise _status_error(response, bytes(body)) from exc
+            payload = json.loads(body)
         except (httpx.HTTPError, ValueError) as exc:
             raise RuntimeError(f"Host collector request failed: {_why(exc)}") from exc
         if not isinstance(payload, dict):
             raise RuntimeError("Host collector returned a non-object response")
         return payload
+
+    async def _get(self, path: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
+        return await self._request("GET", path, params, timeout)
+
+    async def _post(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._request("POST", path, params, timeout, json_body)
 
     async def info(self) -> dict[str, Any]:
         return await self._get("/api/v1/info", timeout=min(self.timeout, 8.0))
@@ -305,13 +306,19 @@ class AgentCollectorClient:
             raise RuntimeError(f"PCAP file download failed: {_why(exc)}") from exc
         return {"size_bytes": total, "content_type": content_type}
 
-    async def kill_process(self, pid: int, signal_type: str = "SIGTERM", tree: bool = False) -> dict[str, Any]:
-        try:
-            return await self._post(f"/v1/processes/{pid}/terminate", json_body={"signal": signal_type, "tree": tree})
-        except RuntimeError as exc:
-            if tree or not self._canonical_route_missing(exc):  # the old route cannot end a tree
-                raise
-            return await self._post(f"/api/v1/processes/{pid}/kill", params={"signal_type": signal_type})
+    async def kill_process(
+        self,
+        pid: int,
+        signal_type: str = "SIGTERM",
+        tree: bool = False,
+        expected_process_name: str | None = None,
+        expected_start_time: float | None = None,
+    ) -> dict[str, Any]:
+        """The collector signals only if the process still has this name and start time: process numbers are reused."""
+        return await self._post(f"/v1/processes/{pid}/terminate", json_body={
+            "signal": signal_type, "tree": tree,
+            "expected_process_name": expected_process_name, "expected_start_time": expected_start_time,
+        })
 
     async def stop_container(self, container_id: str, timeout_seconds: int = 10) -> dict[str, Any]:
         return await self._container_action(container_id, "stop", timeout_seconds=timeout_seconds)

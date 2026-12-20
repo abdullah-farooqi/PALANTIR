@@ -386,8 +386,9 @@ export default function SettingsTab({ node, data, fleet, refreshMs, setRefreshMs
           );
         })}
         <div className="settings-health-card">
-          <span>Queue depth{ops?.celery?.default_queue ? ` · ${ops.celery.default_queue}` : ''}</span>
+          <span>Tasks waiting</span>
           <strong>{ops?.celery?.queue_depth ?? '—'}</strong>
+          <small>{Object.entries(ops?.celery?.queue_depths || {}).map(([queue, n]) => `${queue} ${n}`).join(' · ')}</small>
         </div>
       </div>
     </Card>

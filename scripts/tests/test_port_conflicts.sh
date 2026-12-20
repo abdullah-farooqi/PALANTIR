@@ -130,8 +130,15 @@ check "master: makes a data key that is a valid Fernet key (44 url-safe base64 c
 check "master: keeps the port its own old container held" 'grep -qx "PALANTIR_PORT_API=8000" "$WORK/repo/.env"'
 check "master: prints a self-registering host command from main" \
   'grep -q "raw.githubusercontent.com/abdullah-farooqi/PALANTIR/main/.*PALANTIR_MASTER_URL=http://127.0.0.1:8000 PALANTIR_ENROLL_TOKEN=palantir-enroll-" "$WORK/out"'
-check "master: repairs a name conflict and retries" '[ "$(grep -c "compose up" "$STATE/calls.log")" -eq 2 ]'
+# Two starts (the database, then the rest), the first one retried once.
+check "master: repairs a name conflict and retries" '[ "$(grep -c "compose up" "$STATE/calls.log")" -eq 3 ]'
 check "master: never uses sudo to kill" '! grep -qE "^sudo .*kill" "$STATE/calls.log"'
+check "master: .env is readable only by its owner" '[ "$(stat -c %a "$WORK/repo/.env")" = 600 ]'
+check "master: a fresh install refuses the shared agent key" '[ "$(grep -c "^ALLOW_SHARED_AGENT_TOKEN=" "$WORK/repo/.env")" = 1 ] && grep -qx "ALLOW_SHARED_AGENT_TOKEN=false" "$WORK/repo/.env"'
+chmod 644 "$WORK/repo/.env"; sed -i "s/^ALLOW_SHARED_AGENT_TOKEN=.*/ALLOW_SHARED_AGENT_TOKEN=true/" "$WORK/repo/.env"
+reset_state; run_master
+check "master: an existing .env is made private and keeps its shared-key setting" \
+  '[ "$(stat -c %a "$WORK/repo/.env")" = 600 ] && grep -qx "ALLOW_SHARED_AGENT_TOKEN=true" "$WORK/repo/.env"'
 # ── whether other machines can reach the API: asked once on a terminal, never opened unattended ──
 check "master: unattended install keeps the API closed" 'grep -qx "PALANTIR_API_BIND_IP=127.0.0.1" "$WORK/repo/.env"'
 ask_master() {  # $1 = what the user types

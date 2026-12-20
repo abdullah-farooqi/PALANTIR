@@ -17,6 +17,7 @@ except ImportError:
         def apply_async(self, *args, **kwargs):
             return None
 
+from billiard.exceptions import WorkerLostError
 from sqlalchemy import delete, or_, select
 
 from core.config import settings
@@ -318,6 +319,7 @@ def pcap_analysis_parse_capture(
             name: count
             for name, count in (
                 ("artifacts_dropped", collector.dropped + udp_dns_dropped),
+                ("bodies_not_unpacked", collector.not_unpacked),  # the run's total unpacking budget ran out
                 ("packets_over_connection_cap", packets_over_connection_cap),
                 ("capped_streams", sum(r.client_capped or r.server_capped for r in reassemblers)),
                 ("ooo_dropped_bytes", sum(r.ooo_dropped_bytes for r in reassemblers)),
@@ -364,9 +366,9 @@ def _purge_run_child_rows(session: Any, run_id: str) -> None:
 _TASK_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
-@celery_app.task(bind=True, name="workers.pcap_pipeline.handle_chain_failure")
+# Not bound: Celery calls an unbound errback in place with (request, exc, traceback), so a lost worker is seen as one.
+@celery_app.task(name="workers.pcap_pipeline.handle_chain_failure")
 def handle_chain_failure(
-    self,
     *args: Any,
     run_id: str | None = None,
     evidence_id: int | None = None,
@@ -394,6 +396,10 @@ def handle_chain_failure(
     if isinstance(exc, str) and _TASK_ID.fullmatch(exc):
         exc = None
     rollback_run(run_id, str(exc) if exc else "Pipeline task error")
+    if isinstance(exc, WorkerLostError) and evidence_id:
+        from workers import maintenance_tasks
+
+        maintenance_tasks._rerun_after_crash(evidence_id)  # same cap as a reaped run
 
 
 def rollback_run(run_id: str, message: str, exit_code: str | None = None) -> None:

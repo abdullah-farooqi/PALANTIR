@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
-from sqlalchemy import func, select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.api_auth import require_operator
@@ -18,6 +18,7 @@ from core.storage import validate_pcap_magic
 from models.investigation_evidence import InvestigationEvidence
 from models.node import MonitoredNode
 from services.investigations import host_workspace
+from workers.maintenance_tasks import make_room, remove_files
 from workers.pcap_pipeline import start_pcap_analysis
 
 router = APIRouter(prefix="/nodes", tags=["Host network evidence"])
@@ -40,13 +41,10 @@ def _refuse(code: int, detail: str) -> HTTPException:
 async def _reserve(session: AsyncSession, node_id: int, investigation_id: int, name: str, uploader: str, reserve: int) -> InvestigationEvidence:
     """Take the space under the storage lock and record the file as arriving."""
     await session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": STORAGE_LOCK})
-    used = (await session.execute(
-        select(func.coalesce(func.sum(func.coalesce(InvestigationEvidence.size_bytes, InvestigationEvidence.collector_size_bytes, 0)), 0))
-        .where(InvestigationEvidence.status.in_(("complete", "uploading")))
-    )).scalar_one()
-    if used + reserve > settings.PCAP_EVIDENCE_STORAGE_LIMIT_GB * 1024**3:
+    evicted = await session.run_sync(make_room, reserve)
+    if evicted is None:
         await session.rollback()
-        raise _refuse(status.HTTP_507_INSUFFICIENT_STORAGE, "The evidence store is full. Delete old captures first.")
+        raise _refuse(status.HTTP_507_INSUFFICIENT_STORAGE, "The evidence store is full of captures still arriving. Try again later.")
     now = datetime.now(timezone.utc)
     row = InvestigationEvidence(
         investigation_id=investigation_id, node_id=node_id, evidence_type="pcap_upload", file_name=name, size_bytes=reserve,
@@ -54,6 +52,7 @@ async def _reserve(session: AsyncSession, node_id: int, investigation_id: int, n
     )
     session.add(row)
     await session.commit()
+    remove_files(evicted)
     return row
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 import agent_config
 
 
@@ -66,18 +66,29 @@ def _read_first_line(path: Path, limit: int = 512) -> str | None:
     return text.splitlines()[0].strip() if text else None
 
 
-def _host_net_file(name: str) -> str:
-    """Contents of /proc/net/<name> as seen by the HOST.
+def _host_net_lines(name: str) -> Iterator[str]:
+    """Lines of /proc/net/<name> as seen by the HOST, streamed: a busy host's socket table has no size cap.
 
     /host/proc/net is a symlink to `self/net`, i.e. the *collector container's own* network
     namespace (it only has eth0).  PID 1 lives in the host namespace, so /host/proc/1/net/<name>
     is the real host view (wlan0, enp3s0, ...).  Falls back to the container view if unreadable.
     """
     for path in (agent_config.HOST_PROC / "1" / "net" / name, agent_config.HOST_PROC / "net" / name, Path("/proc/net") / name):
-        text = _read_text(path, 4_000_000)
-        if text.strip():
-            return text
-    return ""
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as stream:
+                first = stream.readline()
+                if not first.strip():
+                    continue
+                yield first.rstrip("\n")
+                for line in stream:
+                    yield line.rstrip("\n")
+                return
+        except OSError:
+            continue
+
+
+def _host_net_file(name: str) -> str:
+    return "\n".join(_host_net_lines(name))
 
 
 def _parse_proc_net_dev() -> dict[str, dict[str, int]]:

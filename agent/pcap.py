@@ -28,6 +28,9 @@ _FILE_ID = re.compile(r"^capture_\d{8}T\d{6}Z_[0-9a-f]{12}\.pcap\d*$")
 # The kernel hands packets to tcpdump in blocks, up to a second late, and a stopped tcpdump
 # discards the block it has not read. The old recorder must outlive that delay.
 _OVERLAP_SECONDS = 1.5
+# shortcut: a fixed floor, not a setting; make it one if hosts need a different margin.
+_MIN_FREE_BYTES = 512 * 1024 * 1024  # below this much free disk, history is given up and capture pauses
+_DISK_RETRY_SECONDS = 10.0  # how often a paused capture checks the disk again
 _TWIN_SECONDS = 0.0001  # the two recorders stamp one packet 3-8 µs apart
 # Under load tcpdump splits files every fraction of a second, so a packet's twin can sit several files away.
 _TWIN_WINDOW_SECONDS = 6.0
@@ -770,6 +773,12 @@ class PCapManager:
             time.sleep(0.02)
         return process.poll() is None
 
+    def _disk_low(self) -> bool:
+        try:
+            return shutil.disk_usage(self.storage_dir).free < _MIN_FREE_BYTES
+        except OSError:
+            return False
+
     def _active_bytes(self, prefix: Path) -> int:
         total = 0
         for path in self.ring_dir.glob(f"{prefix.name}*"):
@@ -796,6 +805,8 @@ class PCapManager:
                 alert_until = self._alert_until
             if alert_until is not None and time.monotonic() >= alert_until:
                 return "alert_end"
+            if self._disk_low():
+                return "disk_low"
             if time.monotonic() >= deadline or self._active_bytes(prefix) >= size_limit:
                 return "time"
 
@@ -803,6 +814,13 @@ class PCapManager:
         backoff = 1.0
         current = None
         while not self._stop_event.is_set():
+            if current is None and self._disk_low():
+                with self._lock:
+                    self._process = self._current_prefix = self._current_started_at = None
+                    self._last_error = f"Capture paused: less than {_MIN_FREE_BYTES // 1048576} MB free on the capture disk"
+                self._maintain_event.set()  # give up history first
+                self._stop_event.wait(_DISK_RETRY_SECONDS)
+                continue
             if current is None:
                 current = self._spawn()
                 if current is None:
@@ -819,7 +837,7 @@ class PCapManager:
             elif reason == "alert_end":
                 with self._lock:
                     self.snaplen, self._alert_until = self.default_snaplen, None
-            if reason not in {"stop", "process_exit"}:
+            if reason not in {"stop", "process_exit", "disk_low"}:
                 # Start the next recorder first so no packet falls between segments.
                 replacement = self._spawn()
                 if replacement and not self._wait_until_recording(replacement[0], replacement[1]):
@@ -1025,20 +1043,22 @@ class PCapManager:
             self._enforce_space()
 
     def _enforce_space(self) -> None:
-        def used() -> int:
-            return sum(item["stored_bytes"] for item in self._ordered_segments())
+        def fits() -> bool:
+            # Evidence waiting to be fetched shares the limit: it is never removed here, so history gives way.
+            used = sum(item["stored_bytes"] for item in self._ordered_segments()) + self._pinned_bytes()
+            return used <= self.max_total_bytes
 
         # Give up detail before history: trim early, keeping only the newest segment complete.
         if self.trim_enabled:
             for segment in self._ordered_segments()[:-1]:
-                if used() <= self.max_total_bytes:
+                if fits():
                     return
                 if not segment["trimmed"]:
                     self._rewrite(segment, trim=True)
         # The newest segment stays even when it alone is over the limit: during a flood it is the evidence.
         # It can exceed the limit by at most one segment (tcpdump splits files at max_size_mb).
         for segment in self._ordered_segments()[:-1]:
-            if used() <= self.max_total_bytes:
+            if fits():
                 return
             self._delete_segment(segment)
             with self._lock:

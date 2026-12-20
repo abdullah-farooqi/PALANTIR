@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # CODE is read inside the eval of check()
+# The native installer needs Python 3.10 or newer with venv. A host without them is told what to install
+# before anything is written. Only --dry-run is used, with a stand-in python3.
+set -u
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+FAILED=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; FAILED=1; sed 's/^/     | /' "$WORK/out"; fi; }
+
+mkdir -p "$WORK/bin"
+REAL_PYTHON=$(command -v python3)
+# python3 that behaves as $FAKE says: "old" is Python 3.10, "novenv" lacks the venv module
+cat > "$WORK/bin/python3" <<STUB
+#!/bin/sh
+case "\$FAKE:\$*" in
+  old:*version_info*) echo 3.10; exit 1 ;;
+  novenv:*ensurepip*) exit 1 ;;
+esac
+exec "$REAL_PYTHON" "\$@"
+STUB
+chmod +x "$WORK/bin/python3"
+
+install_dry() {
+  env -u PALANTIR_MASTER_URL -u PALANTIR_ADVERTISE_URL -u PALANTIR_MASTER_CA PATH="$WORK/bin:$PATH" \
+    PALANTIR_AGENT_TOKEN=0123456789abcdef0123456789abcdef "$@" \
+    bash "$ROOT/scripts/Install-Collector-Service.sh" --dry-run > "$WORK/out" 2>&1
+}
+
+install_dry FAKE=old; CODE=$?
+check "Python older than 3.10 is refused with what to install" \
+  '[ "$CODE" -ne 0 ] && grep -q "Python 3.10 or newer" "$WORK/out" && ! grep -q "^+ install" "$WORK/out"'
+install_dry FAKE=novenv; CODE=$?
+check "a Python without venv is refused with the package to add" \
+  '[ "$CODE" -ne 0 ] && grep -q "python3-venv" "$WORK/out" && ! grep -q "^+ install" "$WORK/out"'
+install_dry FAKE=good; CODE=$?
+check "a suitable Python goes ahead" '[ "$CODE" -eq 0 ] && grep -q "^+ python3 -m venv" "$WORK/out"'
+
+exit "$FAILED"

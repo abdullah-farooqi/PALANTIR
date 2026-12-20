@@ -13,11 +13,10 @@
 #
 # Defaults:
 #   --hub abdullahahmadfarooqi
-#   --tag latest  (also tags the short git SHA when available)
+#   --tag sha-<short commit>  (the short commit and <date>-<commit> are pushed too)
 #
-# Works from any branch. "latest" is what every host installs by default, so it moves only when you build on the
-# main branch (or pass --allow-latest). On any other branch the images are tagged with the branch name and the
-# commit instead, the same as the CI pipeline, and nothing already published as "latest" changes.
+# It never pushes "latest": that tag is what hosts install by default, and only CI moves it, from a tested release
+# tag (vX.Y.Z). It also refuses to push a checkout with uncommitted changes, so every pushed image is a commit.
 # Run it as your normal user, without sudo (your user must be allowed to use Docker).
 # ─────────────────────────────────────────────────────────────────────
 
@@ -25,10 +24,9 @@ set -euo pipefail
 
 HUB_USER="${PALANTIR_DOCKERHUB_USER:-abdullahahmadfarooqi}"
 GHCR_USER=""
-TAG="latest"
+TAG=""
 BUILD_ONLY=false
 PUSH_HUB=true
-ALLOW_LATEST=false
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -54,12 +52,8 @@ while [[ $# -gt 0 ]]; do
       BUILD_ONLY=true
       shift
       ;;
-    --allow-latest)
-      ALLOW_LATEST=true
-      shift
-      ;;
     -h|--help)
-      echo "Usage: $0 [--hub <DOCKERHUB_USER>] [--no-hub] [--ghcr <GITHUB_USER>] [--tag <VERSION>] [--build-only] [--allow-latest]"
+      echo "Usage: $0 [--hub <DOCKERHUB_USER>] [--no-hub] [--ghcr <GITHUB_USER>] [--tag <VERSION>] [--build-only]"
       echo
       echo "Default Docker Hub user: abdullahahmadfarooqi"
       echo "Images: palantir-backend, palantir-host-collector"
@@ -88,20 +82,19 @@ if [ "$(id -u)" = 0 ]; then
   echo "Note: running as root is not needed. Your normal user works once it is in the docker group."
 fi
 if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-  echo "Warning: this checkout has uncommitted changes. The images will contain them, but the git SHA tag will not say so."
+  if [ "$BUILD_ONLY" = false ]; then
+    echo "Error: this checkout has uncommitted changes. Commit them first, or use --build-only: a pushed image must be a commit."
+    exit 1
+  fi
+  echo "Warning: this checkout has uncommitted changes. The local images contain them."
 fi
 
-# "latest" moves every host that installs without a version, so only main (or --allow-latest) may move it.
-# Any other branch is published under its own name, so building and pushing works from anywhere.
-PUSH_LATEST=true
-if [ "$GIT_BRANCH" != "main" ] && [ "$ALLOW_LATEST" = false ]; then
-  PUSH_LATEST=false
-  if [ "$TAG" = "latest" ]; then
-    TAG="$(printf '%s' "${GIT_BRANCH:-}" | tr '/' '-' | tr -c 'A-Za-z0-9_.\n-' '-')"
-    case "$TAG" in ""|HEAD) TAG="sha-${GIT_SHA:-local}" ;; esac
-    echo "Branch \"${GIT_BRANCH:-unknown}\" is not main, so the images are tagged \"${TAG}\" and \"latest\" is left alone."
-  fi
+[ -n "$TAG" ] || TAG="sha-${GIT_SHA:-local}"
+if [ "$TAG" = "latest" ]; then
+  echo "Error: \"latest\" is what hosts install by default; only CI moves it, from a release tag (vX.Y.Z). Pick another --tag."
+  exit 1
 fi
+echo "Branch: ${GIT_BRANCH:-unknown}. \"latest\" is never pushed from here."
 
 echo "=========================================================="
 echo "PALANTIR Container Build & Release Pipeline"
@@ -145,6 +138,7 @@ docker build \
   -t palantir-host-collector:latest \
   ${GIT_SHA:+-t palantir-host-collector:"$GIT_SHA"} \
   ${GIT_SHA:+-t palantir-host-collector:"$BUILD_DATE-$GIT_SHA"} \
+  --build-arg APP_VERSION="$TAG" \
   ./agent
 
 echo ""
@@ -171,7 +165,6 @@ push_image_set() {
   }
 
   add_version "$TAG"
-  [ "$PUSH_LATEST" = true ] && add_version "latest"
   [ -n "$GIT_SHA" ] && add_version "$GIT_SHA" && add_version "$BUILD_DATE-$GIT_SHA"
 
   for version in "${versions[@]}"; do

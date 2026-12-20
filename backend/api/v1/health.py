@@ -16,21 +16,18 @@ from workers.celery_app import celery_app
 router = APIRouter(prefix="/health", tags=["Operational health"])
 
 
-def _redis_probe() -> tuple[bool, int | None]:
-    client = Redis.from_url(
-        settings.REDIS_URL,
-        socket_connect_timeout=0.75,
-        socket_timeout=0.75,
-        decode_responses=False,
-    )
+# Every queue a task is routed to. Celery's default queue ("celery") receives nothing, so counting it always said 0.
+QUEUES = sorted({route["queue"] for route in celery_app.conf.task_routes.values()})
+
+
+def queue_depths(timeout: float = 0.75) -> dict[str, int]:
+    """Tasks waiting in each queue. The Redis transport keeps one list per queue and priority."""
+    client = Redis.from_url(settings.REDIS_URL, socket_connect_timeout=timeout, socket_timeout=timeout)
     try:
-        client.ping()
-        queue_name = celery_app.conf.task_default_queue or "celery"
-        queue_depth = 0
-        for priority in range(10):
-            key = queue_name if priority == 0 else f"{queue_name}\x06\x16{priority}"
-            queue_depth += int(client.llen(key))
-        return True, queue_depth
+        return {
+            queue: sum(int(client.llen(queue if priority == 0 else f"{queue}\x06\x16{priority}")) for priority in range(10))
+            for queue in QUEUES
+        }
     finally:
         client.close()
 
@@ -54,10 +51,10 @@ async def get_operational_health(session: AsyncSession = Depends(get_session)) -
             pass
 
     try:
-        redis_ok, queue_depth = await asyncio.to_thread(_redis_probe)
-        redis_health = {"status": "healthy" if redis_ok else "unavailable"}
+        depths = await asyncio.to_thread(queue_depths)
+        redis_health = {"status": "healthy"}
     except Exception:
-        queue_depth = None
+        depths = None
         redis_health = {"status": "unavailable", "error_code": "redis_unavailable"}
 
     try:
@@ -102,8 +99,8 @@ async def get_operational_health(session: AsyncSession = Depends(get_session)) -
         "celery": {
             "workers": celery_workers,
             "beat_dispatch": beat_health,
-            "queue_depth": queue_depth,
-            "default_queue": celery_app.conf.task_default_queue or "celery",
+            "queue_depth": sum(depths.values()) if depths is not None else None,
+            "queue_depths": depths,
         },
         "tasks": {
             name: _worker_status(heartbeats.get(name), now)

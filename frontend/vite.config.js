@@ -57,6 +57,8 @@ export default defineConfig(({ mode }) => {
       changeOrigin: true,
       configure: (p) => {
         p.on('proxyReq', (proxyReq) => {
+          // The backend records this name in the audit log; only a login proxy may set it, never the browser.
+          proxyReq.removeHeader('X-Palantir-Actor');
           if (token) proxyReq.setHeader('Authorization', `Bearer ${token}`);
         });
       },
@@ -74,8 +76,6 @@ export default defineConfig(({ mode }) => {
       // Lets the UI hide write controls when it only holds a read token.
       __PALANTIR_UI_ROLE__: JSON.stringify(effectiveRole),
     },
-    // Charting is by far the largest dependency; its own chunk also caches across releases.
-    build: { rollupOptions: { output: { manualChunks: { charts: ['recharts'] } } } },
     server: { port: Number(env.PALANTIR_PORT_UI || env.PALANTIR_UI_PORT) || 3000, proxy },
     preview: { port: Number(env.PALANTIR_PORT_UI || env.PALANTIR_UI_PORT) || 3000, proxy },
   };

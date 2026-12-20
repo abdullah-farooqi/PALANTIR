@@ -5,6 +5,7 @@ import glob
 from pathlib import Path
 from typing import Any
 from collectors.containers import _discover_k8s_endpoint
+from collectors.logs import journal_dirs
 from collectors.network import _firewall_state
 from collectors.vms import _qemu_processes
 from common import _read_first_line
@@ -22,7 +23,7 @@ def discover_capabilities() -> dict[str, Any]:
         "source": "systemd",
         "reason": None if systemd_present else "The host is not running systemd.",
     }
-    journal_available = bool(shutil.which("journalctl") and any(path.is_dir() for path in (agent_config.HOST_LOG / "journal", Path("/host/run/log/journal"))))
+    journal_available = bool(shutil.which("journalctl") and journal_dirs())
     app_logs_available = any(glob.glob(pattern, recursive=True) for pattern in agent_config.APP_LOG_GLOBS)
     capabilities["logs"] = {
         "status": "available" if journal_available or app_logs_available else "unavailable",

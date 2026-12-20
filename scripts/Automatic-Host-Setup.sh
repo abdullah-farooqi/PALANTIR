@@ -17,6 +17,7 @@
 #                          (the master's PALANTIR_API_ENROLL_TOKEN; it cannot change another host's record)
 #   PALANTIR_ADVERTISE_URL the address the master should use for this collector (NAT / port forwards)
 #   COLLECTOR_IMAGE        use another image (e.g. a locally built one)
+#   COLLECTOR_CPUS / COLLECTOR_MEMORY   the collector's CPU and memory limits (default 1 CPU, 512m)
 #   PROXMOX_API_URL / PROXMOX_API_TOKEN / PROXMOX_INSECURE_TLS=1   Proxmox API (full VM metrics)
 #   KUBERNETES_API_URL / KUBERNETES_TOKEN                          Kubernetes pod metrics
 #   PCAP_ENABLED=1                                                  Enable rolling packet capture
@@ -590,11 +591,15 @@ fi
 #    /:/host:ro,rslave  = the whole host tree read-only (disks, /proc, /sys, /run sockets, /etc, logs)
 #    --net=host --pid=host = real host interfaces, sockets and per-process data
 #    SYS_PTRACE = read every process' fds / mounts / network;  NET_ADMIN = read the firewall ruleset
+#    Limits: the collector must never starve the host it watches, and its own log is rotated.
+LIMIT_ARGS=(--cpus "${COLLECTOR_CPUS:-1}" --memory "${COLLECTOR_MEMORY:-512m}" --memory-swap "${COLLECTOR_MEMORY:-512m}")
 build_run_args() {
   RUN_ARGS=(run -d
     --name palantir-collector
     --restart unless-stopped
     --net=host --pid=host
+    ${LIMIT_ARGS[@]+"${LIMIT_ARGS[@]}"}
+    --log-driver json-file --log-opt max-size=10m --log-opt max-file=3
     --cap-add SYS_PTRACE --cap-add NET_ADMIN --cap-add NET_RAW
     "${SECURITY_OPTS[@]}"
     -v "/:/host:ro${1}"
@@ -614,18 +619,21 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 echo -e "${CYAN}Deploying Palantir Hardware Collector (Port ${PALANTIR_COLLECTOR_PORT})...${NC}"
-build_run_args ",rslave"
-if ! RUN_OUTPUT=$(docker "${RUN_ARGS[@]}" 2>&1); then
-  if echo "$RUN_OUTPUT" | grep -qi "shared or slave"; then
+MOUNT_OPTION=",rslave"
+while build_run_args "$MOUNT_OPTION" && ! RUN_OUTPUT=$(docker "${RUN_ARGS[@]}" 2>&1); do
+  docker rm -f palantir-collector &> /dev/null || true
+  if [ -n "$MOUNT_OPTION" ] && echo "$RUN_OUTPUT" | grep -qi "shared or slave"; then
     echo -e "${YELLOW}Root mount is not shared on this host; using a plain read-only mount.${NC}"
-    docker rm -f palantir-collector &> /dev/null || true
-    build_run_args ""
-    docker "${RUN_ARGS[@]}" > /dev/null
+    MOUNT_OPTION=""
+  elif [ "${#LIMIT_ARGS[@]}" -gt 0 ] && echo "$RUN_OUTPUT" | grep -qiE "cgroup|NanoCPUs|CFS|memory limit"; then
+    # Rootless Docker on cgroup v1 cannot limit a container.
+    echo -e "${YELLOW}WARNING: this host's Docker cannot set limits; the collector runs without CPU and memory limits.${NC}"
+    LIMIT_ARGS=()
   else
     echo -e "${RED}ERROR: could not start the collector:${NC}\n${RUN_OUTPUT}"
     exit 1
   fi
-fi
+done
 
 # 9. Wait until the collector answers
 HEALTHY=0
@@ -683,7 +691,8 @@ if [ "$HEALTHY" = "1" ] && [ -n "$PALANTIR_MASTER_URL" ] && [ -n "$PALANTIR_ENRO
       --data-binary @- \
       "${PALANTIR_MASTER_URL%/}/api/v1/nodes" 2>/dev/null) || ENROLL_CODE="000"
     case "$ENROLL_CODE" in
-      200|201) ENROLL_RESULT="registered" ;;
+      200|201) ENROLL_RESULT="registered"
+        ! grep -q '"pending_approval":true' "$ENROLL_BODY" || ENROLL_RESULT="pending" ;;
       409) ENROLL_RESULT="exists: $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
       000) ENROLL_RESULT="failed: the master at ${PALANTIR_MASTER_URL} did not answer. 127.0.0.1 means this machine only. For another master: check this computer can reach it, and that its setup was told other machines will connect" ;;
       *) ENROLL_RESULT="failed (HTTP ${ENROLL_CODE}): $(grep -o '"detail":"[^"]*"' "$ENROLL_BODY" | cut -d'"' -f4)" ;;
@@ -766,6 +775,7 @@ fi
 [ -z "$PORT_MOVED_FROM" ] || echo -e "${YELLOW}Port ${PORT_MOVED_FROM} was busy, so the collector listens on ${PALANTIR_COLLECTOR_PORT}.${NC}"
 case "$ENROLL_RESULT" in
   registered) echo -e "${GREEN}✓ Registered on the master as '${NODE_NAME}' (${COLLECTOR_URL}). It appears in the UI within a minute.${NC}" ;;
+  pending) echo -e "${YELLOW}✓ Sent to the master as '${NODE_NAME}' (${COLLECTOR_URL}). An admin must approve it under Hosts before it is monitored.${NC}" ;;
   exists*) echo -e "${YELLOW}The master already knows this machine (removed there, or with another address or key), so '${NODE_NAME}' was NOT updated.${NC}"
       [ "$ENROLL_RESULT" = "exists: " ] || [ "$ENROLL_RESULT" = exists ] || echo -e "  The master said: ${ENROLL_RESULT#exists: }"
       echo -e "  Fix it once as admin: Hosts → Register host, address ${CYAN}${COLLECTOR_URL}${NC}. After that the heartbeat keeps the address current." ;;

@@ -259,7 +259,7 @@ export function ProcBox({ data, nodeId, onToast, onRefresh, updatedAt }) {
     setKilling(true);
     const target = pendingKill;
     try {
-      const res = await api.killProcess(nodeId, target.pid, killSignal, killTree);
+      const res = await api.killProcess(nodeId, target, killSignal, killTree);
       const count = res?.descendants_signaled;
       const extra = !killTree ? '' : typeof count === 'number' ? ` and ${count} descendant processes` : ' (the host did not confirm its descendants; update the collector)';
       if (onToast) onToast(`${killSignal} sent to ${target.name} (PID ${target.pid})${extra}. They are removed from the list.`);

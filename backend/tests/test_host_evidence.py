@@ -40,8 +40,6 @@ async def test_a_capture_by_hand_needs_no_investigation_and_the_host_record_stay
             AgentInvestigation.node_id == existing_node.id, AgentInvestigation.is_workspace.is_(True))).scalars().all()
     assert len(records) == 1 and records[0].status == "complete" and records[0].trigger_type == "manual"
 
-    listed = (await client.get("/api/v1/investigations", params={"limit": 500})).json()
-    assert all(item["id"] != records[0].id for item in listed)
     found = (await client.get("/api/v1/investigations/search", params={"node_id": existing_node.id, "limit": 500})).json()["items"]
     assert all(item["id"] != records[0].id for item in found)
 

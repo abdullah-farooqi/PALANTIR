@@ -15,6 +15,7 @@ test('artifact labels and status describe the stored record', () => {
 test('capped results are spelled out and complete results say nothing', () => {
   assert.deepEqual(resultLimitMessages(null), []);
   assert.equal(resultLimitMessages({ capped_streams: 2, artifacts_dropped: 5 }).length, 2);
+  assert.deepEqual(resultLimitMessages({ bodies_not_unpacked: 3 }), ['3 compressed body(ies) were kept packed: the run reached its total unpacking limit, so their contents were not inspected']);
   assert.match(resultLimitMessages({ packets_over_connection_cap: 9 })[0], /9 packet\(s\)/);
 });
 

@@ -1,7 +1,8 @@
 # For development: run the code in this checkout instead of the code built into the image.
-# Add this line to .env, then use docker compose as usual:
+# Add these lines to .env, then use docker compose as usual:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml
-# Rebuild (docker compose build) after changing requirements.txt.
+#   PALANTIR_BACKEND_IMAGE=palantir-backend:dev   (the master setup records a digest there, which cannot be built)
+# Rebuild (docker compose build) after changing requirements.txt or constraints.txt.
 services:
   backend:
     volumes: ["./backend:/app", "./sql:/sql:ro"]  # sql: schema for the separate test database

@@ -74,7 +74,8 @@ async def test_own_polling_and_own_address_are_not_findings(tmp_path, monkeypatc
     ev_id, inv_id, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap(packets))
     with get_sync_session() as session:
         node_id = session.get(InvestigationEvidence, ev_id).node_id
-        offline = MonitoredNode(hostname=f"offline-{uuid4().hex[:8]}", collector_url="http://172.15.92.4:20001", active=False)
+        offline = MonitoredNode(hostname=f"offline-{uuid4().hex[:8]}", collector_url="http://172.15.92.4:20001", active=False,
+                                last_collection_at=datetime.now(timezone.utc))
         session.add(offline)
         session.add(MetricSnapshot(node_id=node_id, category="network", data={
             "data": {"interfaces": [{"name": "wlan0", "addresses": [{"family": "ipv4", "address": me}]}]}

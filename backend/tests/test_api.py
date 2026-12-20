@@ -57,11 +57,6 @@ async def client(monkeypatch):
     # authentication itself is covered independently in test_security.py.
     app.dependency_overrides[get_api_role] = lambda: "admin"
     monkeypatch.setattr(investigation_service, "_enqueue", lambda *_args, **_kwargs: None)
-
-    async def no_pcap_request(*_args, **_kwargs):
-        return 0
-
-    monkeypatch.setattr(investigation_service, "request_pcap_evidence_for_alert", no_pcap_request)
     try:
         async with AsyncClient(
             transport=ASGITransport(app=app),
@@ -327,39 +322,6 @@ async def test_register_node_validation_and_ssrf(client: AsyncClient):
 # Metrics Endpoints
 # =====================================================================
 
-@pytest.mark.asyncio
-async def test_metrics_endpoints(client: AsyncClient, existing_node: MonitoredNode):
-    # Get latest metrics for all categories
-    resp = await client.get(f"/api/v1/nodes/{existing_node.id}/metrics")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "network" in data
-    assert "system" in data
-    assert "processes" in data
-    assert "containers" in data
-
-    # Query specific category
-    resp = await client.get(f"/api/v1/nodes/{existing_node.id}/metrics/system?limit=5")
-    assert resp.status_code == 200
-    assert isinstance(resp.json(), list)
-
-    # Invalid category
-    resp = await client.get(f"/api/v1/nodes/{existing_node.id}/metrics/unknown_category")
-    assert resp.status_code == 400
-    assert "Invalid category" in resp.json()["detail"]
-
-    # Non-existent node
-    resp = await client.get("/api/v1/nodes/999999/metrics")
-    assert resp.status_code == 404
-
-    # Bounds validation on limit
-    resp = await client.get(f"/api/v1/nodes/{existing_node.id}/metrics/system?limit=0")
-    assert resp.status_code == 422
-
-    resp = await client.get(f"/api/v1/nodes/{existing_node.id}/metrics/system?limit=101")
-    assert resp.status_code == 422
-
-
 # =====================================================================
 # Alerts & Anomalies Endpoints
 # =====================================================================
@@ -422,9 +384,9 @@ async def test_investigations_lifecycle(client: AsyncClient, existing_node: Moni
     assert data["job_id"]
 
     # 4. List investigations
-    resp = await client.get("/api/v1/investigations")
+    resp = await client.get("/api/v1/investigations/search")
     assert resp.status_code == 200
-    inv_list = resp.json()
+    inv_list = resp.json()["items"]
     assert any(i["id"] == inv_id for i in inv_list)
 
     # 5. Get investigation details
@@ -586,11 +548,12 @@ async def test_warning_alert_snapshot_is_recorded_and_transfer_is_queued(
 
         monkeypatch.setattr(investigation_service.AgentCollectorClient, "create_pcap_snapshot", fake_snapshot)
         monkeypatch.setattr(investigation_service, "_enqueue_pcap_transfer", queued_transfer)
-        queued = await investigation_service.request_pcap_evidence_for_alert(
+        queued = await investigation_service.capture_trigger_evidence(
             session,
-            event_id=event_id,
             node_id=existing_node.id,
             investigation_id=investigation_id,
+            trigger_type="alert",
+            alert_event_id=event_id,
         )
         assert queued == 1
         evidence = (await session.execute(

@@ -1,12 +1,17 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import select
+from functools import cache
+
+from redis import Redis
+from redis.exceptions import LockError
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from core.config import settings
 from workers.celery_app import celery_app
 from services.metrics import MetricsService
 from core.database import get_sync_session
+from models.category_status import CategoryCollectionStatus
 from models.collection_settings import CollectionSettings
 from models.node import MonitoredNode
 from models.service_heartbeat import ServiceHeartbeat
@@ -22,17 +27,40 @@ FAST_NODE_TIMEOUT_SECONDS = 20
 SLOW_NODE_TIMEOUT_SECONDS = 12
 SLOW_RETRY_SECONDS = 60
 SLOW_HEARTBEAT = "metrics_collection_offline_hosts"
-MAX_CONCURRENT_NODE_COLLECTIONS = 8
+# Each host in flight holds one database connection (core/database.py allows 20 per process). Budget against
+# Postgres' default 100: API 30, the six other worker processes a few each, and the two metrics processes
+# 17 each when the main and the offline-hosts poll run at once.
+# shortcut: 200 hosts that all time out take 200 / 16 * 20 s = 250 s a round; past that, raise max_connections first.
+MAX_CONCURRENT_NODE_COLLECTIONS = 16
 HEARTBEAT = "metrics_collection"
 TICK_SLACK_SECONDS = 2.5  # beat ticks every 5 s, so a poll due "almost now" runs on this tick
-# A poll that has not finished after this long is taken as dead (worker killed), not still running.
-# shortcut: assumes a full fleet poll ends within 5 minutes, raise it for fleets well past ~40 nodes.
+# A poll that has not finished after this long is taken as dead (its worker child was killed). If it is only slow,
+# the per-host lock keeps a second poll off the hosts it is still reading.
 ABANDONED_POLL_SECONDS = 300
+# A host's poll lock outlives its timeout by this much, then frees itself if its worker died.
+POLL_LOCK_MARGIN_SECONDS = 30
+
+
+@cache
+def _redis() -> Redis:
+    return Redis.from_url(settings.REDIS_URL, socket_timeout=2)
 
 
 async def _collect_one(node_id: int, hostname: str, collector_url: str | None, token: str | None = None,
                        timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> bool:
-    """Collect one node with its OWN database session so nodes cannot commit/rollback each other."""
+    """Collect one node with its OWN database session so nodes cannot commit/rollback each other.
+
+    A per-host lock keeps two polls (a slow one and the next, or the main and the offline-hosts poll) from
+    raising the same alert and capture twice.
+    """
+    try:
+        lock = _redis().lock(f"palantir:poll:{node_id}", timeout=timeout + POLL_LOCK_MARGIN_SECONDS, blocking=False)
+        if not lock.acquire():
+            logger.info("Node %s (%s): skipped, its previous poll is still running", node_id, hostname)
+            return True  # the running poll reports this host
+    except Exception as exc:
+        logger.warning("Node %s (%s): poll lock unavailable: %s", node_id, hostname, exc)
+        return False
     try:
         with get_sync_session() as node_session:
             svc = MetricsService()
@@ -47,6 +75,13 @@ async def _collect_one(node_id: int, hostname: str, collector_url: str | None, t
     except Exception as exc:
         logger.warning("Node %s (%s) collection failed: %s", node_id, hostname, exc)
         return False
+    finally:
+        try:
+            lock.release()
+        except LockError:  # it expired, so it may belong to a newer poll now
+            pass
+        except Exception as exc:
+            logger.warning("Node %s (%s): could not release the poll lock: %s", node_id, hostname, exc)
 
 
 async def _collect_batch(batch: list[tuple[int, str, str | None, str | None]], timeout: float = NODE_COLLECTION_TIMEOUT_SECONDS) -> int:
@@ -92,12 +127,21 @@ def claim_poll(session, now: datetime | None = None, name: str = HEARTBEAT, inte
     return True
 
 
-def _split_by_reachability(nodes, now: datetime):
-    """(answered recently, did not) as batches of (id, hostname, collector url, host key)."""
+def _poll_lists(session, now: datetime):
+    """Active hosts as (answered a poll recently, did not), in batches of (id, hostname, collector url, host key).
+
+    Only a poll's answer counts. A heartbeat shows the host is up, not that the master can reach its collector.
+    """
+    answered = func.max(CategoryCollectionStatus.last_success_at)
+    rows = session.execute(
+        select(MonitoredNode, answered)
+        .outerjoin(CategoryCollectionStatus, CategoryCollectionStatus.node_id == MonitoredNode.id)
+        .where(MonitoredNode.active == True)  # noqa: E712
+        .group_by(MonitoredNode.id).order_by(MonitoredNode.id)
+    ).all()
     cutoff = now - timedelta(seconds=settings.NODE_REACHABLE_SECONDS)
     fast, slow = [], []
-    for node in nodes:
-        seen = node.last_seen_at
+    for node, seen in rows:
         if seen is not None and seen.tzinfo is None:
             seen = seen.replace(tzinfo=timezone.utc)
         (fast if seen is not None and seen >= cutoff else slow).append((node.id, node.hostname, node.collector_url, node.agent_token))
@@ -125,8 +169,7 @@ def collect_all_nodes(self):
     with get_sync_session() as session:
         if claim_poll(session):
             try:
-                nodes = session.execute(select(MonitoredNode).where(MonitoredNode.active == True).order_by(MonitoredNode.id)).scalars().all()  # noqa: E712
-                fast, _slow = _split_by_reachability(nodes, datetime.now(timezone.utc))
+                fast, _slow = _poll_lists(session, datetime.now(timezone.utc))
                 session.commit()  # release the read transaction before the long-running collection
                 failures = asyncio.run(_collect_batch(fast, FAST_NODE_TIMEOUT_SECONDS)) if fast else 0
                 record_task_finish(
@@ -141,8 +184,7 @@ def collect_all_nodes(self):
                 raise
         if claim_poll(session, name=SLOW_HEARTBEAT, interval=SLOW_RETRY_SECONDS):
             try:
-                nodes = session.execute(select(MonitoredNode).where(MonitoredNode.active == True).order_by(MonitoredNode.id)).scalars().all()  # noqa: E712
-                _fast, slow = _split_by_reachability(nodes, datetime.now(timezone.utc))
+                _fast, slow = _poll_lists(session, datetime.now(timezone.utc))
                 session.commit()
                 if slow:
                     asyncio.run(_collect_batch(slow, SLOW_NODE_TIMEOUT_SECONDS))

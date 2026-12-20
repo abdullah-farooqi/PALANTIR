@@ -2,15 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Grid2X2, List, X } from 'lucide-react';
 import { api } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
-import { Dot, Meter, MeterRow, Box, Empty, ErrorLine } from '../ui/ui';
-import { formatBytes, formatPercent, formatRelative, formatCount, formatNetworkSpeed } from '../../lib/format';
-import { statusTone } from '../../lib/events';
-import { systemSummary, storageSummary, networkFromSeries } from '../../lib/metrics';
+import { ErrorLine } from '../ui/ui';
+import { formatBytes, formatRelative, formatNetworkSpeed } from '../../lib/format';
 
-import { fetchNodeSummary } from '../../hooks/useNodeData';
+import { fetchCpuHistory } from '../../hooks/useNodeData';
 import { distroFor } from '../../lib/a11y';
 
-function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
+const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+// `host` is this card's row from GET /fleet/hosts, which the grid asks for once per refresh.
+function NodeCard({ node, host, onSelect, onRemove, CAN_WRITE, refreshMs }) {
   const cardRef = useRef(null);
   const [inView, setInView] = useState(false);
 
@@ -25,31 +26,15 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
     return () => observer.disconnect();
   }, []);
 
-  // Only nearby cards poll; cards outside the viewport pause their telemetry requests.
-  const telemetry = usePolling(
-    () => fetchNodeSummary(node.id),
-    [node.id],
-    refreshMs,
-    inView
-  );
-
-  const summary = telemetry.data;
-  const latest = summary ? summary.latest : null;
-  const history = summary ? summary.history || [] : [];
-  const sys = useMemo(() => (latest ? systemSummary(latest) : null), [latest]);
-  const st = useMemo(() => (latest ? storageSummary(latest) : null), [latest]);
-  const net = useMemo(() => {
-    const points = networkFromSeries(summary?.networkHistory || []).points;
-    return points.length ? points[points.length - 1] : null;
-  }, [summary?.networkHistory]);
-
-  // Primary Storage Partition Usage
-  const rootFs = useMemo(() => {
-    if (!st || !st.filesystems || st.filesystems.length === 0) return null;
-    return st.filesystems.find((f) => (f.mount === '/' || f.mount === '/host') && f.totalBytes > 0)
-      || st.filesystems.find((f) => f.totalBytes > 0 && f.pct !== null)
-      || st.filesystems[0];
-  }, [st]);
+  // Only nearby cards ask for their CPU history; cards outside the viewport pause.
+  const cpuHistory = usePolling(() => fetchCpuHistory(node.id), [node.id], refreshMs, inView);
+  const history = cpuHistory.data || [];
+  const t = host?.telemetry || {};
+  const cpuPct = num(t.cpu_pct);
+  const ramPct = num(t.ram_pct);
+  const diskPct = num(t.disk_root_pct);
+  const diskUsed = num(t.disk_root_used_bytes);
+  const diskTotal = num(t.disk_root_total_bytes);
 
   const reachability = node.reachability || 'unknown';
   const isOnline = reachability === 'reachable';
@@ -65,7 +50,7 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
     badgeTone = 'yellow';
   }
 
-  const osInfo = distroFor(sys?.osRelease, node.os_type);
+  const osInfo = distroFor(host?.os_release, node.os_type);
   const addressUrl = node.collector_url;
   const cleanAddress = addressUrl ? addressUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '—';
   const ipAddress = cleanAddress.endsWith(':20000') ? cleanAddress.replace(':20000', '') : cleanAddress;
@@ -99,15 +84,15 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
   }, [history, isOnline]);
 
   // Standardize network upload/download formatting (KB/s & MB/s)
-  const netRxFormatted = net && net.rx != null ? formatNetworkSpeed(net.rx) : null;
-  const netTxFormatted = net && net.tx != null ? formatNetworkSpeed(net.tx) : null;
+  const netRxFormatted = num(t.net_rx_bps) !== null ? formatNetworkSpeed(t.net_rx_bps) : null;
+  const netTxFormatted = num(t.net_tx_bps) !== null ? formatNetworkSpeed(t.net_tx_bps) : null;
 
   return (
     <div
       ref={cardRef}
       role="button"
       tabIndex={0}
-      aria-label={`Host ${node.hostname}, IP ${ipAddress}, status ${statusLabel}, CPU ${sys?.cpuPct != null ? `${Math.round(sys.cpuPct)} percent` : 'unavailable'}`}
+      aria-label={`Host ${node.hostname}, IP ${ipAddress}, status ${statusLabel}, CPU ${cpuPct != null ? `${Math.round(cpuPct)} percent` : 'unavailable'}`}
       className={`cyber-node-card ${!isOnline ? 'offline-card' : ''}`}
       style={!isOnline ? { opacity: 0.75 } : {}}
       onClick={() => onSelect(node.id)}
@@ -221,7 +206,7 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
           <div className="offline-telemetry-block" style={{ height: '60px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', width: '100%', background: 'rgba(5, 10, 7, 0.4)', borderRadius: '8px', border: '1px solid rgba(38, 43, 50, 0.3)' }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: '#B5B5B5', }}>{isOnline ? 'No data available' : 'No telemetry signal'}</span>
             <span style={{ fontSize: 12, color: '#B5B5B5', marginTop: '3px' }}>
-              {isOnline ? 'CPU history not reported yet' : node.last_seen_at ? `Last seen ${formatRelative(node.last_seen_at)}` : 'Connection lost'}
+              {cpuHistory.error ? `Could not load CPU history: ${cpuHistory.error}` : isOnline ? 'CPU history not reported yet' : node.last_seen_at ? `Last seen ${formatRelative(node.last_seen_at)}` : 'Connection lost'}
             </span>
           </div>
         )}
@@ -233,12 +218,12 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
         <div className="cyber-metric-card">
           <div className="metric-header">
             <span className="metric-tag">CPU</span>
-            <span className="metric-value">{isOnline && sys?.cpuPct != null ? `${Math.round(sys.cpuPct)}%` : '—'}</span>
+            <span className="metric-value">{isOnline && cpuPct != null ? `${Math.round(cpuPct)}%` : '—'}</span>
           </div>
           <div className="cyber-progress-track">
             <div
               className="cyber-progress-fill fill-cpu"
-              style={{ width: `${isOnline && sys?.cpuPct != null ? Math.min(100, sys.cpuPct) : 0}%` }}
+              style={{ width: `${isOnline && cpuPct != null ? Math.min(100, cpuPct) : 0}%` }}
             />
           </div>
         </div>
@@ -247,12 +232,12 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
         <div className="cyber-metric-card">
           <div className="metric-header">
             <span className="metric-tag tag-ram">RAM</span>
-            <span className="metric-value">{isOnline && sys?.mem?.pct != null ? `${Math.round(sys.mem.pct)}%` : '—'}</span>
+            <span className="metric-value">{isOnline && ramPct != null ? `${Math.round(ramPct)}%` : '—'}</span>
           </div>
           <div className="cyber-progress-track">
             <div
               className="cyber-progress-fill fill-ram"
-              style={{ width: `${isOnline && sys?.mem?.pct != null ? Math.min(100, sys.mem.pct) : 0}%` }}
+              style={{ width: `${isOnline && ramPct != null ? Math.min(100, ramPct) : 0}%` }}
             />
           </div>
         </div>
@@ -261,12 +246,10 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
         <div className="cyber-metric-card">
           <div className="metric-header">
             <span className="metric-tag tag-disk">Disk</span>
-            <span className="metric-value">{isOnline && rootFs?.pct != null ? `${Math.round(rootFs.pct)}%` : '—'}</span>
+            <span className="metric-value">{isOnline && diskPct != null ? `${Math.round(diskPct)}%` : '—'}</span>
           </div>
           <div className="metric-subtext">
-            {isOnline && rootFs && rootFs.usedBytes != null && rootFs.totalBytes != null
-              ? `${formatBytes(rootFs.usedBytes)} / ${formatBytes(rootFs.totalBytes)}`
-              : '—'}
+            {isOnline && diskUsed != null && diskTotal != null ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}` : '—'}
           </div>
         </div>
 
@@ -287,10 +270,25 @@ function NodeCard({ node, onSelect, onRemove, CAN_WRITE, refreshMs }) {
   );
 }
 
-export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onAddNode, onRemoveNode, CAN_WRITE, refreshMs, initialFilter = 'all' }) {
+export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onAddNode, onRemoveNode, onHostsChanged, onToast, CAN_WRITE, refreshMs, initialFilter = 'all' }) {
   const [filterState, setFilterState] = useState(initialFilter);
   const [sortBy, setSortBy] = useState('name-asc');
   const [displayMode, setDisplayMode] = useState('grid');
+  // One request per refresh for every card's numbers; each card adds only its own CPU history.
+  const hosts = usePolling(() => api.getFleetHosts(), [], refreshMs, true);
+  const hostById = useMemo(() => new Map((hosts.data?.items || []).map((h) => [h.node_id, h])), [hosts.data]);
+  const pending = hosts.data?.pending || [];
+
+  async function approve(host) {
+    try {
+      await api.approveNode(host.node_id);
+      onToast?.(`${host.hostname} approved: it is polled from now on`);
+      hosts.refresh();
+      onHostsChanged?.();
+    } catch (err) {
+      onToast?.(err.message, true);
+    }
+  }
 
   // Dynamic filter pill counts
   const counts = useMemo(() => {
@@ -427,6 +425,23 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
         </div>
       </div>
 
+      {hosts.error && <ErrorLine warn>Could not load host readings: {hosts.error}</ErrorLine>}
+      {pending.length > 0 && (
+        <section className="fleet-host-table-wrap" aria-label="Hosts waiting for approval" style={{ marginBottom: 16 }}>
+          <p style={{ margin: '0 0 8px', color: '#B5B5B5', fontSize: 13 }}>
+            <strong style={{ color: '#FFFFFF' }}>Waiting for approval.</strong> These hosts enrolled themselves with the install command. PALANTIR does not contact them until an admin approves them.
+          </p>
+          {pending.map((p) => (
+            <div className="fleet-host-table-row" key={p.node_id}>
+              <span className="fleet-host-table-name"><strong>{p.hostname}</strong><small>{p.collector_url || '—'}</small></span>
+              <span className="fleet-host-table-status unknown"><span className="shell-status-dot" />pending</span>
+              <span className="fleet-host-table-time">enrolled {formatRelative(p.registered_at)}</span>
+              <span />
+              <span className="fleet-host-table-actions">{CAN_WRITE && <button type="button" className="btn primary" onClick={() => approve(p)} aria-label={`Approve ${p.hostname}`}>Approve</button>}</span>
+            </div>
+          ))}
+        </section>
+      )}
       {processedNodes.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '36px 16px', background: '#212121', border: '1px dashed #3C3C3C', borderRadius: '6px' }}>
           <div style={{ color: '#B5B5B5', fontSize: '13.5px', marginBottom: '14px' }}>
@@ -460,7 +475,7 @@ export default function FleetGridTab({ nodes, query, setQuery, onSelectNode, onA
           {displayMode === 'list' && <div className="fleet-host-table-head"><span>Host</span><span>Status</span><span>Last contact</span><span>Alerts</span><span /></div>}
           {processedNodes.map((n) => (
             displayMode === 'grid' ? (
-              <NodeCard key={n.id} node={n} onSelect={onSelectNode} onRemove={() => onRemoveNode(n)} CAN_WRITE={CAN_WRITE} refreshMs={refreshMs} />
+              <NodeCard key={n.id} node={n} host={hostById.get(n.id)} onSelect={onSelectNode} onRemove={() => onRemoveNode(n)} CAN_WRITE={CAN_WRITE} refreshMs={refreshMs} />
             ) : (
               <div className="fleet-host-table-row" key={n.id} role="button" tabIndex={0} onClick={() => onSelectNode(n.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectNode(n.id); } }}>
                 <span className="fleet-host-table-name"><strong>{n.hostname}</strong><small>{n.collector_url || n.os_type || '—'}</small></span>

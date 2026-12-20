@@ -6,7 +6,8 @@ from sqlalchemy import select
 from core.config import settings
 from models.anomaly import AnomalyEvent
 from models.metric import MetricSnapshot
-from services.investigations import capture_trigger_evidence, enqueue_investigation_async
+from services.investigations import enqueue_investigation_async, queue_trigger_capture
+from workers.notify_tasks import notify
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,7 @@ class AnomalyService:
                 res = session.commit()
                 if hasattr(res, "__await__"):
                     await res
+            notify(f"anomaly in {', '.join(anomalous)}", node_id)
             try:
                 investigation, dispatched = await enqueue_investigation_async(
                     session, node_id=node_id, trigger_type="anomaly", trigger_id=event.id,
@@ -136,7 +138,7 @@ class AnomalyService:
                 if not dispatched:
                     logger.warning("Investigation dispatch failed for anomaly event %s", event.id)
                 else:
-                    await capture_trigger_evidence(
+                    await queue_trigger_capture(
                         session,
                         node_id=node_id,
                         investigation_id=investigation.id,

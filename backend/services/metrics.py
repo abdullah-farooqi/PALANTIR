@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from integrations.agent.client import AgentCollectorClient
@@ -16,7 +16,8 @@ from models.metric import MetricSnapshot
 from models.node import MonitoredNode
 from models.threshold import SystemAlertThreshold
 from services import log_rules
-from services.investigations import enqueue_investigation_async, repeated_alert, request_pcap_evidence_for_alert
+from services.investigations import enqueue_investigation_async, queue_trigger_capture, repeated_alert
+from workers.notify_tasks import notify
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,11 @@ CPU_SAMPLE_MARKER = "cpu_1s"
 CPU_FIRST_BACKFILL_SAMPLES = 120      # how much history to pull the very first time a node is polled
 CPU_MAX_SAMPLES_PER_POLL = 900
 CAPABILITY_REFRESH_SECONDS = 600      # capability discovery is comparatively expensive on the host
+# Log lines stamped later than this past our clock do not move the log cursor: a host that once sent local time
+# as UTC would otherwise skip every line until its clock caught up. Matches the heartbeat's allowed clock skew.
+LOG_CURSOR_FUTURE_SECONDS = 300
+LOG_MAX_PAGES = 5  # one service may write 10,000 journal lines in 30 s; a page is 5,000
+LOG_INSERT_BATCH = 1000  # rows per INSERT; 11 columns each stays far below Postgres' 65535 parameters
 MIB = 1024 * 1024
 
 
@@ -426,6 +432,9 @@ class MetricsService:
                 self.contact_successful = True
                 report = self._poll_report(payload, int((time.monotonic() - started) * 1000), datetime.now(timezone.utc))
                 await self._persist_category(node_id, session, category, payload, attempted_at, report)
+                if category == "system":  # at once: a poll cut off by its time limit must not show the host as gone
+                    await _maybe_await(session.execute(update(MonitoredNode).where(MonitoredNode.id == node_id)
+                                                       .values(last_seen_at=datetime.now(timezone.utc))))
                 # Save each category as soon as it is collected: a slow later category must never
                 # throw away the CPU/memory data already gathered in this poll.
                 await _maybe_await(session.commit())
@@ -442,9 +451,11 @@ class MetricsService:
                 )
                 await _maybe_await(session.commit())  # or the next category's rollback discards it
                 logger.info("Host collector %s category unavailable for node %s: %s", category, node_id, exc)
+            if category == "system":
+                # Logs feed the tampering alerts: fetch them before the slow scans can use up the poll's time.
+                await self._collect_logs(node_id, session)
 
         await self._refresh_capabilities(node_id, session)
-        await self._collect_logs(node_id, session)
 
     def _poll_report(self, payload: Dict[str, Any], duration_ms: int, received_at: datetime) -> Dict[str, Any]:
         """What one category answer says about the pipeline: the collector's own state and reason, the poll's
@@ -568,13 +579,38 @@ class MetricsService:
         except Exception as exc:
             logger.warning("Could not refresh collector capabilities for node %s: %s", node_id, exc)
 
+    @staticmethod
+    def _log_rows(node_id: int, events: list) -> list[dict]:
+        rows = []
+        for event in events:
+            try:
+                event_at = datetime.fromisoformat(str(event["timestamp"]).replace("Z", "+00:00"))
+                if event_at.tzinfo is None:
+                    event_at = event_at.replace(tzinfo=timezone.utc)
+                rows.append({
+                    "node_id": node_id,
+                    "event_id": str(event["event_id"]),
+                    "event_at": event_at,
+                    "source": str(event.get("source", "unknown"))[:255],
+                    "severity": str(event.get("severity", "unknown"))[:32],
+                    "service": str(event["service"])[:255] if event.get("service") is not None else None,
+                    "pid": int(event["pid"]) if str(event.get("pid", "")).isdigit() else None,
+                    "message": str(event.get("message", ""))[:16_384],
+                    "fields": event.get("fields") if isinstance(event.get("fields"), dict) else {},
+                    "parser": str(event.get("parser", "unknown"))[:64],
+                })
+            except (KeyError, TypeError, ValueError) as exc:
+                logger.debug("Skipping malformed host log event from node %s: %s", node_id, exc)
+        return rows
+
     async def _collect_logs(self, node_id: int, session) -> None:
         assert self.collector is not None
         fresh: List[str] = []  # messages stored for the first time in this poll
         try:
-            newest = (await _maybe_await(
-                session.execute(select(func.max(LogEvent.event_at)).where(LogEvent.node_id == node_id))
-            )).scalar()
+            ceiling = datetime.now(timezone.utc) + timedelta(seconds=LOG_CURSOR_FUTURE_SECONDS)
+            newest = (await _maybe_await(session.execute(
+                select(func.max(LogEvent.event_at)).where(LogEvent.node_id == node_id, LogEvent.event_at <= ceiling)
+            ))).scalar()
             if newest is None:
                 since = (datetime.now(timezone.utc) - timedelta(seconds=70)).timestamp()
             else:
@@ -582,37 +618,30 @@ class MetricsService:
                     newest = newest.replace(tzinfo=timezone.utc)
                 # Small overlap protects events sharing a timestamp; event_id makes retries idempotent.
                 since = max(0.0, newest.timestamp() - 2.0)
-            log_payload = await self.collector.get_logs(since=since)
-            events = (log_payload.get("data") or {}).get("events", [])
-            for event in events:
-                try:
-                    event_at = datetime.fromisoformat(str(event["timestamp"]).replace("Z", "+00:00"))
-                    if event_at.tzinfo is None:
-                        event_at = event_at.replace(tzinfo=timezone.utc)
-                    values = {
-                        "node_id": node_id,
-                        "event_id": str(event["event_id"]),
-                        "event_at": event_at,
-                        "source": str(event.get("source", "unknown"))[:255],
-                        "severity": str(event.get("severity", "unknown"))[:32],
-                        "service": str(event["service"])[:255] if event.get("service") is not None else None,
-                        "pid": int(event["pid"]) if str(event.get("pid", "")).isdigit() else None,
-                        "message": str(event.get("message", ""))[:16_384],
-                        "fields": event.get("fields") if isinstance(event.get("fields"), dict) else {},
-                        "parser": str(event.get("parser", "unknown"))[:64],
-                    }
-                    statement = pg_insert(LogEvent).values(**values).on_conflict_do_nothing(
+            for _ in range(LOG_MAX_PAGES):
+                data = (await self.collector.get_logs(since=since)).get("data") or {}
+                rows = self._log_rows(node_id, data.get("events", []))
+                for start in range(0, len(rows), LOG_INSERT_BATCH):
+                    statement = pg_insert(LogEvent).values(rows[start:start + LOG_INSERT_BATCH]).on_conflict_do_nothing(
                         constraint="uq_log_events_node_event"
                     ).returning(LogEvent.message)
                     fresh.extend(row[0] for row in await _maybe_await(session.execute(statement)))
-                except (KeyError, TypeError, ValueError) as exc:
-                    logger.debug("Skipping malformed host log event from node %s: %s", node_id, exc)
+                await _maybe_await(session.commit())  # per page: the host has already moved past these file lines
+                last = max((row["event_at"].timestamp() for row in rows), default=since)
+                if not data.get("has_more") or last <= since:
+                    break
+                since = last  # no overlap here, or a burst of one full page within it would repeat for ever
         except Exception as exc:
             logger.info("Host log collection unavailable for node %s: %s", node_id, exc)
         try:
             await self._log_alerts(node_id, session, fresh)
         except Exception as exc:  # a failing rule must not cost the logs already stored
             logger.warning("Log rules failed for node %s: %s", node_id, exc)
+        try:
+            await _maybe_await(session.commit())  # or a later category's rollback discards them
+        except Exception as exc:
+            await _maybe_await(session.rollback())
+            logger.warning("Could not save host logs for node %s: %s", node_id, exc)
 
     async def _log_alerts(self, node_id: int, session, fresh: List[str]) -> None:
         """Raise an alert for each rule the new lines matched; clear the ones whose rule has been quiet for an hour."""
@@ -678,12 +707,14 @@ class MetricsService:
                 # The same episode: the open investigation and its capture already cover it.
                 event.investigation_id = earlier.investigation_id
                 return
+            notify(f"{event.status}: {event.alert_name} is {event.value}{event.units or ''} (limit {event.threshold})", node_id)
             investigation, dispatched = await enqueue_investigation_async(
                 session, node_id=node_id, trigger_type="alert", trigger_id=event.id,
             )
             if dispatched:
-                await request_pcap_evidence_for_alert(
-                    session, event_id=event.id, node_id=node_id, investigation_id=investigation.id,
+                await queue_trigger_capture(
+                    session, node_id=node_id, investigation_id=investigation.id, trigger_type="alert",
+                    alert_event_id=event.id,
                 )
         except Exception as inv_exc:
             logger.warning("Could not auto-enqueue investigation for native alert %s: %s", event.id, inv_exc)

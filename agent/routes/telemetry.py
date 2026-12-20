@@ -4,6 +4,7 @@ import os
 import platform
 import shutil
 import time
+from concurrent.futures import TimeoutError as FutureTimeout  # not the builtin before Python 3.11
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ import agent_config
 from auth import _guard
 from canonical import COLLECTORS, _CANONICAL_CACHE, _CANONICAL_LOCK, _canonical_collect, _canonical_envelope, _ensure_category_task
 from capabilities import discover_capabilities
-from collectors.logs import collect_logs
+from collectors.logs import collect_logs, journal_dirs
 from collectors.system import _cpu_model, _host_hostname, _host_machine_id, _read_os_release, _virtualization
 from common import _iso_z, _now, _parse_proc_net_dev, _read_text, _status_data
 from routes.capture import _PCAP_MANAGER
@@ -76,7 +77,7 @@ def canonical_snapshot(x_palantir_agent_token: str | None = Header(default=None)
                 break
             try:
                 future.result(timeout=remaining)
-            except TimeoutError:
+            except FutureTimeout:
                 break
     categories = {
         "virtual_machines" if category == "vms" else category: _canonical_envelope(category)
@@ -202,7 +203,7 @@ def diagnostics(x_palantir_agent_token: str | None = Header(default=None)) -> di
         },
         "tools": {name: bool(shutil.which(name)) for name in ("busctl", "systemctl", "journalctl", "virsh", "nft", "tcpdump", "zstd")},
         "packet_capture": _PCAP_MANAGER.status(),
-        "journal_dirs": [str(path) for path in (agent_config.HOST_LOG / "journal", Path("/host/run/log/journal")) if path.is_dir()],
+        "journal_dirs": [str(path) for path in journal_dirs()],
         "virtualization": _virtualization(),
     }
 
@@ -261,7 +262,7 @@ def canonical_logs(
     if until is not None and since is not None and until < since:
         raise HTTPException(status_code=400, detail="until must be greater than or equal to since")
 
-    legacy = collect_logs(cursor_time, min(limit + 1, agent_config.LOG_LIMIT_MAX), redact=not agent_config.UNREDACTED_LOGS)
+    legacy = collect_logs(cursor_time, limit, redact=not agent_config.UNREDACTED_LOGS)
     legacy_data = legacy.get("data") if isinstance(legacy.get("data"), dict) else {}
     candidates = legacy_data.get("events") if isinstance(legacy_data.get("events"), list) else []
     filtered = []
@@ -286,9 +287,8 @@ def canonical_logs(
             continue
         filtered.append(event)
     filtered.sort(key=lambda event: (event.get("timestamp_epoch", 0), event.get("event_id", "")))
-    has_more = len(filtered) > limit
-    dropped = max(0, len(filtered) - limit)
-    events = filtered[:limit]
+    # Never cut the list here: file lines are consumed when read, so a line cut off would be lost.
+    events = filtered
     last = events[-1] if events else None
     next_cursor = (
         f"{last.get('timestamp_epoch')}|{last.get('event_id')}" if last else f"{legacy_data.get('next_since', cursor_time)}"
@@ -308,8 +308,8 @@ def canonical_logs(
         "data": {
             "events": [{key: value for key, value in event.items() if key != "timestamp_epoch"} for event in events],
             "next_cursor": next_cursor,
-            "has_more": has_more,
-            "dropped": dropped,
+            "has_more": bool(legacy_data.get("has_more")),
+            "dropped": 0,
             "redaction_applied": not agent_config.UNREDACTED_LOGS,
         },
     }

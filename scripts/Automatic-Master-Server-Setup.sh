@@ -5,7 +5,7 @@
 # Fully sets up the PALANTIR Central Master Server:
 #  - Generates/validates 32-character secrets in .env
 #  - Boots PostgreSQL 16, Redis 7, Celery Workers, FastAPI Backend, & Sensors
-#  - Applies PostgreSQL initializations & range-partitioned tables
+#  - Brings the database schema up to date (the one-shot "migrate" service runs sql/migrate.sh)
 #  - Installs npm dependencies and launches the UI (PALANTIR_UI_MODE=dev, default, or static)
 #  - Fully automatic: removes old PALANTIR containers and reuses their ports. A port held by anything
 #    else is left alone and the next free port is used (saved to .env). PALANTIR_FREE_PORTS=1 instead
@@ -61,14 +61,18 @@ generate_secret() {
 # 3. Setup and Populate .env File
 echo -e "${CYAN}[1/4] Preparing environment variables and secrets (.env)...${NC}"
 
+# .env holds every secret: it is created private, and an older one readable by others is made private.
 if [ ! -f .env ]; then
   echo -e "${YELLOW}Creating fresh .env from template...${NC}"
-  if [ -f .env.example ]; then
-    cp .env.example .env
+  (umask 077 && if [ -f .env.example ]; then cp .env.example .env; else touch .env; fi)
+  # A new install has no host on the shared agent key, so it never accepts one. An existing .env keeps its value.
+  if grep -q '^ALLOW_SHARED_AGENT_TOKEN=' .env; then
+    sed -i 's|^ALLOW_SHARED_AGENT_TOKEN=.*|ALLOW_SHARED_AGENT_TOKEN=false|' .env
   else
-    touch .env
+    echo "ALLOW_SHARED_AGENT_TOKEN=false" >> .env
   fi
 fi
+chmod 600 .env
 
 # Ensure all required secret tokens are present and at least 32 characters
 ensure_env_secret() {
@@ -324,7 +328,7 @@ require_port() {
   echo -e "${YELLOW}Port ${port} could not be freed, so ${service_name} now uses ${moved} (saved to .env).${NC}"
 }
 
-MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-celery-worker palantir-celery-worker-core palantir-celery-worker-transfer palantir-celery-worker-metrics palantir-celery-beat palantir-ui)
+MASTER_CONTAINERS=(palantir-backend palantir-postgres palantir-redis palantir-migrate palantir-celery-worker palantir-celery-worker-core palantir-celery-worker-transfer palantir-celery-worker-metrics palantir-celery-beat palantir-ui)
 
 # A network made before PALANTIR_SUBNET existed has another subnet. Compose then recreates it, and that fails
 # while containers outside the list below (Authentik, Caddy) are still attached. Take the whole project down
@@ -353,8 +357,24 @@ require_all_ports() {
 require_all_ports
 
 # 5. Pull published images, then start the backend stack
-BACKEND_IMAGE="${PALANTIR_BACKEND_IMAGE:-abdullahahmadfarooqi/palantir-backend:latest}"
+# The image recorded in .env by the last run, unless one is given: rerunning setup never upgrades by surprise.
+# Upgrade:     PALANTIR_BACKEND_IMAGE=abdullahahmadfarooqi/palantir-backend:X.Y.Z bash scripts/Automatic-Master-Server-Setup.sh
+# Roll back:   PALANTIR_BACKEND_IMAGE="$(sed -n 's/^PALANTIR_BACKEND_IMAGE_PREVIOUS=//p' .env)" bash scripts/Automatic-Master-Server-Setup.sh
+BACKEND_IMAGE="$(setting PALANTIR_BACKEND_IMAGE abdullahahmadfarooqi/palantir-backend:latest)"
 export PALANTIR_BACKEND_IMAGE="${BACKEND_IMAGE}"
+
+# Saves the exact image (repository@sha256:digest) in .env, and the one it replaces as PALANTIR_BACKEND_IMAGE_PREVIOUS.
+# A locally built image has no digest and is left as given.
+record_backend_image() {
+  local repository=${1%@*} exact current
+  case "${repository##*/}" in *:*) repository=${repository%:*} ;; esac
+  exact=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null | grep -m1 "^${repository}@sha256:") || return 0
+  current=$(grep -E '^PALANTIR_BACKEND_IMAGE=' .env 2>/dev/null | tail -n1 | cut -d'=' -f2-)
+  [ "$current" != "$exact" ] || return 0
+  [ -z "$current" ] || save_setting PALANTIR_BACKEND_IMAGE_PREVIOUS "$current"
+  save_setting PALANTIR_BACKEND_IMAGE "$exact"
+  echo -e "${GREEN}✓ Recorded the exact backend image in .env: ${exact}${NC}"
+}
 
 echo -e "${CYAN}[3/4] Pulling master images and starting the backend stack...${NC}"
 echo -e "Backend image: ${YELLOW}${BACKEND_IMAGE}${NC}"
@@ -363,14 +383,15 @@ if docker pull "${BACKEND_IMAGE}"; then
 else
   echo -e "${YELLOW}WARNING: could not pull ${BACKEND_IMAGE}; docker compose will use whatever is already local.${NC}"
 fi
+record_backend_image "${BACKEND_IMAGE}"
+BACKEND_IMAGE="${PALANTIR_BACKEND_IMAGE}"
 
-# "Name already in use" and "port already allocated" are repaired and retried automatically.
+# Starts the given services. "Name already in use" and "port already allocated" are repaired and retried automatically.
 start_stack() {
   local attempt log conflicts
   log=$(mktemp)
   for attempt in 1 2 3; do
-    remove_containers "${MASTER_CONTAINERS[@]}"
-    if docker compose up -d --force-recreate --remove-orphans --pull missing backend celery_worker celery_beat postgres redis 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" -eq 0 ]; then
+    if docker compose up -d --remove-orphans --pull missing "$@" 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" -eq 0 ]; then
       rm -f "$log"
       return 0
     fi
@@ -381,14 +402,17 @@ start_stack() {
       remove_containers $conflicts
     elif grep -qiE 'port is already allocated|address already in use|ports are not available' "$log"; then
       echo -e "${YELLOW}A port was taken while starting (attempt ${attempt}); checking ports again...${NC}"
-      docker compose rm -f -s backend celery_worker celery_beat postgres redis >/dev/null 2>&1 || true
-      remove_containers "${MASTER_CONTAINERS[@]}"
+      docker compose rm -f -s "$@" >/dev/null 2>&1 || true
       require_all_ports
     else
       break
     fi
   done
   rm -f "$log"
+  if [ "$(docker inspect -f '{{.State.ExitCode}}' palantir-migrate 2>/dev/null || echo 0)" != 0 ]; then
+    echo -e "${RED}The database schema update failed. Its output:${NC}"
+    docker logs --tail 40 palantir-migrate 2>&1 || true
+  fi
   echo -e "${RED}ERROR: the stack could not be started; the reason is shown above.${NC}"
   exit 1
 }
@@ -414,7 +438,28 @@ PY
   ) || return 0
   [ -z "$out" ] || echo -e "${YELLOW}${out}${NC}"
 }
-start_stack
+# The database first: the schema update logs in with the password from .env, which may be newer than the volume's.
+start_stack postgres redis
+echo -e "${CYAN}Waiting for PostgreSQL database healthcheck...${NC}"
+waited=0
+until docker exec palantir-postgres pg_isready -U palantir -d palantir &>/dev/null; do
+  sleep 2
+  waited=$((waited + 2))
+  if [ "$waited" -ge 180 ]; then
+    echo -e "${RED}ERROR: PostgreSQL was not ready after 3 minutes. Its last log lines:${NC}"
+    docker logs --tail 40 palantir-postgres || true
+    exit 1
+  fi
+done
+
+# Synchronize database role password with .env even if volume was initialized previously
+POSTGRES_PASS=$(grep "^POSTGRES_PASSWORD=" .env | cut -d'=' -f2)
+if [ -n "${POSTGRES_PASS}" ]; then
+  docker exec palantir-postgres psql -U palantir -d palantir -c "ALTER USER palantir WITH PASSWORD '${POSTGRES_PASS}';" >/dev/null 2>&1 || true
+fi
+
+echo -e "${CYAN}Updating the database schema, then starting the backend and workers...${NC}"
+start_stack backend celery_worker celery_beat
 warn_network_overlap
 
 # shellcheck disable=SC2086  # one service name per word
@@ -440,36 +485,6 @@ start_edge() {
 }
 start_edge
 
-echo -e "${CYAN}Waiting for PostgreSQL database healthcheck...${NC}"
-waited=0
-until docker exec palantir-postgres pg_isready -U palantir -d palantir &>/dev/null; do
-  sleep 2
-  waited=$((waited + 2))
-  if [ "$waited" -ge 180 ]; then
-    echo -e "${RED}ERROR: PostgreSQL was not ready after 3 minutes. Its last log lines:${NC}"
-    docker logs --tail 40 palantir-postgres || true
-    exit 1
-  fi
-done
-
-# Synchronize database role password with .env even if volume was initialized previously
-POSTGRES_PASS=$(grep "^POSTGRES_PASSWORD=" .env | cut -d'=' -f2)
-if [ -n "${POSTGRES_PASS}" ]; then
-  docker exec palantir-postgres psql -U palantir -d palantir -c "ALTER USER palantir WITH PASSWORD '${POSTGRES_PASS}';" >/dev/null 2>&1 || true
-fi
-
-echo -e "${CYAN}Initializing PostgreSQL schema & partitioned tables...${NC}"
-docker exec -i palantir-postgres psql -v ON_ERROR_STOP=1 -U palantir -d palantir < sql/init.sql >/dev/null
-
-if [ -d sql/migrations ]; then
-  echo -e "${CYAN}Applying additive SQL migrations...${NC}"
-  for migration in sql/migrations/*.sql; do
-    [ -f "$migration" ] || continue
-    echo -e "  • $(basename "$migration")"
-    docker exec -i palantir-postgres psql -v ON_ERROR_STOP=1 -U palantir -d palantir < "$migration" >/dev/null
-  done
-fi
-
 echo -e "${GREEN}✓ PALANTIR Backend Stack is healthy and running!${NC}"
 
 # 6. Setup and Launch Frontend btop Terminal UI
@@ -481,6 +496,8 @@ if [ -d frontend ]; then
     echo -e "${YELLOW}Installing UI npm dependencies...${NC}"
     npm install --quiet
   fi
+  # The login front door serves this build, whichever local UI mode is chosen below.
+  npm run build --silent || echo -e "${YELLOW}The dashboard build failed: the login front door has nothing to show until 'npm run build' works in frontend/.${NC}"
   
   ENROLL_TOKEN_VALUE="$(cd "$REPO_ROOT" && setting PALANTIR_API_ENROLL_TOKEN "")"
   API_BIND_IP="$(cd "$REPO_ROOT" && setting PALANTIR_API_BIND_IP 127.0.0.1)"

@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS metric_snapshots (
     PRIMARY KEY (id, collected_at)
 ) PARTITION BY RANGE (collected_at);
 
--- Monthly partitions (metric_snapshots_yYYYYmMM) are created by the Celery task
+-- Daily partitions are created, and dropped once past the retention, by the Celery task
 -- workers.maintenance_tasks.create_metric_partitions; DEFAULT is only a safety net.
 CREATE TABLE IF NOT EXISTS metric_snapshots_default
     PARTITION OF metric_snapshots DEFAULT;
@@ -342,39 +342,12 @@ CREATE INDEX IF NOT EXISTS idx_investigation_evidence_status
     ON investigation_evidence (status) WHERE status IN ('queued', 'uploading');
 
 -- Indexes
+-- Every metric query filters on node_id; these two serve them all (see migrations/20261219_metric_retention.sql).
 CREATE INDEX IF NOT EXISTS idx_snapshots_node_time
     ON metric_snapshots (node_id, collected_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_snapshots_category
-    ON metric_snapshots (category, collected_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_data_gin
-    ON metric_snapshots USING GIN (data);
-
 CREATE INDEX IF NOT EXISTS idx_snapshots_node_cat_time
     ON metric_snapshots (node_id, category, collected_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_cpu_pct
-    ON metric_snapshots (cpu_pct);
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_ram_used_mb
-    ON metric_snapshots (ram_used_mb)
-    WHERE ram_used_mb IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_load_avg
-    ON metric_snapshots (load_avg)
-    WHERE load_avg IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_swap_used_mb
-    ON metric_snapshots (swap_used_mb)
-    WHERE swap_used_mb IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_top_processes_gin
-    ON metric_snapshots USING GIN (top_processes)
-    WHERE top_processes IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_source_category_time
-    ON metric_snapshots ((COALESCE(data->>'source', 'palantir-agent')), category, collected_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_collection_status_node_category
     ON node_category_collection_status (node_id, category, source);
@@ -470,16 +443,7 @@ CREATE TABLE IF NOT EXISTS system_alert_thresholds (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-INSERT INTO system_alert_thresholds (id, name, chart, metric_key, units, warning_val, critical_val, description)
-VALUES 
-  ('cpu', 'high_cpu_utilization', 'system.cpu', 'cpu_pct', '%', 80.0, 95.0, 'Host CPU utilization threshold'),
-  ('ram', 'ram_in_use', 'system.ram', 'ram_pct', '%', 85.0, 95.0, 'Host memory utilization threshold'),
-  ('disk', 'root_disk_space', 'system.disk', 'root_used_pct', '%', 80.0, 90.0, 'Root disk partition used percentage'),
-  ('packets', 'inbound_packet_rate', 'net.packets', 'rx_packets_per_sec', 'packets/s', 20000.0, 50000.0, 'Packets received per second on the busiest interface'),
-  ('bandwidth', 'inbound_bandwidth', 'net.bandwidth', 'rx_mbit_per_sec', 'Mbit/s', 400.0, 800.0, 'Traffic received on the busiest interface'),
-  ('half_open', 'half_open_connections', 'net.tcp_half_open', 'syn_recv', 'connections', 50.0, 100.0, 'TCP connections waiting for the client to finish the handshake (SYN flood)')
-ON CONFLICT (id) DO NOTHING;
-
+-- Default thresholds are seeded once, at the end of this file.
 -- How often the fleet is polled; one row, changed from Settings.
 CREATE TABLE IF NOT EXISTS collection_settings (
     id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -696,26 +660,7 @@ CREATE INDEX IF NOT EXISTS idx_pcap_iocs_evidence ON pcap_iocs(evidence_id);
 CREATE INDEX IF NOT EXISTS idx_pcap_iocs_type_val ON pcap_iocs(ioc_type, ioc_value);
 CREATE INDEX IF NOT EXISTS idx_pcap_iocs_allowlisted ON pcap_iocs(is_allowlisted);
 
--- Seed default allowlist patterns
-INSERT INTO pcap_ioc_allowlist (ioc_type, pattern, description) VALUES
-    ('ipv4', '10.0.0.0/8', 'RFC 1918 Private Network'),
-    ('ipv4', '172.16.0.0/12', 'RFC 1918 Private Network'),
-    ('ipv4', '192.168.0.0/16', 'RFC 1918 Private Network'),
-    ('ipv4', '127.0.0.0/8', 'Loopback'),
-    ('ipv4', '100.64.0.0/10', 'Carrier-Grade NAT (RFC 6598)'),
-    ('ipv4', '169.254.0.0/16', 'Link-Local (RFC 3927)'),
-    ('ipv4', '224.0.0.0/4', 'Multicast (RFC 5771)'),
-    ('ipv4', '240.0.0.0/4', 'Reserved (RFC 1112)'),
-    ('ipv6', '::1/128', 'IPv6 Loopback'),
-    ('ipv6', 'fc00::/7', 'IPv6 Unique Local Addresses (ULA)'),
-    ('ipv6', 'fe80::/10', 'IPv6 Link-Local'),
-    ('domain', '*.local', 'mDNS / Local network'),
-    ('domain', '*.internal', 'Internal network domain'),
-    ('domain', '*.localhost', 'Localhost domain'),
-    ('domain', '*.home.arpa', 'Home network special-use domain')
-ON CONFLICT (ioc_type, pattern) DO NOTHING;
-
-
+-- Default allowlist patterns are seeded once, at the end of this file.
 -- PCAP CVE Matches
 CREATE TABLE IF NOT EXISTS pcap_cve_matches (
     id                  SERIAL PRIMARY KEY,
@@ -826,3 +771,39 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_audit_log_append_only ON audit_log;
 CREATE TRIGGER trg_audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log
     FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
+
+-- Default rows go in once, on a fresh database: a default an operator deleted stays deleted.
+-- sql/migrate.sh records 'seed-defaults' first on a database made before it existed.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM palantir_schema_migrations WHERE version = 'seed-defaults') THEN
+        INSERT INTO system_alert_thresholds (id, name, chart, metric_key, units, warning_val, critical_val, description)
+        VALUES
+          ('cpu', 'high_cpu_utilization', 'system.cpu', 'cpu_pct', '%', 80.0, 95.0, 'Host CPU utilization threshold'),
+          ('ram', 'ram_in_use', 'system.ram', 'ram_pct', '%', 85.0, 95.0, 'Host memory utilization threshold'),
+          ('disk', 'root_disk_space', 'system.disk', 'root_used_pct', '%', 80.0, 90.0, 'Root disk partition used percentage'),
+          ('packets', 'inbound_packet_rate', 'net.packets', 'rx_packets_per_sec', 'packets/s', 20000.0, 50000.0, 'Packets received per second on the busiest interface'),
+          ('bandwidth', 'inbound_bandwidth', 'net.bandwidth', 'rx_mbit_per_sec', 'Mbit/s', 400.0, 800.0, 'Traffic received on the busiest interface'),
+          ('half_open', 'half_open_connections', 'net.tcp_half_open', 'syn_recv', 'connections', 50.0, 100.0, 'TCP connections waiting for the client to finish the handshake (SYN flood)')
+        ON CONFLICT (id) DO NOTHING;
+        INSERT INTO pcap_ioc_allowlist (ioc_type, pattern, description) VALUES
+            ('ipv4', '10.0.0.0/8', 'RFC 1918 Private Network'),
+            ('ipv4', '172.16.0.0/12', 'RFC 1918 Private Network'),
+            ('ipv4', '192.168.0.0/16', 'RFC 1918 Private Network'),
+            ('ipv4', '127.0.0.0/8', 'Loopback'),
+            ('ipv4', '100.64.0.0/10', 'Carrier-Grade NAT (RFC 6598)'),
+            ('ipv4', '169.254.0.0/16', 'Link-Local (RFC 3927)'),
+            ('ipv4', '224.0.0.0/4', 'Multicast (RFC 5771)'),
+            ('ipv4', '240.0.0.0/4', 'Reserved (RFC 1112)'),
+            ('ipv6', '::1/128', 'IPv6 Loopback'),
+            ('ipv6', 'fc00::/7', 'IPv6 Unique Local Addresses (ULA)'),
+            ('ipv6', 'fe80::/10', 'IPv6 Link-Local'),
+            ('domain', '*.local', 'mDNS / Local network'),
+            ('domain', '*.internal', 'Internal network domain'),
+            ('domain', '*.localhost', 'Localhost domain'),
+            ('domain', '*.home.arpa', 'Home network special-use domain')
+        ON CONFLICT (ioc_type, pattern) DO NOTHING;
+        INSERT INTO palantir_schema_migrations (version) VALUES ('seed-defaults');
+    END IF;
+END;
+$$;

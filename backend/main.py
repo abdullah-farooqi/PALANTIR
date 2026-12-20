@@ -21,7 +21,6 @@ from api.v1.investigations import host_router as host_evidence_router, router as
 from api.v1.cases import router as cases_router
 from api.v1.uploads import router as uploads_router
 from api.v1.views import router as views_router
-from api.v1.logs import router as logs_router
 from api.v1.fleet import router as fleet_router
 from api.v1.events import router as events_router
 from api.v1.catalog import router as metric_catalog_router
@@ -154,7 +153,6 @@ async def whoami(role: str = Depends(get_api_role)):
 app.include_router(nodes_router, prefix=settings.API_V1_STR)
 app.include_router(host_evidence_router, prefix=settings.API_V1_STR)
 app.include_router(metrics_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
-app.include_router(logs_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
 app.include_router(alerts_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
 app.include_router(fleet_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
 app.include_router(events_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])

@@ -22,9 +22,14 @@ def data_key(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def clean_up():
+    with get_sync_session() as session:
+        before = session.execute(text("SELECT id, agent_token FROM monitored_nodes")).all()
     yield
     with get_sync_session() as session:  # rows left encrypted would not read in other tests
         session.execute(text("DELETE FROM monitored_nodes WHERE hostname LIKE 'enc-%'"))
+        for node_id, token in before:  # one test encrypts every stored key: put the others back
+            session.execute(text("UPDATE monitored_nodes SET agent_token = :token WHERE id = :id AND agent_token IS DISTINCT FROM :token"),
+                            {"token": token, "id": node_id})
         session.commit()
 
 

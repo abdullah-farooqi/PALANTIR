@@ -1,5 +1,22 @@
-fastapi>=0.110.0
-uvicorn>=0.28.0  # the [standard] extras (uvloop, httptools, watchfiles, websockets, yaml) are 26 MB the collector does not use
-psutil>=5.9.8
-httpx>=0.27.0
-opentelemetry-api<1.46  # fastapi's tracing hook calls the logs API the way it was before 1.46, which breaks every request; drop the cap once fastapi follows
+# Exact versions, direct and indirect, so two builds of one commit install the same code.
+# To upgrade: install the direct ones unpinned in a python:3.10-slim container, pip freeze here, then run agent/tests.
+# Held at the newest versions that run on Python 3.10 (Ubuntu 22.04), the native installer's minimum.
+fastapi==0.162.5
+uvicorn==0.54.0  # the [standard] extras (uvloop, httptools, watchfiles, websockets, yaml) are 26 MB the collector does not use
+psutil==7.2.2
+httpx==0.29.0
+opentelemetry-api==1.45.3  # fastapi's tracing hook calls the logs API the way it was before 1.46, which breaks every request
+annotated-doc==0.0.6
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+exceptiongroup==1.3.2; python_version < "3.11"
+h11==0.16.0
+httpcore==1.0.9
+idna==3.22
+pydantic==2.14.4
+pydantic_core==2.50.5
+starlette==1.7.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0

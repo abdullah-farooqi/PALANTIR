@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import functools
 import hashlib
+import itertools
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 import glob
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 from common import _redact_text, _safe_fields, _status_data
 import agent_config
 
@@ -24,9 +29,37 @@ except (OSError, json.JSONDecodeError):
     _LOG_OFFSETS = {}
 
 
+@functools.lru_cache(maxsize=1)
+def _host_zone() -> tzinfo:
+    """The host's own time zone; syslog writes local time. Read once: a zone change needs a collector restart."""
+    try:
+        with (agent_config.HOST_ROOT / "etc/localtime").open("rb") as stream:
+            return ZoneInfo.from_file(stream)
+    except (OSError, ValueError):
+        return timezone.utc
+
+
+def _syslog_time(text: str, now: float) -> float:
+    """Epoch of a syslog time: RFC 3339, or the classic "Dec 19 10:00:00" in host local time with no year."""
+    zone = _host_zone()
+    if text[0].isdigit():
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)).timestamp()
+    year = datetime.fromtimestamp(now, zone).year
+    parsed = datetime.strptime(f"{year} {text}", "%Y %b %d %H:%M:%S").replace(tzinfo=zone)
+    if parsed.timestamp() > now + 86_400:  # a December line read in January
+        parsed = parsed.replace(year=year - 1)
+    return parsed.timestamp()
+
+
+# pino and bunyan number their levels in tens; syslog uses 0-7.
+_NUMERIC_LEVELS = {10: "debug", 20: "debug", 30: "info", 40: "warning", 50: "error", 60: "critical"}
+
+
 def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool = True) -> dict[str, Any]:
     data: dict[str, Any] = {}
-    syslog_match = re.match(r"^(?:<(\d+)>)?([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})\s+\S+\s+([A-Za-z0-9_.-]+)(?:\[(\d+)\])?:\s*(.*)$", raw)
+    now = time.time()
+    syslog_match = re.match(r"^(?:<(\d+)>)?([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?)\s+\S+\s+([A-Za-z0-9_.-]+)(?:\[(\d+)\])?:\s*(.*)$", raw)
     try:
         candidate = json.loads(raw)
         if isinstance(candidate, dict):
@@ -39,8 +72,7 @@ def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool =
         if priority_value is not None:
             data["priority"] = int(priority_value) % 8
         try:
-            event_datetime = datetime.strptime(f"{datetime.now(timezone.utc).year} {timestamp_text}", "%Y %b %d %H:%M:%S").replace(tzinfo=timezone.utc)
-            data["timestamp"] = event_datetime.isoformat()
+            data["timestamp"] = _syslog_time(timestamp_text, now)
         except ValueError:
             pass
     message = str(data.get("message") or data.get("msg") or raw.strip())
@@ -51,7 +83,9 @@ def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool =
         raw_level = data.get("priority", "info")
     level = str(raw_level).lower()
     if level.isdigit():
-        level = {0: "emergency", 1: "alert", 2: "critical", 3: "error", 4: "warning", 5: "notice", 6: "info", 7: "debug"}.get(int(level), "info")
+        number = int(level)
+        level = ({0: "emergency", 1: "alert", 2: "critical", 3: "error", 4: "warning", 5: "notice", 6: "info", 7: "debug"}.get(number)
+                 or _NUMERIC_LEVELS.get(number // 10 * 10, "info"))
     if level == "info" and not data.get("priority"):
         severity_match = re.search(r"\b(emerg(?:ency)?|alert|crit(?:ical)?|err(?:or)?|warn(?:ing)?|notice|debug)\b", message, re.IGNORECASE)
         if severity_match:
@@ -61,15 +95,19 @@ def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool =
     if severity not in {"emergency", "alert", "critical", "error", "warning", "notice", "info", "debug"}:
         severity = "info"
     timestamp_raw = data.get("timestamp") or data.get("time") or data.get("@timestamp")
-    event_at = time.time()
+    event_at = now
     if isinstance(timestamp_raw, str):
         try:
             parsed = datetime.fromisoformat(timestamp_raw.replace("Z", "+00:00"))
             event_at = parsed.replace(tzinfo=timezone.utc).timestamp() if parsed.tzinfo is None else parsed.timestamp()
         except ValueError:
             pass
-    elif isinstance(timestamp_raw, (int, float)):
-        event_at = float(timestamp_raw) / (1_000_000 if timestamp_raw > 10_000_000_000 else 1)
+    elif isinstance(timestamp_raw, (int, float)) and not isinstance(timestamp_raw, bool):
+        event_at = float(timestamp_raw)
+        while event_at > 100_000_000_000:  # milliseconds, microseconds or nanoseconds down to seconds
+            event_at /= 1000
+    # The server asks for lines newer than the newest it holds: one future stamp would hide everything after it.
+    event_at = min(event_at, now)
     service = data.get("service") or data.get("logger") or Path(path).name
     pid = data.get("pid")
     if not pid:
@@ -92,40 +130,97 @@ def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool =
     }
 
 
-def _collect_application_logs(since: float, limit: int, redact: bool = True) -> list[dict[str, Any]]:
+_SEVERITY_PRIORITY = {"emergency": 0, "alert": 1, "critical": 2, "error": 3, "warning": 4, "notice": 5, "info": 6, "debug": 7}
+
+
+def _log_roots() -> list[Path]:
+    """The fixed leading folder of each allowlisted pattern."""
+    return [Path(os.path.realpath(Path(*itertools.takewhile(lambda part: not set("*?[") & set(part), Path(pattern).parts[:-1]))))
+            for pattern in agent_config.APP_LOG_GLOBS]
+
+
+def _open_log(path: Path):
+    """Open a log that really lies in an allowlisted folder. An account that can write under /var/log could
+    otherwise swap its log for a symlink to /etc/shadow and have it shipped to the server."""
+    fd = os.open(os.path.realpath(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        opened = Path(os.readlink(f"/proc/self/fd/{fd}"))  # what was opened, whatever was swapped meanwhile
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or not any(opened.is_relative_to(root) for root in _log_roots()):
+            raise OSError(f"{path} does not lead to a file in an allowlisted log folder")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+# The server refuses a reply over 32 MB, and by then the file offsets have moved past those lines: stop well before.
+REPLY_BUDGET_BYTES = 16 * 1024 * 1024
+
+
+def _read_file(path: Path, name: str, inode: int, offset: int, limit: int, redact: bool,
+               events: list[dict[str, Any]], final: bool, room: int) -> tuple[int, bool, int]:
+    """Append events from `path` from `offset` until `limit`; return the next offset and whether the end was reached.
+    A last line with no newline yet is left for the next poll, unless the file is `final` (rotated away)."""
+    with _open_log(path) as stream:
+        stream.seek(offset)
+        while len(events) < limit and room > 0:
+            start = stream.tell()
+            line = stream.readline(65_536)
+            if not line or (not final and not line.endswith(b"\n") and len(line) < 65_536):
+                return start, True, room
+            try:
+                raw = line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if raw:
+                    event = _parse_file_log(raw, name, inode, start, redact)
+                    if _SEVERITY_PRIORITY.get(event["severity"], 6) <= agent_config.LOG_MIN_PRIORITY:
+                        events.append(event)
+                        room -= len(json.dumps(event))
+            except (ValueError, TypeError):
+                continue
+        return stream.tell(), not stream.read(1), room
+
+
+def _rotated_copy(path: Path, inode: int) -> Path | None:
+    """The file `path` was renamed to by log rotation (app.log.1, app.log-20261219), found by its inode."""
+    for candidate in path.parent.glob(glob.escape(path.name) + "?*"):
+        try:
+            if candidate.stat().st_ino == inode:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _collect_application_logs(limit: int, redact: bool = True, room: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """New lines of the allowlisted files, and whether lines remain beyond `limit`."""
     events: list[dict[str, Any]] = []
+    more = False
+    room = REPLY_BUDGET_BYTES if room is None else room
     with _LOG_STATE_LOCK:
-        for pattern in agent_config.APP_LOG_GLOBS:
-            for name in sorted(glob.glob(pattern, recursive=True)):
-                if len(events) >= limit:
-                    return events
-                try:
-                    path = Path(name)
-                    stat = path.stat()
-                    state = _LOG_OFFSETS.get(name, {})
-                    offset = state.get("offset", stat.st_size) if state.get("inode") == stat.st_ino else stat.st_size
-                    if stat.st_size < offset:
-                        offset = 0
-                    with path.open("rb") as stream:
-                        stream.seek(offset)
-                        while len(events) < limit:
-                            start = stream.tell()
-                            line = stream.readline(65_536)
-                            if not line:
-                                break
-                            try:
-                                raw = line.decode("utf-8", errors="replace").rstrip("\r\n")
-                                if not raw:
-                                    continue
-                                event = _parse_file_log(raw, name, stat.st_ino, start, redact)
-                                severity_priority = {"emergency": 0, "alert": 1, "critical": 2, "error": 3, "warning": 4, "notice": 5, "info": 6, "debug": 7}.get(event["severity"], 6)
-                                if severity_priority <= agent_config.LOG_MIN_PRIORITY:
-                                    events.append(event)
-                            except (ValueError, TypeError):
-                                continue
-                        _LOG_OFFSETS[name] = {"inode": stat.st_ino, "offset": stream.tell()}
-                except OSError:
-                    continue
+        for name in sorted({name for pattern in agent_config.APP_LOG_GLOBS for name in glob.glob(pattern, recursive=True)}):
+            if len(events) >= limit:
+                more = True
+                break
+            try:
+                path = Path(name)
+                info = path.stat()
+                # A file seen for the first time is read from its end, so a new collector does not replay old logs.
+                state = _LOG_OFFSETS.get(name) or {"inode": info.st_ino, "offset": info.st_size}
+                if state["inode"] != info.st_ino:
+                    rotated = _rotated_copy(path, state["inode"])
+                    if rotated is not None:
+                        offset, done, room = _read_file(rotated, name, state["inode"], state["offset"], limit, redact, events, True, room)
+                        if not done:
+                            _LOG_OFFSETS[name] = {"inode": state["inode"], "offset": offset}
+                            more = True
+                            continue
+                    state = {"inode": info.st_ino, "offset": 0}
+                offset = state["offset"] if info.st_size >= state["offset"] else 0  # truncated in place (copytruncate)
+                offset, done, room = _read_file(path, name, info.st_ino, offset, limit, redact, events, False, room)
+                _LOG_OFFSETS[name] = {"inode": info.st_ino, "offset": offset}
+                more = more or not done
+            except OSError:
+                continue
         try:
             agent_config.LOG_STATE.parent.mkdir(parents=True, exist_ok=True)
             temporary = agent_config.LOG_STATE.with_suffix(".tmp")
@@ -133,65 +228,124 @@ def _collect_application_logs(since: float, limit: int, redact: bool = True) -> 
             temporary.replace(agent_config.LOG_STATE)
         except OSError:
             pass
-    return events
+    return events, more
+
+
+def journal_dirs() -> list[Path]:
+    """Persistent and volatile journals of the host (the second is the only one when the journal is not kept on disk)."""
+    return [path for path in (agent_config.HOST_LOG / "journal", agent_config.HOST_ROOT / "run/log/journal") if path.is_dir()]
+
+
+def _journal_event(record: dict[str, Any], redact: bool) -> dict[str, Any]:
+    priority = int(record.get("PRIORITY", 6))
+    timestamp_us = int(record.get("__REALTIME_TIMESTAMP", "0"))
+    event_at = timestamp_us / 1_000_000 if timestamp_us else time.time()
+    cursor = str(record.get("__CURSOR") or "")
+    message = str(record.get("MESSAGE", ""))
+    source = str(record.get("SYSLOG_IDENTIFIER") or record.get("_COMM") or "systemd")
+    raw_pid = record.get("_PID") or record.get("SYSLOG_PID")
+    if not raw_pid:
+        # Extract pid=... or [pid] from message if present (e.g. kernel audit / syslog)
+        pid_match = re.search(r"\bpid=(\d+)\b", message, re.IGNORECASE) or re.search(r"\[(\d+)\]", message)
+        if pid_match:
+            raw_pid = pid_match.group(1)
+    pid_val = int(raw_pid) if str(raw_pid or "").isdigit() else None
+    safe_fields = _safe_fields({key: value for key, value in record.items() if not key.startswith("_") and key not in {"MESSAGE", "__CURSOR", "__REALTIME_TIMESTAMP", "__MONOTONIC_TIMESTAMP"}}, redact)
+    event_id = hashlib.sha256((cursor or f"{event_at}:{source}:{message}").encode()).hexdigest()
+    return {"event_id": event_id, "timestamp": datetime.fromtimestamp(event_at, timezone.utc).isoformat(), "timestamp_epoch": event_at, "source": source, "severity": {0: "emergency", 1: "alert", 2: "critical", 3: "error", 4: "warning", 5: "notice", 6: "info", 7: "debug"}.get(priority, "unknown"), "service": record.get("_SYSTEMD_UNIT") or record.get("UNIT"), "pid": pid_val, "message": (_redact_text(message) if redact else message)[:16_384], "fields": safe_fields, "parser": "systemd-journal"}
+
+
+def _read_journal(journalctl: str, files: list[str], since: float, limit: int) -> tuple[list[str], bool]:
+    """Up to `limit` JSON lines, oldest first from `since`, and whether more remain.
+    `--lines` would give the newest lines instead, and a backlog older than them would be skipped for good."""
+    command = [journalctl, "--no-pager", "--output=json", "--since", f"@{max(0, since)}",
+               f"--priority={agent_config.LOG_MIN_PRIORITY}", *(f"--file={name}" for name in files)]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    timer = threading.Timer(8, process.kill)
+    timer.start()
+    try:
+        lines = list(itertools.islice(process.stdout, limit + 1))
+        if len(lines) > limit:
+            return lines[:limit], True
+        if process.wait() and not timer.is_alive():
+            raise subprocess.TimeoutExpired(command, 8)
+        if process.returncode:
+            raise OSError(process.stderr.read().strip()[:300] or f"journalctl exited with {process.returncode}")
+        return lines, False
+    finally:
+        timer.cancel()
+        process.kill()
+        process.communicate()
+
+
+# Journal files journalctl cannot open, as (name, inode, size). One of them fails the whole read.
+_BAD_JOURNALS: set[tuple[str, int, int]] = set()
+
+
+def _journal_key(name: str) -> tuple[str, int, int]:
+    try:
+        info = os.stat(name)
+    except OSError:
+        return name, 0, 0
+    return name, info.st_ino, info.st_size
+
+
+def _opens(journalctl: str, name: str) -> bool:
+    try:
+        return subprocess.run([journalctl, "--quiet", "--lines=1", f"--file={name}"], capture_output=True, timeout=8).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def _read_journals(journalctl: str, files: list[str], since: float, limit: int) -> tuple[list[str], bool]:
+    """_read_journal, leaving out a damaged or empty file (a power cut leaves them) instead of reading nothing."""
+    files = [name for name in files if _journal_key(name) not in _BAD_JOURNALS]
+    try:
+        return _read_journal(journalctl, files, since, limit)
+    except OSError:
+        bad = {name for name in files if not _opens(journalctl, name)}
+        if not bad or len(bad) == len(files):
+            raise
+        _BAD_JOURNALS.update(map(_journal_key, bad))
+        return _read_journal(journalctl, [name for name in files if name not in bad], since, limit)
 
 
 def collect_logs(since: float, limit: int, redact: bool = True) -> dict[str, Any]:
+    """Journal lines oldest first from `since`, then new lines of the allowlisted files, `limit` in all.
+    `has_more` says the next poll will find more."""
+    limit = min(limit, agent_config.LOG_LIMIT_MAX)
     journalctl = shutil.which("journalctl")
-    paths = []
-    for path in (agent_config.HOST_LOG / "journal", Path("/host/run/log/journal")):
-        if path.is_dir():
-            paths.append(path)
+    files = sorted(name for directory in journal_dirs() for pattern in ("*.journal", "*.journal~")
+                   for name in glob.glob(str(directory / "**" / pattern), recursive=True))
     events: list[dict[str, Any]] = []
-    journal_available = bool(journalctl and paths)
-    status = "available" if journal_available else "unavailable"
+    status = "available" if journalctl and files else "unavailable"
     reason = None
-    if journalctl and paths:
-        successful_journals = 0
-        for journal_path in paths:
-            command = [journalctl, "--no-pager", "--output=json", "--since", f"@{max(0, since)}", "--lines", str(min(limit, agent_config.LOG_LIMIT_MAX)), "--directory", str(journal_path)]
-            try:
-                result = subprocess.run(command, capture_output=True, text=True, timeout=8, check=False)
-                if result.returncode:
-                    reason = result.stderr.strip()[:300]
+    journal_more = False
+    room = REPLY_BUDGET_BYTES
+    if journalctl and files:
+        try:
+            lines, journal_more = _read_journals(journalctl, files, since, limit)
+            for line in lines:
+                if room <= 0:
+                    journal_more = True
+                    break
+                try:
+                    events.append(_journal_event(json.loads(line), redact))
+                    room -= len(json.dumps(events[-1]))
+                except (ValueError, TypeError, json.JSONDecodeError):
                     continue
-                successful_journals += 1
-                for line in result.stdout.splitlines():
-                    try:
-                        record = json.loads(line)
-                        priority = int(record.get("PRIORITY", 6))
-                        if priority > agent_config.LOG_MIN_PRIORITY:
-                            continue
-                        timestamp_us = int(record.get("__REALTIME_TIMESTAMP", "0"))
-                        event_at = timestamp_us / 1_000_000 if timestamp_us else time.time()
-                        cursor = str(record.get("__CURSOR") or "")
-                        message = str(record.get("MESSAGE", ""))
-                        source = str(record.get("SYSLOG_IDENTIFIER") or record.get("_COMM") or "systemd")
-                        raw_pid = record.get("_PID") or record.get("SYSLOG_PID")
-                        if not raw_pid:
-                            # Extract pid=... or [pid] from message if present (e.g. kernel audit / syslog)
-                            pid_match = re.search(r"\bpid=(\d+)\b", message, re.IGNORECASE) or re.search(r"\[(\d+)\]", message)
-                            if pid_match:
-                                raw_pid = pid_match.group(1)
-                        pid_val = int(raw_pid) if str(raw_pid or "").isdigit() else None
-                        safe_fields = _safe_fields({key: value for key, value in record.items() if not key.startswith("_") and key not in {"MESSAGE", "__CURSOR", "__REALTIME_TIMESTAMP", "__MONOTONIC_TIMESTAMP"}}, redact)
-                        event_id = hashlib.sha256((cursor or f"{event_at}:{source}:{message}").encode()).hexdigest()
-                        events.append({"event_id": event_id, "timestamp": datetime.fromtimestamp(event_at, timezone.utc).isoformat(), "timestamp_epoch": event_at, "source": source, "severity": {0: "emergency", 1: "alert", 2: "critical", 3: "error", 4: "warning", 5: "notice", 6: "info", 7: "debug"}.get(priority, "unknown"), "service": record.get("_SYSTEMD_UNIT") or record.get("UNIT"), "pid": pid_val, "message": (_redact_text(message) if redact else message)[:16_384], "fields": safe_fields, "parser": "systemd-journal"})
-                    except (ValueError, TypeError, json.JSONDecodeError):
-                        continue
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                reason = str(exc)[:300]
-        if successful_journals:
-            status = "available"
-        elif reason:
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            reason = str(exc)[:300]
             status = "permission_denied"
-    file_events = _collect_application_logs(since, max(0, min(limit, agent_config.LOG_LIMIT_MAX) - len(events)), redact=redact)
+    # Files are read only once the journal has caught up: their newer lines would move the server's
+    # "newest line" past journal lines it has not received yet.
+    file_events, file_more = ([], False) if journal_more else _collect_application_logs(limit - len(events), redact=redact, room=room)
     events.extend(file_events)
-    if file_events and not journal_available:
+    if file_events and status != "available":
         status = "available"
     events.sort(key=lambda event: event["timestamp_epoch"])
     next_since = max([since, *(event["timestamp_epoch"] for event in events)])
-    payload = {"events": events[:limit], "next_since": next_since}
+    payload = {"events": events, "next_since": next_since, "has_more": journal_more or file_more}
     if reason:
         payload["reason"] = reason
     return _status_data(payload, status)

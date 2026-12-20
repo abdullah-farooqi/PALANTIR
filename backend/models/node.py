@@ -21,6 +21,8 @@ class MonitoredNode(Base):
     pcap_max_size_mb = Column(Integer, nullable=True)
     os_type = Column(String, nullable=False, default="linux")
     active = Column(Boolean, nullable=False, default=True)
+    # Enrolled itself with the install token and waits for an admin; such a host is never active.
+    pending_approval = Column(Boolean, nullable=False, default=False)
     context_count = Column(Integer, nullable=True)
     alert_count = Column(Integer, nullable=True)
     registered_at = Column(

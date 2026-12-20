@@ -11,6 +11,7 @@ from models.anomaly import AnomalyEvent
 from models.investigation import AgentInvestigation
 from models.metric import MetricSnapshot
 from models.node import MonitoredNode
+from services.nodes import active_alerts
 from workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -123,26 +124,12 @@ def _evidence(session, investigation: AgentInvestigation, node: MonitoredNode, n
             "metrics": values,
         }
 
-    # Use one ranked transition per alert identity so old uncleared alerts remain visible.
-    latest_transitions = (
-        select(
-            AlertEvent.id.label("event_id"),
-            func.row_number().over(
-                partition_by=(AlertEvent.node_id, AlertEvent.alert_name, AlertEvent.chart),
-                order_by=(AlertEvent.received_at.desc(), AlertEvent.id.desc()),
-            ).label("transition_rank"),
-        )
-        .where(AlertEvent.node_id == node.id)
-        .subquery()
-    )
     latest_alert_rows = session.execute(
-        select(AlertEvent)
-        .join(latest_transitions, AlertEvent.id == latest_transitions.c.event_id)
-        .where(latest_transitions.c.transition_rank == 1, AlertEvent.status.in_(("WARNING", "CRITICAL")))
+        active_alerts(AlertEvent.node_id == node.id)
         .order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc())
         .limit(10)
     ).scalars().all()
-    active_alerts = [
+    alerts = [
         {
             "id": event.id,
             "alert_name": event.alert_name,
@@ -187,7 +174,7 @@ def _evidence(session, investigation: AgentInvestigation, node: MonitoredNode, n
         "window": {"since": since.isoformat(), "until": now.isoformat()},
         "evidence": {
             "latest_metrics": list(newest_metrics.values())[:16],
-            "active_alerts": active_alerts,
+            "active_alerts": alerts,
             "recent_anomalies": [
                 {"id": event.id, "detected_at": event.detected_at.isoformat(),
                  "contexts": event.contexts, "scores": event.scores, "max_score": event.max_score}

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from celery import Celery
 from celery.schedules import crontab
-from celery.signals import worker_ready
+from celery.signals import worker_process_init, worker_ready
 
 from core.config import settings
 
@@ -21,6 +21,7 @@ celery_app.conf.update(
         "workers.anomaly_tasks",
         "workers.maintenance_tasks",
         "workers.health_tasks",
+        "workers.notify_tasks",
         "workers.investigation_tasks",
         "workers.pcap_tasks",
         "workers.pcap_pipeline",
@@ -29,12 +30,15 @@ celery_app.conf.update(
     ),
     task_routes={
         "workers.pcap_pipeline.*": {"queue": "pcap_analysis"},
+        # Its own queue, which the transfer worker takes in turn with downloads: an alert's packets age out on the host.
+        "workers.pcap_tasks.capture_alert_snapshot": {"queue": "pcap_snapshot"},
         "workers.pcap_tasks.*": {"queue": "pcap_transfer"},
         # Own queue and worker: a slow investigation or maintenance job must not delay the fleet poll.
         "workers.metrics_tasks.*": {"queue": "metrics"},
         "workers.anomaly_tasks.*": {"queue": "metrics"},
         "workers.health_tasks.*": {"queue": "metrics"},
         "workers.maintenance_tasks.*": {"queue": "default"},
+        "workers.notify_tasks.*": {"queue": "default"},
         "workers.reconcile.*": {"queue": "default"},
         "workers.hash_reputation.*": {"queue": "default"},
         "workers.investigation_tasks.*": {"queue": "default"},
@@ -44,7 +48,13 @@ celery_app.conf.update(
     broker_transport_options={"visibility_timeout": max(3600, settings.PCAP_TASK_TIME_LIMIT + 300)},
     broker_connection_retry_on_startup=True,
     task_acks_late=True,
-    task_reject_on_worker_lost=True,
+    # A killed worker (OOM) fails the task and its chain errback rolls the run back, which retries at most twice.
+    # Requeueing it instead would hand the same hostile capture to the next worker forever.
+    task_reject_on_worker_lost=False,
+    # Reserve one task per process: a reserved long task waits behind the running one and can be delivered twice.
+    worker_prefetch_multiplier=1,
+    # shortcut: fixed 700 MiB, replaces a pool child after the task that grew it; raise with the container memory limit.
+    worker_max_memory_per_child=700 * 1024,  # KiB
     task_soft_time_limit=settings.PCAP_TASK_SOFT_TIME_LIMIT,
     task_time_limit=settings.PCAP_TASK_TIME_LIMIT,
     worker_max_tasks_per_child=settings.PCAP_MAX_TASKS_PER_CHILD,
@@ -60,10 +70,16 @@ celery_app.conf.beat_schedule = {
     "collect-anomaly-5min": {
         "task": "workers.anomaly_tasks.evaluate_all_nodes",
         "schedule": 300.0,
+        "options": {"expires": 240},  # a pass still queued when the next is due is dropped, not stacked
     },
     "celery-beat-heartbeat-30s": {
         "task": "workers.health_tasks.record_beat_heartbeat",
         "schedule": 30.0,
+    },
+    "watch-health-1min": {
+        "task": "workers.notify_tasks.watch_health",
+        "schedule": 60.0,
+        "options": {"expires": 55},
     },
     "ensure-metric-partitions-hourly": {
         "task": "workers.maintenance_tasks.create_metric_partitions",
@@ -87,6 +103,14 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(hour=3, minute=0),
     },
 }
+
+
+@worker_process_init.connect
+def _own_database_connections(**_kwargs):
+    """A child forked after the parent used the database (a chain errback runs there) must not share its sockets."""
+    from core.database import sync_engine
+
+    sync_engine.dispose(close=False)
 
 
 @worker_ready.connect

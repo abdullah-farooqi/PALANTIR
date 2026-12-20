@@ -245,22 +245,6 @@ def _evidence_download_available(row: InvestigationEvidence) -> bool:
     return file_path.is_file()
 
 
-@router.get("", response_model=List[InvestigationResponse])
-async def list_investigations(
-    limit: int = Query(default=50, ge=1, le=500, description="Max investigations to retrieve"),
-    session: AsyncSession = Depends(get_session),
-) -> List[Dict[str, Any]]:
-    stmt = (
-        select(AgentInvestigation)
-        .options(selectinload(AgentInvestigation.node))
-        .where(AgentInvestigation.is_workspace.is_(False))
-        .order_by(func.coalesce(AgentInvestigation.started_at, AgentInvestigation.queued_at).desc(), AgentInvestigation.id.desc())
-        .limit(limit)
-    )
-    rows = (await session.execute(stmt)).scalars().all()
-    return await _serialize_with_evidence_counts(session, rows)
-
-
 @router.get("/search")
 async def search_investigations(
     node_id: int | None = Query(default=None, ge=1),

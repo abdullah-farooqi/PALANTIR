@@ -178,6 +178,8 @@ def _release_snapshot_if_done(snapshot_id: str | None, node_id: int) -> None:
 )
 def transfer_pcap_artifact(self, evidence_id: int):
     """Stream one collector artifact to durable master storage and record its hash."""
+    from workers.maintenance_tasks import make_room, remove_files  # maintenance -> reconcile imports this module
+
     with get_sync_session() as session:
         row = session.execute(
             select(InvestigationEvidence)
@@ -212,21 +214,18 @@ def transfer_pcap_artifact(self, evidence_id: int):
         # Reserve estimated bytes under a transaction advisory lock so concurrent
         # workers cannot all pass the same storage quota check.
         session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": _PCAP_STORAGE_LOCK})
-        used_bytes = session.execute(
-            # A transfer in flight has no size yet; its manifest size is what it will take.
-            select(func.coalesce(func.sum(
-                func.coalesce(InvestigationEvidence.size_bytes, InvestigationEvidence.collector_size_bytes, 0)
-            ), 0)).where(
-                InvestigationEvidence.status.in_(("complete", "uploading"))
-            )
-        ).scalar_one()
-        if row.status == "uploading":
-            used_bytes -= row.size_bytes or row.collector_size_bytes or 0
         reserve_bytes = row.size_bytes or row.collector_size_bytes or settings.PCAP_MAX_UPLOAD_MB * 1024 * 1024
-        storage_limit = settings.PCAP_EVIDENCE_STORAGE_LIMIT_GB * 1024**3
-        if used_bytes + reserve_bytes > storage_limit:
+        if reserve_bytes > settings.PCAP_MAX_UPLOAD_MB * 1024 * 1024:  # the size is the host's claim: check it first
             row.status = "failed"
-            row.error_message = "PCAP transfer was rejected because the configured evidence storage limit is full."
+            row.error_message = "PCAP transfer was rejected: the file exceeds the configured upload limit."
+            row.upload_started_at = None
+            session.commit()
+            _analyse_or_merge_others(investigation_id, snapshot_id)
+            return {"status": "failed", "evidence_id": evidence_id, "reason": "upload_limit"}
+        evicted_files = make_room(session, reserve_bytes, keep_id=row.id)
+        if evicted_files is None:
+            row.status = "failed"
+            row.error_message = "PCAP transfer was rejected: captures still arriving fill the configured evidence storage limit."
             row.upload_started_at = None
             session.commit()
             _analyse_or_merge_others(investigation_id, snapshot_id)
@@ -235,6 +234,7 @@ def transfer_pcap_artifact(self, evidence_id: int):
         row.upload_started_at = now
         row.error_message = None
         session.commit()
+    remove_files(evicted_files)
 
     directory = settings.PCAP_STORAGE_DIR / str(node_id) / str(investigation_id)
     partial = directory / f"evidence-{evidence_id}.partial"

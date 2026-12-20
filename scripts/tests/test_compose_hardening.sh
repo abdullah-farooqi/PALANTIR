@@ -15,9 +15,30 @@ services = json.load(sys.stdin)["services"]
 bad = []
 for name in ("backend", "celery_worker", "celery_worker_transfer", "celery_worker_metrics", "celery_worker_core"):
     svc = services[name]
-    if "ALL" in (svc.get("cap_drop") or []) and not {"SETUID", "SETGID"} <= set(svc.get("cap_add") or []):
+    if "ALL" in (svc.get("cap_drop") or []) and not {"SETUID", "SETGID", "KILL"} <= set(svc.get("cap_add") or []):
         bad.append(name)
 print(",".join(bad) or "none")')"
-check "backend and workers that drop all capabilities keep SETUID and SETGID for tshark ($RESULT)" '[ "$RESULT" = none ]'
+check "backend and workers that drop all capabilities keep SETUID, SETGID and KILL (to stop it) for tshark ($RESULT)" '[ "$RESULT" = none ]'
 check "no service adds more than it needs" '! printf "%s" "$CONFIG" | grep -q "\"SYS_ADMIN\"\|\"NET_ADMIN\""'
+# Months unattended on one 16 GB server: no service may grow its logs or its memory without bound, and the
+# application services report their own health.
+LIMITS="$(printf '%s' "$CONFIG" | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+bad = []
+total = 0
+for name, svc in services.items():
+    opts = (svc.get("logging") or {}).get("options") or {}
+    if not (opts.get("max-size") and opts.get("max-file")):
+        bad.append(name + ":logs")
+    if not svc.get("mem_limit"):
+        bad.append(name + ":memory")
+    total += int(svc.get("mem_limit") or 0)
+for name in ("backend", "celery_worker", "celery_worker_transfer", "celery_worker_metrics", "celery_worker_core", "celery_beat"):
+    if not (services[name].get("healthcheck") or {}).get("test"):
+        bad.append(name + ":healthcheck")
+if total > 15 * 2**30:
+    bad.append("total memory limits %.1f GiB" % (total / 2**30))
+print(",".join(bad) or "none")')"
+check "every service rotates its logs and has a memory limit; the app services have health checks ($LIMITS)" '[ "$LIMITS" = none ]'
 exit "$FAILED"

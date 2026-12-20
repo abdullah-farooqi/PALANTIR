@@ -1,7 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+/** Wraps `fn` so a call made while the last one is still waiting gets that same promise instead of a new request. */
+export function skipWhileBusy(fn) {
+  let busy = null;
+  return () => {
+    busy = busy || Promise.resolve().then(fn).finally(() => { busy = null; });
+    return busy;
+  };
+}
 
 /**
- * Calls `fetcher()` immediately and then every `intervalMs` while `enabled`.
+ * Calls `fetcher()` immediately and then every `intervalMs` while `enabled`. A timed refresh never starts while
+ * the previous one is still waiting, so a slow API is not sent a growing pile of requests.
  * State is reset when `deps` change (e.g. another node was selected), and a slow
  * response from a previous selection is ignored.
  *
@@ -43,15 +53,19 @@ export function usePolling(fetcher, deps, intervalMs, enabled = true) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, enabled]);
 
+  // Timed refreshes skip while one is waiting. `refresh` (after a write) always asks again, so it never shows data
+  // from a request that started before the write.
+  const tick = useMemo(() => skipWhileBusy(() => run(false)), [run]);
+  const refresh = useCallback(() => run(false), [run]);
+
   useEffect(() => {
     if (!enabled || !intervalMs) return undefined;
     // A hidden tab asks for nothing, and catches up as soon as it is seen again.
-    const id = setInterval(() => { if (!document.hidden) run(false); }, intervalMs);
-    const onShow = () => { if (!document.hidden) run(false); };
+    const id = setInterval(() => { if (!document.hidden) tick(); }, intervalMs);
+    const onShow = () => { if (!document.hidden) tick(); };
     document.addEventListener('visibilitychange', onShow);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onShow); };
-  }, [run, intervalMs, enabled]);
+  }, [tick, intervalMs, enabled]);
 
-  const refresh = useCallback(() => run(false), [run]);
   return { ...state, refreshing, refresh };
 }

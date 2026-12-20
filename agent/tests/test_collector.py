@@ -182,13 +182,32 @@ def test_category_refresh_failure_keeps_last_success_as_stale(monkeypatch):
     ])
     monkeypatch.setitem(canonical.COLLECTORS, "system", lambda: next(payloads))
     first = canonical._canonical_collect("system")
-    canonical._CANONICAL_CACHE["system"]["last_attempt"] -= timedelta(seconds=agent_config.CATEGORY_REFRESH_SECONDS + 1)
+    canonical._CANONICAL_CACHE["system"]["last_attempt"] -= agent_config.CATEGORY_REFRESH_SECONDS + 1
 
     second = canonical._canonical_collect("system")
 
     assert first["status"]["state"] == "available"
     assert second["status"]["state"] == "stale"
     assert second["data"]["hostname"] == "host-a"
+
+
+def test_a_clock_stepped_back_neither_freezes_data_nor_labels_it_fresh(monkeypatch):
+    canonical._CANONICAL_CACHE.clear()
+    monkeypatch.setitem(canonical.COLLECTORS, "system", lambda: common._status_data({"hostname": "host-a"}, "available"))
+    canonical._ensure_category_task("system").result()
+    real_now, real_monotonic = canonical.datetime.now, time.monotonic
+    later = agent_config.CATEGORY_REFRESH_SECONDS * 3 + 1
+
+    class SteppedBack(canonical.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_now(tz) - timedelta(hours=1)  # NTP stepped the wall clock back an hour
+
+    monkeypatch.setattr(canonical, "datetime", SteppedBack)
+    monkeypatch.setattr(canonical.time, "monotonic", lambda: real_monotonic() + later)
+
+    assert canonical._canonical_envelope("system")["status"]["state"] == "stale"
+    assert canonical._ensure_category_task("system") is not None  # a refresh starts
 
 
 def test_aggregate_snapshot_returns_all_canonical_categories(monkeypatch):
@@ -253,7 +272,7 @@ def test_aggregate_snapshot_uses_one_global_timeout_budget(monkeypatch):
 def test_connections_keep_total_count_when_socket_rows_are_capped(monkeypatch):
     socket_row = "0: 0100007F:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000 100 0 123"
     monkeypatch.setattr(connections, "_MAX_SOCKETS", 1)
-    monkeypatch.setattr(connections, "_host_net_file", lambda name: f"header\n{socket_row}\n{socket_row}" if name == "tcp" else "header\n")
+    monkeypatch.setattr(connections, "_host_net_lines", lambda name: iter(["header", socket_row, socket_row] if name == "tcp" else ["header"]))
     monkeypatch.setattr(connections, "_socket_inode_owners", lambda _wanted: ({}, 0))
 
     result = connections.collect_connections()
@@ -262,6 +281,20 @@ def test_connections_keep_total_count_when_socket_rows_are_capped(monkeypatch):
     assert result["data"]["truncated"] is True
     assert len(result["data"]["sockets"]) == 1
     assert result["data"]["states"] == {"LISTEN": 2}  # counted past the row limit
+
+
+def test_a_host_with_tens_of_thousands_of_sockets_counts_them_all(monkeypatch, tmp_path):
+    (tmp_path / "1/net").mkdir(parents=True)
+    row = "   0: 0100007F:0016 0100007F:9C40 06 00000000:00000000 03:00000ABC 00000000     0        0 0 3 0000000000000000"
+    (tmp_path / "1/net/tcp").write_text("  sl  local_address rem_address   st\n" + "\n".join([row] * 40_000) + "\n")
+    for empty in ("tcp6", "udp", "udp6"):
+        (tmp_path / "1/net" / empty).write_text("  sl  local_address rem_address   st\n")
+    monkeypatch.setattr(agent_config, "HOST_PROC", tmp_path)
+    monkeypatch.setattr(connections, "_socket_inode_owners", lambda _wanted: ({}, 0))
+
+    result = connections.collect_connections()
+
+    assert result["data"]["count"] == 40_000 and result["data"]["states"]["TIME_WAIT"] == 40_000
 
 
 def test_socket_owners_are_found_and_refused_reads_are_counted(monkeypatch, tmp_path):
@@ -417,9 +450,18 @@ def test_process_termination_checks_identity_before_signaling(monkeypatch):
     monkeypatch.setattr(psutil, "Process", lambda _pid: process)
     with pytest.raises(HTTPException) as mismatch:
         actions.canonical_terminate_process(
-            9000, {"expected_process_name": "different-process"}, "configured-token", None,
+            9000, {"expected_process_name": "different-process", "expected_start_time": 1234.0}, "configured-token", None,
         )
     assert mismatch.value.status_code == 409
+    assert process.signals == []
+
+    with pytest.raises(HTTPException) as stale:
+        actions.canonical_terminate_process(9000, {"expected_start_time": 1234.0 + 60}, "configured-token", None)
+    assert stale.value.status_code == 409 and process.signals == []
+
+    with pytest.raises(HTTPException) as unchecked:
+        actions.canonical_terminate_process(9000, {"expected_process_name": "fixture-process"}, "configured-token", None)
+    assert unchecked.value.status_code == 400 and unchecked.value.detail["code"] == "missing_start_time"
     assert process.signals == []
 
     result = actions.canonical_terminate_process(
@@ -458,14 +500,15 @@ def test_terminate_tree_signals_descendants_deepest_first_and_never_the_agent(mo
 
     parent = Process(9000, [Process(9001), Process(9002)])  # psutil lists children before grandchildren
     monkeypatch.setattr(psutil, "Process", lambda _pid: parent)
-    result = actions.canonical_terminate_process(9000, {"signal": "SIGKILL", "tree": True}, "configured-token", None)
+    result = actions.canonical_terminate_process(
+        9000, {"signal": "SIGKILL", "tree": True, "expected_start_time": 1234.0}, "configured-token", None)
     assert result["descendants_signaled"] == 2
     assert sent == [(9002, signal.SIGKILL), (9001, signal.SIGKILL), (9000, signal.SIGKILL)]
 
     sent.clear()
     parent._children = [Process(os.getpid())]
     with pytest.raises(HTTPException) as protected:
-        actions.canonical_terminate_process(9000, {"tree": True}, "configured-token", None)
+        actions.canonical_terminate_process(9000, {"tree": True, "expected_start_time": 1234.0}, "configured-token", None)
     assert protected.value.status_code == 400 and sent == []
 
 
@@ -567,6 +610,7 @@ def test_a_category_is_reused_for_less_than_the_masters_fastest_poll():
 class _Proc:
     def __init__(self, name, ppid=500):
         self._name, self._ppid = name, ppid
+        self.signals = []
 
     def name(self):
         return self._name
@@ -574,25 +618,44 @@ class _Proc:
     def ppid(self):
         return self._ppid
 
+    def create_time(self):
+        return 1234.0
+
+    def cmdline(self):
+        return [self._name]
+
+    def send_signal(self, value):
+        self.signals.append(value)
+
+
+def _terminate(pid, signal_name="SIGTERM"):
+    return actions.canonical_terminate_process(
+        pid, {"signal": signal_name, "expected_start_time": 1234.0}, "configured-token", None)
+
+
+def test_the_unchecked_legacy_kill_route_is_gone(monkeypatch):
+    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("signalled"))
+    assert TestClient(app).post("/api/v1/processes/4321/kill").status_code == 404
+
 
 @pytest.mark.parametrize("name,ppid", [("dockerd", 1), ("containerd", 1), ("sshd", 1)])
-def test_a_host_s_own_plumbing_is_refused_by_the_legacy_kill_route(monkeypatch, name, ppid):
+def test_a_host_s_own_plumbing_is_refused(monkeypatch, name, ppid):
     monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
     monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
-    monkeypatch.setattr(psutil, "Process", lambda _pid: _Proc(name, ppid))
-    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("a protected process was signalled"))
+    process = _Proc(name, ppid)
+    monkeypatch.setattr(psutil, "Process", lambda _pid: process)
     with pytest.raises(HTTPException) as refused:
-        actions.kill_process(4321, "SIGTERM", "configured-token")
+        _terminate(4321)
     assert refused.value.status_code == 400 and "protected" in str(refused.value.detail).lower()
+    assert process.signals == []
 
 
 def test_one_login_session_of_sshd_is_not_the_listener_and_can_be_ended(monkeypatch):
     monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
     monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
-    monkeypatch.setattr(psutil, "Process", lambda _pid: _Proc("sshd", ppid=900))
-    sent = []
-    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
-    assert actions.kill_process(4321, "SIGTERM", "configured-token")["success"] is True and sent
+    process = _Proc("sshd", ppid=900)
+    monkeypatch.setattr(psutil, "Process", lambda _pid: process)
+    assert _terminate(4321)["success"] is True and process.signals
 
 
 def test_the_collector_and_everything_above_it_cannot_be_killed(monkeypatch):
@@ -601,9 +664,10 @@ def test_the_collector_and_everything_above_it_cannot_be_killed(monkeypatch):
     ancestor = psutil.Process(os.getpid()).parents()[0].pid if psutil.Process(os.getpid()).parents() else None
     if ancestor is None or ancestor <= 1:
         pytest.skip("no ancestor above PID 1 here")
-    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("an ancestor was signalled"))
+    monkeypatch.setattr(psutil.Process, "send_signal", lambda *_: pytest.fail("an ancestor was signalled"))
     with pytest.raises(HTTPException) as refused:
-        actions.kill_process(ancestor, "SIGKILL", "configured-token")
+        actions.canonical_terminate_process(
+            ancestor, {"signal": "SIGKILL", "expected_start_time": psutil.Process(ancestor).create_time()}, "configured-token", None)
     assert refused.value.status_code == 400
 
 
@@ -658,7 +722,7 @@ def test_terminate_tree_never_takes_a_protected_descendant(monkeypatch):
         table = {9000: Process(9000, children=[child]), 9001: child}
         monkeypatch.setattr(psutil, "Process", table.__getitem__)
         with pytest.raises(HTTPException) as refused:
-            actions.canonical_terminate_process(9000, {"tree": True}, "configured-token", None)
+            actions.canonical_terminate_process(9000, {"tree": True, "expected_start_time": 1234.0}, "configured-token", None)
         assert refused.value.status_code == 400 and sent == []
 
 

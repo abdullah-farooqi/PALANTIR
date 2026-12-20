@@ -1,11 +1,10 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import Float, cast, extract, func, select, true
+from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from api.v1.metrics import SERIES_FIELDS
 from core.config import settings
 from core.api_auth import require_operator
 from core.database import get_session
@@ -14,6 +13,7 @@ from models.anomaly import AnomalyEvent
 from models.category_status import CategoryCollectionStatus
 from models.metric import MetricSnapshot
 from services.collection_status import summarize_category_statuses
+from services.nodes import active_alerts
 from models.node import MonitoredNode
 from models.service_heartbeat import ServiceHeartbeat
 from workers.metrics_tasks import collect_all_nodes
@@ -73,24 +73,13 @@ async def get_fleet_summary(session: AsyncSession = Depends(get_session)):
         )
         reachability[state] += 1
 
-    latest_metric = await session.execute(select(func.max(MetricSnapshot.collected_at)))
-    latest_alerts = (
-        select(
-            AlertEvent.id.label("event_id"),
-            func.row_number().over(
-                partition_by=(AlertEvent.node_id, AlertEvent.alert_name, AlertEvent.chart),
-                order_by=(AlertEvent.received_at.desc(), AlertEvent.id.desc()),
-            ).label("rank"),
-        )
-        .subquery()
-    )
-    active_alert_count = await session.execute(
-        select(func.count())
-        .select_from(AlertEvent)
-        .join(latest_alerts, AlertEvent.id == latest_alerts.c.event_id)
-        .where(latest_alerts.c.rank == 1, AlertEvent.status.in_(("WARNING", "CRITICAL")))
-    )
-    latest_metric_at = latest_metric.scalar_one_or_none()
+    # From the small status table: a host's poll time moves even when it fails, and max(collected_at) scans samples.
+    last_reading = (await session.execute(
+        select(func.max(CategoryCollectionStatus.last_success_at))
+        .where(CategoryCollectionStatus.node_id.in_([node.id for node in nodes if node.active]))
+    )).scalar()
+    latest_metric_at = _utc(last_reading) if last_reading else None
+    active_alert_count = await session.execute(select(func.count()).select_from(active_alerts().subquery()))
     recent_since = now - timedelta(hours=24)
     anomaly_count = await session.execute(
         select(func.count()).select_from(AnomalyEvent).where(AnomalyEvent.detected_at >= recent_since)
@@ -228,13 +217,21 @@ def _percent(used, total) -> float | None:
 @router.get("/hosts")
 async def get_fleet_hosts(session: AsyncSession = Depends(get_session)):
     """One row per active host: reachability, the newest readings, what the collector said about each category,
-    the collector's clock offset and open alerts. A reading the collector did not report is null, never zero."""
+    the collector's clock offset and open alerts. A reading the collector did not report is null, never zero.
+    `pending` lists the hosts that enrolled themselves and wait for an admin."""
     now = datetime.now(timezone.utc)
+    pending = [
+        {"node_id": node.id, "hostname": node.hostname, "collector_url": node.collector_url,
+         "registered_at": _utc(node.registered_at).isoformat()}
+        for node in (await session.execute(
+            select(MonitoredNode).where(MonitoredNode.pending_approval.is_(True)).order_by(MonitoredNode.registered_at)
+        )).scalars()
+    ]
     nodes = (await session.execute(
         select(MonitoredNode).where(MonitoredNode.active.is_(True)).order_by(MonitoredNode.hostname)
     )).scalars().all()
     if not nodes:
-        return {"schema_version": 1, "generated_at": now.isoformat(), "items": []}
+        return {"schema_version": 1, "generated_at": now.isoformat(), "items": [], "pending": pending}
     ids = [node.id for node in nodes]
     system = await _newest_full_snapshots(session, "system", ids, now)
     storage = await _newest_full_snapshots(session, "storage", ids, now)
@@ -244,21 +241,10 @@ async def get_fleet_hosts(session: AsyncSession = Depends(get_session)):
     for row in (await session.execute(select(CategoryCollectionStatus).where(CategoryCollectionStatus.node_id.in_(ids)))).scalars():
         status_rows[row.node_id].append(row)
 
-    latest_alerts = (
-        select(
-            AlertEvent.node_id.label("node_id"),
-            AlertEvent.status.label("status"),
-            func.row_number().over(
-                partition_by=(AlertEvent.node_id, AlertEvent.alert_name, AlertEvent.chart),
-                order_by=(AlertEvent.received_at.desc(), AlertEvent.id.desc()),
-            ).label("alert_rank"),
-        ).where(AlertEvent.node_id.in_(ids)).subquery()
-    )
+    open_alerts = active_alerts(AlertEvent.node_id.in_(ids)).subquery()
     alert_counts: dict[int, dict[str, int]] = {}
     for node_id, level, count in (await session.execute(
-        select(latest_alerts.c.node_id, latest_alerts.c.status, func.count())
-        .where(latest_alerts.c.alert_rank == 1, latest_alerts.c.status.in_(("WARNING", "CRITICAL")))
-        .group_by(latest_alerts.c.node_id, latest_alerts.c.status)
+        select(open_alerts.c.node_id, open_alerts.c.status, func.count()).group_by(open_alerts.c.node_id, open_alerts.c.status)
     )).all():
         alert_counts.setdefault(node_id, {})[level.lower()] = count
 
@@ -276,6 +262,7 @@ async def get_fleet_hosts(session: AsyncSession = Depends(get_session)):
             "hostname": node.hostname,
             "os_type": node.os_type,
             "collector_url": node.collector_url,
+            "os_release": data.get("os_release") if isinstance(data.get("os_release"), dict) else None,
             "reachability": _reachability(node, now),
             "last_seen_at": _utc(node.last_seen_at).isoformat(),
             "last_collection_at": _utc(node.last_collection_at).isoformat() if node.last_collection_at else None,
@@ -294,6 +281,8 @@ async def get_fleet_hosts(session: AsyncSession = Depends(get_session)):
                 "load": [value for value in load[:3] if isinstance(value, (int, float))],
                 "uptime_seconds": data.get("uptime_seconds"),
                 "disk_root_pct": root.get("percent") if root else None,
+                "disk_root_used_bytes": root.get("used_bytes") if root else None,
+                "disk_root_total_bytes": root.get("total_bytes") if root else None,
                 "disk_max_pct": max(fs_used) if fs_used else None,
                 "net_rx_bps": net.net_rx_bps if net else None,
                 "net_tx_bps": net.net_tx_bps if net else None,
@@ -304,44 +293,7 @@ async def get_fleet_hosts(session: AsyncSession = Depends(get_session)):
                 for item in summarize_category_statuses(bool(node.collector_url), status_rows[node.id], now)
             ],
         })
-    return {"schema_version": 1, "generated_at": now.isoformat(), "items": items}
-
-
-MAX_SERIES_POINTS = 1500
-
-
-@router.get("/series")
-async def get_fleet_series(
-    metric: str = Query(..., description="A stored series field, for example cpu_pct or net_rx_bps"),
-    since: datetime | None = None,
-    bucket_seconds: int = Query(default=300, ge=10, le=86400),
-    session: AsyncSession = Depends(get_session),
-):
-    """One averaged series per active host for a single metric, for fleet charts. Gaps stay gaps."""
-    if metric not in SERIES_FIELDS:
-        raise HTTPException(status_code=400, detail=f"Unknown series field: {metric}")
-    now = datetime.now(timezone.utc)
-    earliest = now - timedelta(hours=settings.METRICS_RETENTION_HOURS)
-    if since is not None and since.tzinfo is None:
-        raise HTTPException(status_code=400, detail="since must include a timezone")
-    start = max(earliest, since.astimezone(timezone.utc)) if since else now - timedelta(hours=1)
-    if (now - start).total_seconds() / bucket_seconds > MAX_SERIES_POINTS:
-        raise HTTPException(status_code=400, detail=f"Too many points: raise bucket_seconds above {int((now - start).total_seconds() / MAX_SERIES_POINTS)}")
-    bucket = func.to_timestamp(cast(func.floor(extract("epoch", MetricSnapshot.collected_at) / bucket_seconds) * bucket_seconds, Float))
-    column = getattr(MetricSnapshot, metric)
-    rows = (await session.execute(
-        select(MetricSnapshot.node_id, MonitoredNode.hostname, bucket.label("bucket_at"), func.avg(column))
-        .join(MonitoredNode, MonitoredNode.id == MetricSnapshot.node_id)
-        .where(MonitoredNode.active.is_(True), MetricSnapshot.collected_at >= start, column.is_not(None))
-        .group_by(MetricSnapshot.node_id, MonitoredNode.hostname, bucket)
-        .order_by(MetricSnapshot.node_id, bucket)
-    )).all()
-    series: dict[int, dict] = {}
-    for node_id, hostname, bucket_at, value in rows:
-        entry = series.setdefault(node_id, {"node_id": node_id, "hostname": hostname, "points": []})
-        entry["points"].append({"t": bucket_at.isoformat(), "v": round(float(value), 3)})
-    return {"schema_version": 1, "metric": metric, "since": start.isoformat(), "until": now.isoformat(),
-            "bucket_seconds": bucket_seconds, "series": list(series.values())}
+    return {"schema_version": 1, "generated_at": now.isoformat(), "items": items, "pending": pending}
 
 
 @router.post("/refresh", status_code=status.HTTP_202_ACCEPTED)

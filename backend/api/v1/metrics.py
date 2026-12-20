@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel
 from sqlalchemy import Float, and_, cast, extract, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import settings
@@ -35,120 +34,6 @@ VALID_SOURCES = {"palantir-agent"}
 def _is_full_snapshot():
     """True for regular snapshots; per-second CPU sample rows carry data->>'sample'."""
     return MetricSnapshot.data["sample"].as_string().is_(None)
-
-
-class MetricSnapshotItem(BaseModel):
-    id: int
-    collected_at: str
-    category: str
-    data: Any
-    cpu_pct: Optional[float] = None
-    ram_used_mb: Optional[float] = None
-    ram_total_mb: Optional[float] = None
-    load_avg: Optional[float] = None
-    swap_used_mb: Optional[float] = None
-    top_processes: Optional[List[Dict[str, Any]]] = None
-
-
-class CategoryMetricResponse(BaseModel):
-    collected_at: Optional[str] = None
-    data: Optional[Any] = None
-    cpu_pct: Optional[float] = None
-    ram_used_mb: Optional[float] = None
-    ram_total_mb: Optional[float] = None
-    load_avg: Optional[float] = None
-    swap_used_mb: Optional[float] = None
-    top_processes: Optional[List[Dict[str, Any]]] = None
-    sources: Optional[Dict[str, List[Any]]] = None
-
-
-@router.get("", response_model=Dict[str, CategoryMetricResponse])
-async def get_latest_metrics_all(
-    node_id: int = Path(..., ge=1, description="Monitored node ID"),
-    session: AsyncSession = Depends(get_session),
-) -> Dict[str, Any]:
-    """Returns the latest metric snapshot for all categories for this node."""
-    node = await NodeService.get_node(node_id, session)
-    if not node:
-        raise HTTPException(status_code=404, detail="Node not found")
-
-    categories = ["system", "storage", "network", "services", "processes", "connections", "containers", "vms"]
-    result = {}
-    for cat in categories:
-        stmt = (
-            select(MetricSnapshot)
-            .where(
-                MetricSnapshot.node_id == node_id,
-                MetricSnapshot.category == cat,
-                _is_full_snapshot(),  # skip the per-second CPU sample rows
-            )
-            .order_by(MetricSnapshot.collected_at.desc(), MetricSnapshot.id.desc())
-            .limit(20)
-        )
-        snapshots = (await session.execute(stmt)).scalars().all()
-        snap = snapshots[0] if snapshots else None
-        sources: Dict[str, List[Any]] = {}
-        for item in snapshots:
-            source = item.data.get("source", "palantir-agent") if isinstance(item.data, dict) else "unknown"
-            sources.setdefault(str(source), []).append(item.data)
-        result[cat] = {
-            "collected_at": snap.collected_at.isoformat() if snap else None,
-            "data": snap.data if snap else None,
-            "cpu_pct": snap.cpu_pct if snap else None,
-            "ram_used_mb": snap.ram_used_mb if snap else None,
-            "ram_total_mb": snap.ram_total_mb if snap else None,
-            "load_avg": snap.load_avg if snap else None,
-            "swap_used_mb": snap.swap_used_mb if snap else None,
-            "top_processes": snap.top_processes if snap else None,
-            "sources": sources,
-        }
-    return result
-
-
-@router.get("/{category}", response_model=List[MetricSnapshotItem])
-async def get_latest_metrics_by_category(
-    node_id: int = Path(..., ge=1, description="Monitored node ID"),
-    category: str = Path(..., description="Metric category"),
-    limit: int = Query(default=1, ge=1, le=100, description="Max snapshots to retrieve"),
-    session: AsyncSession = Depends(get_session),
-) -> List[Dict[str, Any]]:
-    valid_categories = {"network", "system", "storage", "services", "processes", "connections", "containers", "vms"}
-    if category not in valid_categories:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid category '{category}'. Must be one of {valid_categories}",
-        )
-
-    node = await NodeService.get_node(node_id, session)
-    if not node:
-        raise HTTPException(status_code=404, detail="Node not found")
-
-    stmt = (
-        select(MetricSnapshot)
-        .where(
-            MetricSnapshot.node_id == node_id,
-            MetricSnapshot.category == category,
-            _is_full_snapshot(),
-        )
-        .order_by(MetricSnapshot.collected_at.desc(), MetricSnapshot.id.desc())
-        .limit(limit)
-    )
-    rows = (await session.execute(stmt)).scalars().all()
-    return [
-        {
-            "id": r.id,
-            "collected_at": r.collected_at.isoformat(),
-            "category": r.category,
-            "data": r.data,
-            "cpu_pct": r.cpu_pct,
-            "ram_used_mb": r.ram_used_mb,
-            "ram_total_mb": r.ram_total_mb,
-            "load_avg": r.load_avg,
-            "swap_used_mb": r.swap_used_mb,
-            "top_processes": r.top_processes,
-        }
-        for r in rows
-    ]
 
 
 @router.get("/{category}/series")

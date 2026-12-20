@@ -26,6 +26,9 @@ COPY routes/ routes/
 # Final stage: the runtime filesystem as ONE layer, so what was deleted above is really gone from the image.
 FROM scratch
 COPY --from=runtime / /
+# CD passes the git tag or commit, so the dashboard shows which collector each host runs.
+ARG APP_VERSION=0.1.0
+ENV APP_VERSION=${APP_VERSION}
 ENV PATH=/opt/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
 WORKDIR /app
 # No USER on purpose: stopping host processes and containers through the Docker socket needs root.

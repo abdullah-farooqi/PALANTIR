@@ -1,3 +1,4 @@
+-c constraints.txt
 fastapi>=0.110.0
 uvicorn>=0.28.0  # plain asyncio and h11: the [standard] extras (uvloop, httptools, watchfiles, websockets) are 26 MB the API does not need
 python-dotenv>=1.0  # pydantic-settings reads .env with it; it used to arrive with uvicorn[standard]

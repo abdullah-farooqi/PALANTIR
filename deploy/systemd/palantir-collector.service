@@ -27,6 +27,9 @@ StateDirectoryMode=0700
 UMask=0077
 # Root is required to read other processes' data and to open capture sockets.
 PrivateTmp=yes
+# The collector must never starve the host it watches (tcpdump runs inside these limits too).
+CPUQuota=100%
+MemoryMax=512M
 
 [Install]
 WantedBy=multi-user.target

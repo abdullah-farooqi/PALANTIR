@@ -66,33 +66,6 @@ def _refuse_protected_container(container_id: str) -> None:
         raise HTTPException(status_code=400, detail=f"Refusing to stop {name}: it is part of PALANTIR itself. Use docker on the host if you mean to.")
 
 
-@router.post("/api/v1/processes/{pid}/kill")
-def kill_process(
-    pid: int,
-    signal_type: str = Query(default="SIGTERM", pattern="^(SIGTERM|SIGKILL|15|9)$"),
-    x_palantir_agent_token: str | None = Header(default=None),
-) -> dict[str, Any]:
-    _guard_actions(x_palantir_agent_token)
-    if not agent_config.AGENT_TOKEN and not agent_config.ALLOW_ANONYMOUS_KILL:
-        # Without a token anybody who can reach port 20000 could kill any host process.
-        raise HTTPException(status_code=403, detail="Process control is disabled: start the collector with PALANTIR_AGENT_TOKEN set")
-    sig = signal.SIGKILL if signal_type in {"SIGKILL", "9"} else signal.SIGTERM
-    # Prevent accidental suicide or killing PID 1
-    if pid <= 1:
-        raise HTTPException(status_code=400, detail="Cannot terminate PID <= 1")
-    if reason := _protected_process_reason(pid):
-        raise HTTPException(status_code=400, detail=f"Refusing to terminate a protected process: {reason}")
-    try:
-        os.kill(pid, sig)
-        return {"success": True, "pid": pid, "signal": "SIGKILL" if sig == signal.SIGKILL else "SIGTERM"}
-    except ProcessLookupError:
-        raise HTTPException(status_code=404, detail=f"Process {pid} not found")
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=f"Permission denied killing process {pid}: {exc}")
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to kill process {pid}: {exc}")
-
-
 @router.post("/api/v1/containers/{container_id}/stop")
 def stop_container(
     container_id: str,
@@ -438,6 +411,8 @@ def canonical_terminate_process(
         raise HTTPException(status_code=400, detail={"code": "invalid_signal", "message": "signal must be SIGTERM or SIGKILL."})
     expected_name = request.get("expected_process_name")
     expected_start = request.get("expected_start_time")
+    if expected_start is None:  # a process number alone may already belong to another process
+        raise HTTPException(status_code=400, detail={"code": "missing_start_time", "message": "expected_start_time is required: send the start time of the process you mean."})
     try:
         process = psutil.Process(pid)
         current_name = process.name()
@@ -449,12 +424,11 @@ def canonical_terminate_process(
             raise HTTPException(status_code=400, detail={"code": "protected_process", "message": f"Refusing to terminate a protected process: {reason}."})
         if expected_name is not None and str(expected_name) != current_name:
             raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process name no longer matches the requested identity."})
-        if expected_start is not None:
-            try:
-                if abs(float(expected_start) - current_start) > agent_config.PID_REUSE_TOLERANCE_SECONDS:
-                    raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process start time no longer matches the requested identity."})
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail={"code": "invalid_start_time", "message": "expected_start_time must be a Unix timestamp."}) from exc
+        try:
+            if abs(float(expected_start) - current_start) > agent_config.PID_REUSE_TOLERANCE_SECONDS:
+                raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process start time no longer matches the requested identity."})
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail={"code": "invalid_start_time", "message": "expected_start_time must be a Unix timestamp."}) from exc
         # Re-read identity immediately before signaling to guard against PID reuse.
         if abs(psutil.Process(pid).create_time() - current_start) > agent_config.PID_REUSE_TOLERANCE_SECONDS:
             raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process identity changed before signaling."})

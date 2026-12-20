@@ -22,7 +22,6 @@ from core.storage import get_storage_backend, validate_pcap_magic
 from main import app
 from models.investigation import AgentInvestigation
 from models.investigation_evidence import InvestigationEvidence
-from models.metric import MetricSnapshot
 from models.node import MonitoredNode
 from models.pcap_analysis import (
     PcapAnalysisRuns,
@@ -33,7 +32,7 @@ from models.pcap_analysis import (
 )
 from tests.test_pcap_pipeline import build_custom_tcp_packet, build_custom_udp_packet, make_custom_pcap
 from workers import maintenance_tasks
-from workers.maintenance_tasks import _prune_pcap_evidence, ensure_metric_partitions, reap_stale_analysis_runs
+from workers.maintenance_tasks import _prune_pcap_evidence, reap_stale_analysis_runs
 from workers.pcap import limits
 from workers.pcap_pipeline import (
     TCPStreamReassembler,
@@ -126,6 +125,27 @@ def test_gzip_content_encoding_is_decoded_with_a_ceiling():
     assert parse_http_messages(stream)[0]["body"] == b"A" * 5000
     bomb = parse_http_messages(stream, max_body=100)[0]
     assert len(bomb["body"]) == 100 and bomb["truncated"]
+
+
+def test_unpacked_bodies_share_one_budget_across_a_run(tmp_path, monkeypatch):
+    """Many small compressed bodies, each under the per-body ceiling, must not unpack without a total limit."""
+    packed = gzip.compress(b"A" * 5000)
+    bomb = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s" % (len(packed), packed)
+    packets = _conversation(50400, 80, b"GET /a HTTP/1.1\r\n\r\n" * 4, bomb * 4)
+    ev_id, _inv, run_id = _seed_run(tmp_path, monkeypatch, make_custom_pcap(packets))
+    monkeypatch.setattr(limits, "_DECODED_BODY_BUDGET_BYTES", 8000)
+    pcap_analysis_parse_capture(ev_id, run_id=run_id)
+    with get_sync_session() as session:
+        run = session.execute(select(PcapAnalysisRuns).where(PcapAnalysisRuns.run_id == run_id)).scalar_one()
+        responses = session.execute(
+            select(PcapArtifacts).where(PcapArtifacts.run_id == run_id, PcapArtifacts.artifact_type != "http_request")
+            .order_by(PcapArtifacts.id)
+        ).scalars().all()
+    # Past the budget a body stays packed, so it is kept as the .gz it is.
+    assert [r.artifact_type for r in responses] == ["http_response", "http_response", "http_file", "http_file"]
+    assert sum(r.size_bytes for r in responses if r.metadata_json["decoded_content_encoding"]) <= 8000
+    assert [r.max_size_exceeded for r in responses] == [False, True, False, False]
+    assert run.result_limits["bodies_not_unpacked"] == 3  # the cut one and the two left packed
 
 
 # ── Reassembly ──────────────────────────────────────────────────────────────
@@ -546,34 +566,6 @@ def test_rate_limit_ignores_forwarded_for_from_public_peers_and_bounds_memory():
     assert len(window.hits) <= MAX_TRACKED_CLIENTS + 1
 
 
-def test_metric_partitions_are_created_and_drain_the_default_partition():
-    future = datetime(2031, 3, 15, tzinfo=timezone.utc)
-    names = ["metric_snapshots_y2031m03", "metric_snapshots_y2031m04"]
-    with get_sync_session() as session:
-        node = MonitoredNode(hostname=f"partition-{uuid4().hex[:8]}", collector_url="http://127.0.0.1:20000", active=False)
-        session.add(node)
-        session.flush()
-        row = MetricSnapshot(node_id=node.id, collected_at=future, category="system", data={})
-        session.add(row)
-        session.commit()
-        node_id = node.id
-    try:
-        with get_sync_session() as session:
-            ensure_metric_partitions(session, future, months_ahead=1)
-            assert ensure_metric_partitions(session, future, months_ahead=1) == []  # idempotent
-            location = session.execute(
-                text("SELECT tableoid::regclass::text FROM metric_snapshots WHERE node_id = :id"), {"id": node_id}
-            ).scalar_one()
-        assert location == names[0]
-    finally:
-        with get_sync_session() as session:
-            session.execute(text("DELETE FROM metric_snapshots WHERE node_id = :id"), {"id": node_id})
-            for name in names:
-                session.execute(text(f"DROP TABLE IF EXISTS {name}"))
-            session.execute(text("DELETE FROM monitored_nodes WHERE id = :id"), {"id": node_id})
-            session.commit()
-
-
 # ── API ─────────────────────────────────────────────────────────────────────
 
 def _client(**headers) -> AsyncClient:
@@ -630,8 +622,8 @@ async def test_analysis_detail_is_aggregated_and_download_is_never_rendered(tmp_
             assert download.headers["content-type"] == "application/octet-stream"
             assert download.headers["content-disposition"].startswith("attachment")
 
-            found = await client.get("/api/v1/investigations", params={"limit": 500})
-            assert next(i for i in found.json() if i["id"] == inv_id)["evidence_count"] == 1
+            found = await client.get("/api/v1/investigations/search", params={"limit": 500})
+            assert next(i for i in found.json()["items"] if i["id"] == inv_id)["evidence_count"] == 1
 
             with_capture = await client.get("/api/v1/investigations/search", params={"has_evidence": True, "limit": 500})
             assert all(i["evidence_count"] > 0 for i in with_capture.json()["items"])
@@ -653,7 +645,7 @@ async def test_analysis_detail_is_aggregated_and_download_is_never_rendered(tmp_
 @pytest.mark.asyncio
 async def test_identity_headers_and_rate_limit_are_enforced(monkeypatch):
     async with _client(**_read_auth(monkeypatch)) as client:
-        spoofed = await client.get("/api/v1/investigations", headers={"X-Authentik-Groups": "palantir-admin"})
+        spoofed = await client.get("/api/v1/investigations/search", headers={"X-Authentik-Groups": "palantir-admin"})
         assert spoofed.status_code == 400
         monkeypatch.setattr(settings, "API_RATE_LIMIT_PER_MINUTE", 2)
         limiter.hits.clear()

@@ -356,3 +356,12 @@ async def test_the_combined_capture_can_be_re_analysed(client, existing_node, tm
     monkeypatch.setattr("api.v1.investigations.start_pcap_analysis", lambda *a, **k: {"run_id": "r1", "reused": False, "status": "pending"}, raising=False)
     response = await client.post(f"/api/v1/investigations/{investigation_id}/analysis/trigger?evidence_id={combined_id}&force=true")
     assert response.status_code != 409, response.text
+
+
+def test_a_snapshot_too_big_to_analyse_as_one_is_analysed_file_by_file(tmp_path, monkeypatch, analyses):
+    inv, snap, ids = seed_snapshot(tmp_path, monkeypatch, three_parts())
+    monkeypatch.setattr(settings, "PCAP_MAX_UPLOAD_MB", 0)  # the combined capture is over what one analysis takes
+    result = merge_snapshot(inv, snap)
+    assert result["status"] == "fallback"
+    assert sorted(analyses) == sorted(ids)
+    assert not [r for r in evidence_rows(inv) if r.evidence_type == "pcap_snapshot"]

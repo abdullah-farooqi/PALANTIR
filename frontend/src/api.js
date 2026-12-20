@@ -7,15 +7,16 @@
 //   GET    /nodes                                   node inventory (legacy list)
 //   POST   /nodes                                   register node            (admin)
 //   DELETE /nodes/{id}                              deactivate node          (admin)
+//   POST   /nodes/{id}/approve                      start polling a self-enrolled host (admin)
 //   GET    /nodes/{id}/metrics/{category}/series    retention-bounded history (raw or time-bucketed);
 //                                                   with limit=1 it doubles as "newest snapshot of one source"
-//   (GET /nodes/{id}/metrics exists too, but returns up to 200 snapshots per category -> too heavy to poll)
 //   GET    /nodes/{id}/collection-status            per category x source freshness
 //   GET    /nodes/{id}/alerts | /alerts/active | /anomalies
 //   GET    /events                                  fleet alert+anomaly feed (cursor paged)
 //   GET    /logs                                    fleet log search (cursor paged)
 //   GET    /investigations/search | POST /investigations
 //   GET    /fleet/summary  /health/operations       fleet + pipeline health
+//   GET    /fleet/hosts                             every grid card's readings, and hosts waiting for approval
 import { describeFailure, reportDown, reportUp } from './lib/connection.js';
 
 const BASE = (import.meta.env?.VITE_API_BASE || '') + '/api/v1';
@@ -53,8 +54,10 @@ async function request(path, options = {}, { base = BASE, signal } = {}) {
     res = await fetch(base + path, {
       headers: { 'Content-Type': 'application/json' },
       signal,
+      redirect: 'manual', // the API never redirects; an expired sign-in at the front door does
       ...options,
     });
+    if (res.type === 'opaqueredirect') window.location.reload();
   } catch (err) {
     if (err && err.name === 'AbortError') throw err;
     reportDown();
@@ -84,6 +87,7 @@ export const api = {
   listNodes: () => request('/nodes'),
   registerNode: (node) => request('/nodes', { method: 'POST', body: JSON.stringify(node) }),
   deleteNode: (id) => request(`/nodes/${id}`, { method: 'DELETE' }),
+  approveNode: (id) => request(`/nodes/${id}/approve`, { method: 'POST' }),
   getCollectionStatus: (id) => request(`/nodes/${id}/collection-status`),
   // What the host's collector can and cannot read right now (samplers, readable sources, sockets, tools).
   getNodeDiagnostics: (id) => request(`/nodes/${id}/diagnostics`),
@@ -206,10 +210,12 @@ export const api = {
   getDetectionRules: () => request('/events/rules'),
   acknowledgeEvents: (eventIds) =>
     request('/events/acknowledge', { method: 'POST', body: JSON.stringify({ event_ids: eventIds }) }),
-  exportEvents: (format = 'json') => request(`/events/export${qs({ format })}`),
+  // filters: node_id, since, until, limit. The reply says `truncated` (STIX: `x_palantir_truncated`) when more matched.
+  exportEvents: (format = 'json', filters = {}) => request(`/events/export${qs({ format, ...filters })}`),
 
   // ---- fleet / health --------------------------------------------------------
   getFleetSummary: () => request('/fleet/summary'),
+  getFleetHosts: () => request('/fleet/hosts'),
   getFleetTelemetry: (limit = 10) => request(`/fleet/telemetry${qs({ limit })}`),
   triggerIngest: () => request('/fleet/refresh', { method: 'POST' }),
   getOpsHealth: () => request('/health/operations'),
@@ -222,8 +228,11 @@ export const api = {
   getCollectionSettings: () => request('/settings/collection'),
   updateCollectionSettings: (data) => request('/settings/collection', { method: 'PUT', body: JSON.stringify(data) }),
   // ---- process / container / vm management ----------------------------------
-  killProcess: (nodeId, pid, signalType = 'SIGTERM', tree = false) =>
-    request(`/nodes/${nodeId}/processes/${pid}/kill${qs({ signal_type: signalType, tree: tree || undefined })}`, { method: 'POST' }),
+  // `proc` is the row the operator clicked; its start time and name stop a reused process number being signalled.
+  killProcess: (nodeId, proc, signalType = 'SIGTERM', tree = false) =>
+    request(`/nodes/${nodeId}/processes/${proc.pid}/kill${qs({
+      signal_type: signalType, tree: tree || undefined, expected_start_time: proc.startedAt, expected_process_name: proc.name,
+    })}`, { method: 'POST' }),
   stopContainer: (nodeId, containerId, timeoutSeconds = 10) =>
     request(`/nodes/${nodeId}/containers/${encodeURIComponent(containerId)}/stop${qs({ timeout_seconds: timeoutSeconds })}`, { method: 'POST' }),
   startContainer: (nodeId, containerId) =>

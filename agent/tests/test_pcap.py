@@ -811,3 +811,75 @@ def test_real_tcpdump_accepts_a_good_filter_and_refuses_a_bad_one_without_openin
     assert validate_user_filter("tcp port 443 and host 10.0.0.5", interface=interface) == "tcp port 443 and host 10.0.0.5"
     with pytest.raises(ValueError, match="syntax error"):
         validate_user_filter("tcp prot 80", interface=interface)
+
+
+# ── host disk ────────────────────────────────────────────────────────────────
+
+def test_evidence_waiting_to_be_fetched_counts_against_the_total_limit(tmp_path):
+    manager = manager_for(tmp_path, max_total_bytes=8 * 1024 * 1024)
+    manager._trimmer = Trimmer(plain_limit=100_000)
+
+    def bulk(index):
+        return [(NOW - 100 + index, tcp(b"x" * 60000, seq=1 + n * 60000, sport=42000 + index)) for n in range(40)]
+
+    names = [add_segment(manager, 100 - n * 10, bulk(n), index=n) for n in range(3)]  # about 7 MB, under the limit
+    snapshot_of(manager)  # pins a merged copy of all of it
+
+    manager.maintain()
+
+    assert list(manager._segments) == [names[-1]]  # history gave way; the newest minute and the evidence stay
+    assert manager.files("a" * 32)
+
+
+def _disk(free):
+    return type("Usage", (), {"total": 100 * 2**30, "used": 0, "free": free})()
+
+
+def test_capture_pauses_below_the_free_disk_floor_and_resumes_when_space_returns(tmp_path, monkeypatch):
+    import pcap
+
+    manager = manager_for(tmp_path)
+    free = {"bytes": 50 * 2**30}
+    monkeypatch.setattr(pcap.shutil, "disk_usage", lambda _path: _disk(free["bytes"]))
+    monkeypatch.setattr(pcap, "_DISK_RETRY_SECONDS", 0.2)
+    spawned = []
+
+    def spawn():
+        spawned.append(object())
+        process = type("Recorder", (), {"pid": 1, "returncode": None, "poll": lambda self: None})()
+        return process, manager.ring_dir / f"capture_x_{len(spawned)}.pcap", datetime.now(timezone.utc), 262144, time.monotonic()
+
+    monkeypatch.setattr(manager, "_spawn", spawn)
+    monkeypatch.setattr(manager, "_stop_process", lambda _process: None)
+    monkeypatch.setattr(manager, "_register_closed_files", lambda *args, **kwargs: None)
+    worker = threading.Thread(target=manager._run, daemon=True)
+    worker.start()
+    try:
+        time.sleep(0.5)
+        free["bytes"] = 10 * 2**20  # the host's disk fills up
+        time.sleep(1.5)
+        assert len(spawned) == 1
+        status = manager.status()
+        assert status["running"] is False and "free" in status["last_error"]
+
+        free["bytes"] = 50 * 2**30
+        deadline = time.monotonic() + 5
+        while len(spawned) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(spawned) == 2
+    finally:
+        manager._stop_event.set()
+        worker.join(timeout=5)
+
+
+def test_a_full_disk_does_not_erase_the_history_already_recorded(tmp_path, monkeypatch):
+    import pcap
+
+    manager = manager_for(tmp_path)
+    names = [add_segment(manager, 300 - n * 60, index=n) for n in range(3)]
+    monkeypatch.setattr(pcap.shutil, "disk_usage", lambda _path: _disk(10 * 2**20))
+
+    manager.maintain()
+
+    # Capture pauses on a full disk; what is recorded may be the only trace of whoever filled it.
+    assert sorted(manager._segments) == sorted(names)

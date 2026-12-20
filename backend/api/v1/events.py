@@ -235,7 +235,7 @@ def _stix_time(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _stix_bundle(alerts: list) -> dict[str, Any]:
+def _stix_bundle(alerts: list, truncated: bool) -> dict[str, Any]:
     """STIX 2.1: each alert is an observed-data object pointing at a custom x-palantir-alert object."""
     now = _stix_time(datetime.now(timezone.utc))
     identity = {"type": "identity", "spec_version": "2.1", "id": _stix_id("identity", "palantir"),
@@ -251,30 +251,41 @@ def _stix_bundle(alerts: list) -> dict[str, Any]:
             "created_by_ref": identity["id"], "created": now, "modified": now,
             "first_observed": seen, "last_observed": seen, "number_observed": 1, "object_refs": [detail["id"]],
         }]
-    return {"type": "bundle", "id": _stix_id("bundle", now), "objects": objects}
+    return {"type": "bundle", "id": _stix_id("bundle", now), "objects": objects, "x_palantir_truncated": truncated}
 
 
 @router.get("/export")
 async def export_events_feed(
     format_type: str = Query(default="json", alias="format", pattern="^(json|stix)$"),
+    node_id: int | None = Query(default=None, ge=1),
+    since: datetime | None = None,
+    until: datetime | None = None,
+    limit: int = Query(default=1000, ge=1, le=10000),
     session: AsyncSession = Depends(get_session),
     _role: None = Depends(require_read),
 ) -> Dict[str, Any]:
-    alerts = (await session.execute(
-        select(AlertEvent, MonitoredNode.hostname)
-        .join(MonitoredNode, MonitoredNode.id == AlertEvent.node_id)
-        .order_by(AlertEvent.received_at.desc())
-        .limit(100)
-    )).all()
+    """The newest alerts matching the filters. `truncated` says more matched than `limit`."""
+    if (since is not None and since.tzinfo is None) or (until is not None and until.tzinfo is None):
+        raise HTTPException(status_code=400, detail="since and until must include a timezone")
+    statement = select(AlertEvent, MonitoredNode.hostname).join(MonitoredNode, MonitoredNode.id == AlertEvent.node_id)
+    if node_id is not None:
+        statement = statement.where(AlertEvent.node_id == node_id)
+    if since is not None:
+        statement = statement.where(AlertEvent.received_at >= since)
+    if until is not None:
+        statement = statement.where(AlertEvent.received_at < until)
+    rows = (await session.execute(statement.order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc()).limit(limit + 1))).all()
+    alerts, truncated = rows[:limit], len(rows) > limit
 
     now_iso = datetime.now(timezone.utc).isoformat()
     if format_type == "stix":
-        return _stix_bundle(alerts)
+        return _stix_bundle(alerts, truncated)
 
     return {
         "feed_type": "palantir_alerts_feed",
         "exported_at": now_iso,
         "count": len(alerts),
+        "truncated": truncated,
         "items": [
             {
                 "id": a.id,

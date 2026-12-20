@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from collections import OrderedDict
 from typing import Any
@@ -69,26 +70,46 @@ def _rows(text: str) -> list[dict[str, str]]:
     return [dict(zip(_FIELDS, line.split("\t"))) for line in text.splitlines() if line]
 
 
-def run_tshark(capture: Path, args: list[str], timeout: float) -> subprocess.CompletedProcess:
-    """tshark over one capture on stdin, as an unprivileged user in an empty home. Raises RuntimeError when tshark is missing or fails with no output."""
+def run_tshark(capture: Path, args: list[str], timeout: float, max_output: int) -> subprocess.CompletedProcess:
+    """tshark over one capture on stdin, as an unprivileged user in an empty home. Raises RuntimeError when tshark is missing or fails with no output.
+
+    At most max_output bytes of its output are ever held: past that, tshark is stopped and the rest is never read.
+    """
     binary = shutil.which("tshark")
     if not binary:
         raise RuntimeError("tshark is not installed")
     drop = {"user": _NOBODY, "group": _NOBODY} if os.geteuid() == 0 else {}
-    with tempfile.TemporaryDirectory(prefix="palantir_tshark_") as home, capture.open("rb") as stdin:
+    expired: list[bool] = []
+    with tempfile.TemporaryDirectory(prefix="palantir_tshark_") as home, capture.open("rb") as stdin, \
+            tempfile.TemporaryFile() as errors:
         os.chmod(home, 0o700 if not drop else 0o755)
         env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "XDG_CONFIG_HOME": home, "TMPDIR": home}
-        done = subprocess.run([binary, "-n", "-r", "-", *args], stdin=stdin, capture_output=True, timeout=timeout, env=env, cwd=home, **drop)
-    if done.returncode != 0 and not done.stdout:
-        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise RuntimeError(lines[-1][:300] if lines else f"tshark exited with status {done.returncode}")
-    return done
+        with subprocess.Popen([binary, "-n", "-r", "-", *args], stdin=stdin, stdout=subprocess.PIPE, stderr=errors,
+                              env=env, cwd=home, **drop) as proc:
+            timer = threading.Timer(timeout, lambda: (expired.append(True), proc.kill()))
+            timer.start()
+            try:
+                out = proc.stdout.read(max_output)
+                if len(out) >= max_output:
+                    proc.kill()
+                proc.wait()
+            finally:
+                timer.cancel()
+        errors.seek(0)
+        err = errors.read(64 * 1024)
+    if expired:
+        raise subprocess.TimeoutExpired(proc.args, timeout, output=out)
+    if proc.returncode != 0 and not out:
+        lines = err.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(lines[-1][:300] if lines else f"tshark exited with status {proc.returncode}")
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
 def dissect(capture: Path, timeout: float) -> list[dict[str, Any]]:
     """Artifacts as {type, proto, src, dst, sport, dport, metadata, size, protocol}. Raises on tshark failure."""
-    done = run_tshark(capture, ["-Y", _FILTER, "-T", "fields", "-E", "aggregator=|", *(a for f in _FIELDS for a in ("-e", f))], timeout)
-    return list(_artifacts(_rows(done.stdout[:_MAX_OUTPUT_BYTES].decode("utf-8", "replace"))))
+    done = run_tshark(capture, ["-Y", _FILTER, "-T", "fields", "-E", "aggregator=|", *(a for f in _FIELDS for a in ("-e", f))],
+                      timeout, _MAX_OUTPUT_BYTES)
+    return list(_artifacts(_rows(done.stdout.decode("utf-8", "replace"))))
 
 
 _IMAP_LOGIN = re.compile(r'^\S+\s+LOGIN\s+("(?:[^"\\]|\\.)*"|\S+)\s+\S', re.IGNORECASE)

@@ -28,7 +28,7 @@ STUCK_AFTER = timedelta(minutes=15)
 # A queued transfer with an empty queue and no live task lost its message; the host copy is safe, so do not wait long.
 TRANSFER_STUCK_AFTER = timedelta(minutes=3)
 MAX_TRANSFER_RECOVERIES = 3
-_QUEUES = ("default", "pcap_transfer", "pcap_analysis")
+_QUEUES = ("default", "pcap_transfer", "pcap_snapshot", "pcap_analysis")
 _RECONCILE_LOCK = 739104223
 
 
