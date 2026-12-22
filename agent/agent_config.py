@@ -180,6 +180,11 @@ PROCESS_LIMIT = min(5000, max(1, int(os.getenv("PROCESS_LIMIT", "100"))))
 SOCKET_LIMIT = min(50000, max(1, int(os.getenv("SOCKET_LIMIT", "5000"))))
 
 
+# Ask the cloud's link-local metadata service (169.254.169.254) who this host is. Only ever done when the host's
+# hardware labels say it is an AWS, Google or Azure instance. Set to 0 where that address must never be contacted.
+CLOUD_METADATA_ENABLED = os.getenv("CLOUD_METADATA_ENABLED", "1") == "1"
+
+
 # How long one cycle waits for the filesystems to answer before it calls the slow ones unresponsive.
 # Capped under the 4 s the category scheduler waits, so the answer still arrives in time.
 STORAGE_STAT_TIMEOUT_SECONDS = min(3.5, max(0.1, float(os.getenv("STORAGE_STAT_TIMEOUT_SECONDS", "2"))))

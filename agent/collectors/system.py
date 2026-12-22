@@ -9,6 +9,7 @@ from typing import Any
 import psutil
 
 import agent_config
+from collectors import identity
 from common import _read_first_line, _read_text, _status_data
 from samplers import _CPU_SAMPLER, _RATE_SAMPLER
 
@@ -284,6 +285,7 @@ def collect_system() -> dict[str, Any]:
         "architecture": platform.machine(),
         "uptime_seconds": _uptime_seconds(),
         "virtualization": _virtualization(),
+        "cloud": identity.snapshot(),
         "temperatures": _temperatures(),
         "batteries": _batteries(),
         "vmstat": vmstat,
