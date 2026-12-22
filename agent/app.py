@@ -8,6 +8,7 @@ import heartbeat
 import agent_config
 from routes import actions, capture, telemetry
 from canonical import PLATFORM
+from collectors import identity
 from collectors.system import _host_machine_id
 from routes.capture import _PCAP_MANAGER
 from samplers import _start_samplers
@@ -29,6 +30,16 @@ def _start_pcap_manager() -> None:
 @app.on_event("shutdown")
 def _stop_pcap_manager() -> None:
     _PCAP_MANAGER.stop()
+
+
+@app.on_event("startup")
+def _start_cloud_identity() -> None:
+    identity.start_background_refresh()  # a no-op unless the hardware labels name a cloud with a metadata reader
+
+
+@app.on_event("shutdown")
+def _stop_cloud_identity() -> None:
+    identity.stop_background_refresh()
 
 
 @app.on_event("startup")
