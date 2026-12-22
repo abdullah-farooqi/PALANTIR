@@ -9,6 +9,7 @@ background thread, so a slow or missing metadata service can never delay a categ
 from __future__ import annotations
 
 import copy
+import re
 import threading
 from typing import Any, Callable
 
@@ -42,7 +43,7 @@ _THREAD: dict[str, threading.Thread | None] = {"refresher": None}
 
 def read_dmi() -> dict[str, str]:
     folder = agent_config.HOST_SYS / "class/dmi/id"
-    names = ("sys_vendor", "product_name", "product_version", "bios_vendor", "chassis_asset_tag")
+    names = ("sys_vendor", "product_name", "product_version", "bios_vendor", "board_asset_tag", "chassis_asset_tag")
     return {name: _read_first_line(folder / name, 128) or "" for name in names}
 
 
@@ -92,12 +93,37 @@ def _last_segment(value: str) -> str:
 
 
 def _fetch_aws(client: httpx.Client) -> dict[str, str | None]:
-    token = _request(client, "PUT", "/latest/api/token", {"X-aws-ec2-metadata-token-ttl-seconds": "60"}).text.strip()
-    document = _request(client, "GET", "/latest/dynamic/instance-identity/document", {"X-aws-ec2-metadata-token": token}).json()
+    headers: dict[str, str] | None = None
+    try:
+        token = _request(client, "PUT", "/latest/api/token", {"X-aws-ec2-metadata-token-ttl-seconds": "60"}).text.strip()
+        headers = {"X-aws-ec2-metadata-token": token}
+    except (httpx.HTTPStatusError, httpx.ReadTimeout):
+        # The service answered with an error, or the token reply never came back (a hop limit of 1 drops it
+        # for containers on a bridge network). Try the older tokenless read; it only works where IMDSv1 is allowed.
+        pass
+    document = _request(client, "GET", "/latest/dynamic/instance-identity/document", headers).json()
     if not isinstance(document, dict):
         raise ValueError("unexpected AWS identity document")
     return {"instance_id": _clean(document.get("instanceId")), "instance_type": _clean(document.get("instanceType")),
             "region": _clean(document.get("region")), "zone": _clean(document.get("availabilityZone"))}
+
+
+_AWS_INSTANCE_ID = re.compile(r"i-[0-9a-f]{8,17}")
+_AWS_INSTANCE_TYPE = re.compile(r"[a-z][a-z0-9-]*[0-9][a-z0-9-]*\.[a-z0-9-]+")
+
+
+def _aws_labels_metadata(dmi: dict[str, str]) -> dict[str, str | None] | None:
+    """What a Nitro instance's own labels say when the metadata service cannot be reached: product_name is the
+    instance type and board_asset_tag the instance id (measured on Amazon Linux 2023). Region and zone are not
+    in the labels. Older Xen instances have neither, so nothing is reported for them."""
+    if dmi.get("sys_vendor") != "Amazon EC2":
+        return None
+    instance_id = dmi.get("board_asset_tag", "")
+    instance_type = dmi.get("product_name", "")
+    found = {"instance_id": instance_id if _AWS_INSTANCE_ID.fullmatch(instance_id) else None,
+             "instance_type": instance_type if _AWS_INSTANCE_TYPE.fullmatch(instance_type) else None,
+             "region": None, "zone": None}
+    return found if found["instance_id"] or found["instance_type"] else None
 
 
 def _fetch_gcp(client: httpx.Client) -> dict[str, str | None]:
@@ -134,8 +160,8 @@ def _block(provider: str | None, how: str | None) -> dict[str, Any]:
         status = "disabled"
     else:
         status = "pending"
-    return {"provider": provider, "detected_by": how, "metadata": None, "metadata_status": status,
-            "metadata_error": None, "fetched_at": None}
+    return {"provider": provider, "detected_by": how, "metadata": None, "metadata_source": None,
+            "metadata_status": status, "metadata_error": None, "fetched_at": None}
 
 
 def snapshot() -> dict[str, Any]:
@@ -148,7 +174,8 @@ def snapshot() -> dict[str, Any]:
 
 def refresh(client: httpx.Client | None = None) -> None:
     """One probe: re-read the labels and, for a cloud with a reader, ask its metadata service."""
-    block = _block(*detect_provider(read_dmi()))
+    dmi = read_dmi()
+    block = _block(*detect_provider(dmi))
     with _LOCK:
         previous = _STATE["cloud"]
     if block["metadata_status"] == "pending":
@@ -156,16 +183,25 @@ def refresh(client: httpx.Client | None = None) -> None:
         client = client or _new_client()
         try:
             block["metadata"] = _FETCHERS[block["provider"]](client)
-            block.update(metadata_status="available", fetched_at=_now())
+            block.update(metadata_status="available", metadata_source="metadata_service", fetched_at=_now())
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             block.update(metadata_status="unreachable", metadata_error=f"{type(exc).__name__}: {exc}"[:200])
-            if previous and previous["provider"] == block["provider"]:
-                block.update(metadata=previous["metadata"], fetched_at=previous["fetched_at"])  # keep the last good answer
+            _keep_best_known(block, previous, dmi)
         finally:
             if own_client:
                 client.close()
     with _LOCK:
         _STATE["cloud"] = block
+
+
+def _keep_best_known(block: dict[str, Any], previous: dict[str, Any] | None, dmi: dict[str, str]) -> None:
+    """When the service cannot be read: the last answer from it, else what the hardware labels say."""
+    if previous and previous["provider"] == block["provider"] and previous["metadata_source"] == "metadata_service":
+        block.update(metadata=previous["metadata"], metadata_source="metadata_service", fetched_at=previous["fetched_at"])
+    elif block["provider"] == "aws":
+        labels = _aws_labels_metadata(dmi)
+        if labels:
+            block.update(metadata=labels, metadata_source="dmi_labels")
 
 
 def _loop() -> None:
