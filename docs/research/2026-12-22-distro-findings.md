@@ -60,4 +60,13 @@ All [M]: measured on a live instance, 2026-12-22.
 | Docker image (`--net=host --pid=host`, host mounted at /host) | cloud identity, storage, 135 systemd services, logs all work |
 | Native installer | works with the newest-Python selection (service active, answers on 20000) |
 
-Not yet measured: IMDSv2 set to *optional* with hop limit 1 (the case that exercises the tokenless fallback live), IPv6-only metadata (`fd00:ec2::254`), Ubuntu and Debian on AWS, Google Cloud, Azure.
+### The three metadata settings, measured from the collector's own image
+
+| Setting | Container network | Result |
+|---|---|---|
+| IMDSv2 required, hop limit 2 (AMI default) | bridge or host | full answer via the token (region, zone, type, id) |
+| IMDSv2 optional, hop limit 1 | bridge | token reply is dropped (ReadTimeout), the tokenless read works: full answer, `metadata_source` = `metadata_service`, probe 2.1 s |
+| IMDSv2 required, hop limit 1 | bridge | both reads fail: status `unreachable`, instance id and type from the hardware labels (`dmi_labels`), no region or zone |
+| IMDSv2 required, hop limit 1 | host (how the collector normally runs) | full answer: the hop limit only affects containers behind a bridge |
+
+Not yet measured: IPv6-only metadata (`fd00:ec2::254`), Ubuntu and Debian on AWS, Google Cloud, Azure.
