@@ -210,6 +210,32 @@ def _payload(snapshot: MetricSnapshot | None) -> dict:
     return inner if isinstance(inner, dict) else {}
 
 
+_FACT_MAX_LENGTH = 100
+
+
+def _short_text(value) -> str | None:
+    return value[:_FACT_MAX_LENGTH] if isinstance(value, str) and value else None
+
+
+def _host_facts(data: dict) -> dict:
+    """What the collector says about where and on what the host runs, cut down for the browser: known keys, plain
+    strings and booleans, short. The instance id, error text and anything unexpected stay out."""
+    cloud = data.get("cloud") if isinstance(data.get("cloud"), dict) else {}
+    provider = _short_text(cloud.get("provider"))
+    metadata = cloud.get("metadata") if isinstance(cloud.get("metadata"), dict) else {}
+    time_sync = data.get("time_sync") if isinstance(data.get("time_sync"), dict) else {}
+    return {
+        "cloud": None if provider is None else {
+            "provider": provider, "instance_type": _short_text(metadata.get("instance_type")),
+            "region": _short_text(metadata.get("region")), "zone": _short_text(metadata.get("zone")),
+            "source": _short_text(cloud.get("metadata_source")),
+        },
+        "package_manager": _short_text(data.get("package_manager")),
+        "reboot_required": data.get("reboot_required") if isinstance(data.get("reboot_required"), bool) else None,
+        "time_synchronized": time_sync.get("synchronized") if isinstance(time_sync.get("synchronized"), bool) else None,
+    }
+
+
 def _percent(used, total) -> float | None:
     return round(used / total * 100, 1) if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0 else None
 
@@ -263,6 +289,7 @@ async def get_fleet_hosts(session: AsyncSession = Depends(get_session)):
             "os_type": node.os_type,
             "collector_url": node.collector_url,
             "os_release": data.get("os_release") if isinstance(data.get("os_release"), dict) else None,
+            **_host_facts(data),
             "reachability": _reachability(node, now),
             "last_seen_at": _utc(node.last_seen_at).isoformat(),
             "last_collection_at": _utc(node.last_collection_at).isoformat() if node.last_collection_at else None,
