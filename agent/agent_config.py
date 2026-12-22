@@ -176,6 +176,11 @@ PROCESS_LIMIT = min(5000, max(1, int(os.getenv("PROCESS_LIMIT", "100"))))
 SOCKET_LIMIT = min(50000, max(1, int(os.getenv("SOCKET_LIMIT", "5000"))))
 
 
+# How long one cycle waits for the filesystems to answer before it calls the slow ones unresponsive.
+# Capped under the 4 s the category scheduler waits, so the answer still arrives in time.
+STORAGE_STAT_TIMEOUT_SECONDS = min(3.5, max(0.1, float(os.getenv("STORAGE_STAT_TIMEOUT_SECONDS", "2"))))
+
+
 ACTIONS_ENABLED = os.getenv("ACTIONS_ENABLED", "1") == "1"
 
 
