@@ -41,3 +41,23 @@ Both were checked with the collector code from branch `feat/collector-breadth` (
 The VMs live in `~/vbox-test-vms/vms/` (ISOs in `~/vbox-test-vms/downloads/`, checksums verified). NAT plus host-only `vboxnet0`; log in as root with
 the `~/.ssh/id_node2` key. Rocky was installed with a kickstart file (`cdrom`, `autopart`, `selinux --enforcing`, key-only root), Alpine with
 `setup-alpine -f` over SSH. Addresses came from the host-only DHCP server: 192.168.56.104 (Rocky) and .103 (Alpine) at the time of the test.
+
+## Amazon Linux 2023 on a real AWS instance (t3.micro, ap-southeast-2)
+
+All [M]: measured on a live instance, 2026-12-22.
+
+| Check | Result |
+|---|---|
+| OS | Amazon Linux 2023.12, kernel 6.18, SELinux **permissive** (not enforcing as on Rocky) |
+| Default `python3` | 3.9.25; `dnf install python3.12` works. The installer now picks 3.12 and the service runs |
+| Journal | persistent (`/var/log/journal`); no `messages` or `secure` files; `/var/log/audit` readable by root only |
+| Hardware labels | `sys_vendor` = `Amazon EC2`, `product_name` = the instance type (`t3.micro`), `board_asset_tag` = the instance id (`i-...`), `chassis_asset_tag` = `Amazon EC2` |
+| IMDSv2 (default: required, hop limit 2) | token PUT 200, identity document 200; field names match the parser. A tokenless read is 401 |
+| Container on the default bridge network | token PUT 200 (hop limit 2 on this AMI), tokenless read 401: IMDSv2 works from containers by default |
+| A PUT carrying `X-Forwarded-For` | 403: AWS refuses token requests that look proxied |
+| Metadata blocked (nft drop on 169.254.169.254) | connect times out; the collector reports `unreachable` and still gives instance id and type from the labels |
+| Collector tests | 249 passed |
+| Docker image (`--net=host --pid=host`, host mounted at /host) | cloud identity, storage, 135 systemd services, logs all work |
+| Native installer | works with the newest-Python selection (service active, answers on 20000) |
+
+Not yet measured: IMDSv2 set to *optional* with hop limit 1 (the case that exercises the tokenless fallback live), IPv6-only metadata (`fd00:ec2::254`), Ubuntu and Debian on AWS, Google Cloud, Azure.
