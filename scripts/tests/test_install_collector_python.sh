@@ -11,16 +11,20 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; FAILED=1; sed 
 
 mkdir -p "$WORK/bin"
 REAL_PYTHON=$(command -v python3)
-# python3 that behaves as $FAKE says: "old" is Python 3.10, "novenv" lacks the venv module
+# Every interpreter name the installer may pick is a stand-in, so the host's real Pythons never decide a result.
+# $FAKE says how they behave: "old" = all older than 3.10, "olddefault" = only plain python3 is old (Rocky 9, Amazon
+# Linux 2023: python3 is 3.9, python3.12 is installed beside it), "novenv" = no venv module.
 cat > "$WORK/bin/python3" <<STUB
 #!/bin/sh
-case "\$FAKE:\$*" in
-  old:*version_info*) echo 3.10; exit 1 ;;
+case "\$FAKE:\$(basename "\$0"):\$*" in
+  old:*:*version_info*) exit 1 ;;
+  olddefault:python3:*version_info*) exit 1 ;;
   novenv:*ensurepip*) exit 1 ;;
 esac
 exec "$REAL_PYTHON" "\$@"
 STUB
 chmod +x "$WORK/bin/python3"
+for name in python3.13 python3.12 python3.11 python3.10; do ln -s python3 "$WORK/bin/$name"; done
 
 install_dry() {
   env -u PALANTIR_MASTER_URL -u PALANTIR_ADVERTISE_URL -u PALANTIR_MASTER_CA PATH="$WORK/bin:$PATH" \
@@ -35,6 +39,11 @@ install_dry FAKE=novenv; CODE=$?
 check "a Python without venv is refused with the package to add" \
   '[ "$CODE" -ne 0 ] && grep -q "python3-venv" "$WORK/out" && ! grep -q "^+ install" "$WORK/out"'
 install_dry FAKE=good; CODE=$?
-check "a suitable Python goes ahead" '[ "$CODE" -eq 0 ] && grep -q "^+ python3 -m venv" "$WORK/out"'
+check "a suitable Python goes ahead, the newest one first" '[ "$CODE" -eq 0 ] && grep -q "^+ python3.13 -m venv" "$WORK/out"'
+install_dry FAKE=olddefault; CODE=$?
+check "an old default python3 is passed over for a newer one installed beside it" \
+  '[ "$CODE" -eq 0 ] && grep -q "^+ python3.13 -m venv" "$WORK/out" && ! grep -q "^+ python3 -m venv" "$WORK/out"'
+check "the refusal names the version to install, not only the one found" '
+  install_dry FAKE=old; grep -q "python3.12" "$WORK/out"'
 
 exit "$FAILED"

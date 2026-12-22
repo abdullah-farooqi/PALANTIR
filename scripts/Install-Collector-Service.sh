@@ -32,10 +32,15 @@ for url in "$MASTER_URL" "$ADVERTISE_URL"; do
   [ -z "$url" ] || [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || fail "a master or advertise address must be one line starting with http:// or https://"
 done
 [[ "$MASTER_CA" =~ ^[^[:space:]]*$ ]] || fail "PALANTIR_MASTER_CA must be one path without spaces"
-command -v python3 >/dev/null || fail "python3 is required"
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
-  || fail "Python 3.10 or newer is required (this host has $(python3 -V 2>&1)). Use the Docker collector (scripts/Automatic-Host-Setup.sh) instead."
-python3 -c 'import ensurepip, venv' 2>/dev/null || fail "python3 cannot make a venv: install python3-venv (apt) or python3-virtualenv first"
+# The newest suitable Python wins: Rocky 9 and Amazon Linux 2023 ship python3 as 3.9 and offer python3.12 beside it.
+PYTHON=""
+for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
+  if command -v "$candidate" >/dev/null && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    PYTHON="$candidate"; break
+  fi
+done
+[ -n "$PYTHON" ] || fail "Python 3.10 or newer is required (python3 here is: $(python3 -V 2>&1 || echo missing)). Install python3.12 (dnf install python3.12 / apt install python3.12) or use the Docker collector (scripts/Automatic-Host-Setup.sh) instead."
+"$PYTHON" -c 'import ensurepip, venv' 2>/dev/null || fail "$PYTHON cannot make a venv: install python3-venv (apt) or python3-virtualenv first"
 command -v systemctl >/dev/null || fail "systemd is required"
 command -v tcpdump >/dev/null || echo "WARNING: tcpdump is not installed; packet capture will be unavailable."
 
@@ -56,7 +61,7 @@ run install -d -m 0755 "$PREFIX/collectors" "$PREFIX/platforms" "$PREFIX/routes"
 run install -m 0644 "$REPO_ROOT"/agent/collectors/*.py "$PREFIX/collectors/"
 run install -m 0644 "$REPO_ROOT"/agent/platforms/*.py "$PREFIX/platforms/"
 run install -m 0644 "$REPO_ROOT"/agent/routes/*.py "$PREFIX/routes/"
-run python3 -m venv "$PREFIX/venv"
+run "$PYTHON" -m venv "$PREFIX/venv"
 run "$PREFIX/venv/bin/pip" install --quiet -r "$PREFIX/requirements.txt"
 run install -d -m 0700 /etc/palantir
 
