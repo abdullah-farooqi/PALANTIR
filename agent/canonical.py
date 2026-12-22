@@ -12,7 +12,7 @@ import psutil
 
 import agent_config
 import platforms
-from common import _iso_z, _read_first_line
+from common import _iso_z
 
 
 PLATFORM = platforms.select()
@@ -48,11 +48,6 @@ def _category_task(category: str) -> None:
     try:
         result = COLLECTORS[category]()
         state = str(result.get("status", "unavailable"))
-        if category == "services" and state in {"unavailable", "permission_denied"}:
-            init_name = _read_first_line(agent_config.HOST_PROC / "1/comm", 128).strip()
-            if init_name not in {"systemd", "systemd-shutdown"}:
-                state = "unsupported"
-                result.setdefault("data", {})["reason"] = "The host is not running systemd."
         if state not in {"available", "partial", "not_configured", "unsupported", "permission_denied", "unavailable"}:
             state = "unavailable"
         with _CANONICAL_LOCK:

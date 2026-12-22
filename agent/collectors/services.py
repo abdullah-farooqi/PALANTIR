@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from collectors import init_systems
 from common import _status_data
 
 
@@ -78,5 +79,12 @@ def _systemd_services() -> tuple[list[dict[str, str]], str]:
 
 
 def collect_services() -> dict[str, Any]:
-    services, status = _systemd_services()
-    return _status_data({"manager": "systemd", "services": services}, status)
+    manager = init_systems.detect_manager()
+    if manager == "systemd":
+        services, status = _systemd_services()
+        return _status_data({"manager": manager, "services": services}, status)
+    services, status, reason = init_systems.list_services(manager)
+    data: dict[str, Any] = {"manager": manager, "services": services}
+    if reason:
+        data["reason"] = reason
+    return _status_data(data, status)
