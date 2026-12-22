@@ -70,3 +70,13 @@ All [M]: measured on a live instance, 2026-12-22.
 | IMDSv2 required, hop limit 1 | host (how the collector normally runs) | full answer: the hop limit only affects containers behind a bridge |
 
 Not yet measured: IPv6-only metadata (`fd00:ec2::254`), Ubuntu and Debian on AWS, Google Cloud, Azure.
+
+## Kernel readers and service managers (Phases 5 and 7), measured 2026-12-22
+
+| Host | Result |
+|---|---|
+| Ubuntu 24.04 laptop | all readers available; service list identical to the old collector (224 rows) |
+| Rocky 9.9 | `/proc/pressure` does not exist (PSI is off on RHEL kernels), so pressure is `unsupported` with a reason; open files, entropy, conntrack (module loaded) and socket totals work; `timedatectl` reports the clock as not synchronised |
+| Alpine 3.25 (OpenRC) | 25 services read from `/run/openrc`, a stopped service shows as stopped; `package_manager` = `apk`, `reboot_required` = unknown |
+
+Not measured on a real host: runit and SysV init (fixtures only), the cgroup-based per-container fallback (not built).

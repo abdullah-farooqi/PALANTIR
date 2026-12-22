@@ -11,6 +11,7 @@ from typing import Any
 import psutil
 
 import agent_config
+from collectors import kernel_stats
 from common import _host_net_file, _parse_proc_net_dev, _read_first_line, _status_data
 from samplers import _RATE_SAMPLER
 
@@ -90,7 +91,7 @@ def collect_network() -> dict[str, Any]:
                 for name, value in zip(names, columns)
             }
     return _status_data(
-        {"interfaces": interfaces, "protocol_counters": protocols, "firewall": _firewall_state()},
+        {"interfaces": interfaces, "protocol_counters": protocols, "firewall": _firewall_state(), **kernel_stats.network_stats()},
         "available" if interfaces else "partial",
     )
 
