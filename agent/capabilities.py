@@ -49,10 +49,13 @@ def _probe_host() -> dict[str, Any]:
     }
     journal_available = bool(shutil.which("journalctl") and journal_dirs())
     app_logs_available = any(glob.glob(pattern, recursive=True) for pattern in agent_config.APP_LOG_GLOBS)
+    # Without a journal the classic syslog files are the host's log; with one they only repeat it.
+    classic_available = not journal_available and any((agent_config.HOST_LOG / name).exists() for name in agent_config.SYSLOG_FILE_NAMES)
+    logs_available = journal_available or app_logs_available or classic_available
     capabilities["logs"] = {
-        "status": "available" if journal_available or app_logs_available else "unavailable",
-        "sources": ["systemd journal", "configured application log files"],
-        "reason": None if journal_available or app_logs_available else "journal and configured application log files are unavailable",
+        "status": "available" if logs_available else "unavailable",
+        "sources": ["systemd journal", "configured application log files", *(["classic syslog files"] if classic_available else [])],
+        "reason": None if logs_available else "journal, classic syslog files and configured application log files are unavailable",
     }
     def is_socket(path: Path) -> bool:
         try:
