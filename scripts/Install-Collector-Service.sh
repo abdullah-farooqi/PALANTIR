@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Install the PALANTIR host collector as a native systemd service (no Docker needed).
+# Install the PALANTIR host collector as a native service (no Docker needed): systemd, OpenRC (Alpine) or runit (Void).
 #   sudo PALANTIR_AGENT_TOKEN=... bash scripts/Install-Collector-Service.sh
 #   bash scripts/Install-Collector-Service.sh --dry-run
+# PALANTIR_INIT=systemd|openrc|runit overrides the detected service manager. Alpine needs bash first: apk add bash
 # It never stops or kills anything: if the port or a collector is in use it says so and exits.
 set -euo pipefail
 
@@ -32,6 +33,29 @@ for url in "$MASTER_URL" "$ADVERTISE_URL"; do
   [ -z "$url" ] || [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || fail "a master or advertise address must be one line starting with http:// or https://"
 done
 [[ "$MASTER_CA" =~ ^[^[:space:]]*$ ]] || fail "PALANTIR_MASTER_CA must be one path without spaces"
+# What to type to install Python, venv and tcpdump here, read from os-release; nothing when the distro is not one we know.
+OS_RELEASE_FILE="${PALANTIR_OS_RELEASE:-/etc/os-release}"
+os_release_value() {  # ID, ID_LIKE or VERSION_ID, read in a subshell so the file cannot change this script's variables
+  (
+    # shellcheck source=/dev/null
+    [ -r "$OS_RELEASE_FILE" ] && . "$OS_RELEASE_FILE" >/dev/null 2>&1
+    case "$1" in ID) echo "${ID:-}" ;; ID_LIKE) echo "${ID_LIKE:-}" ;; VERSION_ID) echo "${VERSION_ID:-}" ;; esac
+  )
+}
+install_hint() {
+  case " $(os_release_value ID) $(os_release_value ID_LIKE) " in
+    *" debian "* | *" ubuntu "*) echo "apt install python3 python3-venv tcpdump" ;;
+    *" alpine "*) echo "apk add python3 py3-pip tcpdump" ;;
+    *" suse "* | *" opensuse "* | *" sles "*) echo "zypper install python311 tcpdump" ;;
+    *" rhel "* | *" fedora "* | *" centos "*)
+      case "$(os_release_value VERSION_ID)" in
+        2 | 6* | 7*) ;;  # too old for any packaged Python 3.10 (Amazon Linux 2, RHEL 7): the Docker collector is the way
+        8*) echo "dnf install python3.11 tcpdump" ;;
+        *) echo "dnf install python3.12 tcpdump" ;;
+      esac ;;
+  esac
+}
+HINT="$(install_hint)"
 # The newest suitable Python wins: Rocky 9 and Amazon Linux 2023 ship python3 as 3.9 and offer python3.12 beside it.
 PYTHON=""
 for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
@@ -39,17 +63,42 @@ for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
     PYTHON="$candidate"; break
   fi
 done
-[ -n "$PYTHON" ] || fail "Python 3.10 or newer is required (python3 here is: $(python3 -V 2>&1 || echo missing)). Install python3.12 (dnf install python3.12 / apt install python3.12) or use the Docker collector (scripts/Automatic-Host-Setup.sh) instead."
-"$PYTHON" -c 'import ensurepip, venv' 2>/dev/null || fail "$PYTHON cannot make a venv: install python3-venv (apt) or python3-virtualenv first"
-command -v systemctl >/dev/null || fail "systemd is required"
-command -v tcpdump >/dev/null || echo "WARNING: tcpdump is not installed; packet capture will be unavailable."
+[ -n "$PYTHON" ] || fail "Python 3.10 or newer is required (python3 here is: $(python3 -V 2>&1 || echo missing)).${HINT:+ On this system: $HINT.} Or use the Docker collector (scripts/Automatic-Host-Setup.sh) instead."
+"$PYTHON" -c 'import ensurepip, venv' 2>/dev/null || fail "$PYTHON cannot make a venv: install python3-venv (apt) or python3-virtualenv first.${HINT:+ On this system: $HINT.}"
+if ! command -v tcpdump >/dev/null; then
+  TCPDUMP_WARNING="WARNING: tcpdump is not installed; packet capture will be unavailable."
+  if [ -n "$HINT" ]; then read -r PKG_TOOL PKG_VERB _ <<< "$HINT"; TCPDUMP_WARNING="$TCPDUMP_WARNING Install it with: $PKG_TOOL $PKG_VERB tcpdump"; fi
+  echo "$TCPDUMP_WARNING"
+fi
+
+# The service manager: PALANTIR_INIT chooses; otherwise the first one the host runs.
+INIT="${PALANTIR_INIT:-}"
+if [ -z "$INIT" ]; then
+  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then INIT=systemd
+  elif [ -d /run/openrc ] && command -v rc-service >/dev/null; then INIT=openrc
+  elif command -v sv >/dev/null && { [ -d /etc/service ] || [ -d /var/service ]; }; then INIT=runit
+  elif command -v systemctl >/dev/null; then INIT=systemd  # systemd tools without a running systemd: a chroot, as before
+  fi
+fi
+case "$INIT" in
+  systemd | openrc | runit) ;;
+  "") fail "no supported service manager found (systemd, OpenRC or runit). Set PALANTIR_INIT=systemd|openrc|runit to choose, or use the Docker collector (scripts/Automatic-Host-Setup.sh)." ;;
+  *) fail "PALANTIR_INIT must be systemd, openrc or runit" ;;
+esac
+already_running() {
+  case "$INIT" in
+    systemd) systemctl is-active --quiet palantir-collector ;;
+    openrc) rc-service palantir-collector status >/dev/null 2>&1 ;;
+    runit) sv status palantir-collector 2>/dev/null | grep -q '^run:' ;;
+  esac
+}
 
 if [ "$DRY_RUN" = 0 ]; then
   [ "$(id -u)" = 0 ] || fail "run with sudo (or use --dry-run to preview)"
   if command -v docker >/dev/null && [ -n "$(docker ps -q --filter 'name=^palantir-collector$' 2>/dev/null)" ]; then
     fail "the Docker collector 'palantir-collector' is running. Stop it yourself first: docker stop palantir-collector && docker update --restart=no palantir-collector"
   fi
-  if ! systemctl is-active --quiet palantir-collector && command -v ss >/dev/null && [ -n "$(ss -H -ltn "sport = :$PORT")" ]; then
+  if ! already_running && command -v ss >/dev/null && [ -n "$(ss -H -ltn "sport = :$PORT")" ]; then
     fail "port $PORT is in use (see: ss -ltnp 'sport = :$PORT'). Choose another with PALANTIR_COLLECTOR_PORT."
   fi
   [ -f "$ENV_FILE" ] || [ -n "$TOKEN" ] || fail "set PALANTIR_AGENT_TOKEN (it must match AGENT_AUTH_TOKEN on the master)"
@@ -84,12 +133,31 @@ if [ "$DRY_RUN" = 1 ]; then
 elif [ ! -f "$ENV_FILE" ]; then
   ( umask 077; env_lines > "$ENV_FILE" )
 else
-  echo "Keeping existing $ENV_FILE: the token and addresses above were NOT applied. Edit it, then: systemctl restart palantir-collector"
+  case "$INIT" in systemd) RESTART="systemctl restart palantir-collector" ;; openrc) RESTART="rc-service palantir-collector restart" ;; *) RESTART="sv restart palantir-collector" ;; esac
+  echo "Keeping existing $ENV_FILE: the token and addresses above were NOT applied. Edit it, then: $RESTART"
 fi
 
-run install -m 0644 "$REPO_ROOT/deploy/systemd/palantir-collector.service" "$UNIT"
-run systemctl daemon-reload
-run systemctl enable palantir-collector
-# "enable --now" leaves a running service alone, so an upgrade would keep running the old code.
-run systemctl restart palantir-collector
-echo "Done. Check with: systemctl status palantir-collector"
+case "$INIT" in
+  systemd)
+    run install -m 0644 "$REPO_ROOT/deploy/systemd/palantir-collector.service" "$UNIT"
+    run systemctl daemon-reload
+    run systemctl enable palantir-collector
+    # "enable --now" leaves a running service alone, so an upgrade would keep running the old code.
+    run systemctl restart palantir-collector
+    echo "Done. Check with: systemctl status palantir-collector" ;;
+  openrc)
+    run install -m 0755 "$REPO_ROOT/deploy/openrc/palantir-collector" /etc/init.d/palantir-collector
+    run rc-update add palantir-collector default
+    run rc-service palantir-collector restart
+    echo "Done. Check with: rc-service palantir-collector status" ;;
+  runit)
+    SV_DIR=/etc/sv/palantir-collector
+    LINK_DIR=/etc/service; [ -d /var/service ] && LINK_DIR=/var/service  # Void links services in /var/service
+    LINKED=0; [ -e "$LINK_DIR/palantir-collector" ] && LINKED=1
+    run install -d -m 0755 "$SV_DIR"
+    run install -m 0755 "$REPO_ROOT/deploy/runit/run" "$SV_DIR/run"
+    run ln -sfn "$SV_DIR" "$LINK_DIR/palantir-collector"
+    # A new link is picked up by runsvdir within seconds; an upgrade needs the running collector restarted.
+    [ "$LINKED" = 0 ] || run sv restart palantir-collector
+    echo "Done. Check with: sv status palantir-collector (a first start can take up to 5 seconds)" ;;
+esac

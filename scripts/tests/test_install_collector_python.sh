@@ -43,7 +43,7 @@ check "a suitable Python goes ahead, the newest one first" '[ "$CODE" -eq 0 ] &&
 install_dry FAKE=olddefault; CODE=$?
 check "an old default python3 is passed over for a newer one installed beside it" \
   '[ "$CODE" -eq 0 ] && grep -q "^+ python3.13 -m venv" "$WORK/out" && ! grep -q "^+ python3 -m venv" "$WORK/out"'
-check "the refusal names the version to install, not only the one found" '
-  install_dry FAKE=old; grep -q "python3.12" "$WORK/out"'
+check "the refusal names the Python it found and the Docker alternative" '
+  install_dry FAKE=old; grep -q "python3 here is" "$WORK/out" && grep -q "Docker collector" "$WORK/out"'
 
 exit "$FAILED"
