@@ -9,7 +9,7 @@ from typing import Any
 import psutil
 
 import agent_config
-from collectors import identity
+from collectors import identity, kernel_stats
 from common import _read_first_line, _read_text, _status_data
 from samplers import _CPU_SAMPLER, _RATE_SAMPLER
 
@@ -319,5 +319,6 @@ def collect_system() -> dict[str, Any]:
         "os_release": os_release,
         "package_manager": _package_manager(os_release),
         "reboot_required": _reboot_required(os_release),
+        **kernel_stats.system_stats(),
     }
     return _status_data(data, "available" if cpu else "partial")
