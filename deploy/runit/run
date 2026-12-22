@@ -1,0 +1,15 @@
+#!/bin/sh
+# Native PALANTIR host collector under runit (Void Linux). runsv restarts it if it dies.
+# Installed by scripts/Install-Collector-Service.sh as /etc/sv/palantir-collector/run.
+exec 2>&1
+export HOST_ROOT=/ HOST_PROC=/proc HOST_SYS=/sys HOST_LOG=/var/log
+export PCAP_STORAGE_DIR=/var/lib/palantir-agent/pcap
+umask 077
+mkdir -p /var/lib/palantir-agent
+chmod 0700 /var/lib/palantir-agent
+# The installer's file: token, port, capture settings.
+set -a
+. /etc/palantir/collector.env
+set +a
+cd /opt/palantir-collector || exit 1
+exec /opt/palantir-collector/venv/bin/uvicorn collector:app --host 0.0.0.0 --port "${PALANTIR_COLLECTOR_PORT:-20000}"

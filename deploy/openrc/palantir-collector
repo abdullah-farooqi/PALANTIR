@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+# Native PALANTIR host collector under OpenRC (Alpine, Gentoo). Starts at boot, supervised and restarted if it dies.
+# Installed by scripts/Install-Collector-Service.sh as /etc/init.d/palantir-collector.
+# shortcut: no equivalent of the systemd unit's CPUQuota/MemoryMax here; add cgroup limits if the host needs them.
+description="PALANTIR host collector"
+
+# The environment the systemd unit sets, then the installer's file (token, port, capture settings).
+export HOST_ROOT=/ HOST_PROC=/proc HOST_SYS=/sys HOST_LOG=/var/log
+export PCAP_STORAGE_DIR=/var/lib/palantir-agent/pcap
+set -a
+[ -r /etc/palantir/collector.env ] && . /etc/palantir/collector.env
+set +a
+
+supervisor=supervise-daemon
+command=/opt/palantir-collector/venv/bin/uvicorn
+command_args="collector:app --host 0.0.0.0 --port ${PALANTIR_COLLECTOR_PORT:-20000}"
+directory=/opt/palantir-collector
+respawn_delay=5
+respawn_max=0
+output_log=/var/log/palantir-collector.log
+error_log=/var/log/palantir-collector.log
+
+depend() {
+	# Not "need net": the collector must start without a network and keeps working as interfaces come and go.
+	after net
+}
+
+start_pre() {
+	checkpath --directory --mode 0700 /var/lib/palantir-agent
+}
