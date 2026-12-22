@@ -52,8 +52,9 @@ fi
 
 run install -d -m 0755 "$PREFIX"
 run install -m 0644 "$REPO_ROOT"/agent/*.py "$REPO_ROOT/agent/requirements.txt" "$PREFIX/"
-run install -d -m 0755 "$PREFIX/collectors" "$PREFIX/routes"
+run install -d -m 0755 "$PREFIX/collectors" "$PREFIX/platforms" "$PREFIX/routes"
 run install -m 0644 "$REPO_ROOT"/agent/collectors/*.py "$PREFIX/collectors/"
+run install -m 0644 "$REPO_ROOT"/agent/platforms/*.py "$PREFIX/platforms/"
 run install -m 0644 "$REPO_ROOT"/agent/routes/*.py "$PREFIX/routes/"
 run python3 -m venv "$PREFIX/venv"
 run "$PREFIX/venv/bin/pip" install --quiet -r "$PREFIX/requirements.txt"

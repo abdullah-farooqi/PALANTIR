@@ -7,11 +7,12 @@ import heartbeat
 
 import agent_config
 from routes import actions, capture, telemetry
+from canonical import PLATFORM
 from collectors.system import _host_machine_id
 from routes.capture import _PCAP_MANAGER
 from samplers import _start_samplers
 
-app = FastAPI(title="PALANTIR Linux Host Collector", version=agent_config.APP_VERSION)
+app = FastAPI(title=PLATFORM.title, version=agent_config.APP_VERSION)
 app.include_router(telemetry.router)
 app.include_router(capture.router)
 app.include_router(actions.router)
