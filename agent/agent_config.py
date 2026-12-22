@@ -167,6 +167,10 @@ PID_REUSE_TOLERANCE_SECONDS = 5.0                                              #
 CATEGORY_REFRESH_SECONDS = min(300.0, max(5.0, float(os.getenv("CATEGORY_REFRESH_SECONDS", "5"))))
 
 
+# A category that keeps failing or finding nothing waits twice as long after each miss, up to this many seconds.
+CATEGORY_BACKOFF_MAX_SECONDS = min(3600.0, max(5.0, float(os.getenv("CATEGORY_BACKOFF_MAX_SECONDS", "300"))))
+
+
 CATEGORY_TIMEOUT_SECONDS = min(10.0, max(0.5, float(os.getenv("CATEGORY_TIMEOUT_SECONDS", "4"))))
 
 

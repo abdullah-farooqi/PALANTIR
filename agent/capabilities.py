@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-import shutil
+import copy
 import glob
+import shutil
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from collectors.containers import _discover_k8s_endpoint
@@ -14,7 +17,28 @@ from samplers import _CPU_SAMPLER
 import agent_config
 
 
+# Which runtimes, logs and hypervisors a host has changes rarely and costs a process walk, globs and socket checks,
+# so the answer is reused for this long. Capture and CPU state are cheap and change every few seconds: never reused.
+_HOST_PROBE_TTL_SECONDS = 30.0
+_HOST_PROBE_LOCK = threading.Lock()
+_HOST_PROBE: dict[str, Any] = {"at": None, "value": None}
+
+
+def clear_cache() -> None:
+    with _HOST_PROBE_LOCK:
+        _HOST_PROBE.update(at=None, value=None)
+
+
 def discover_capabilities() -> dict[str, Any]:
+    with _HOST_PROBE_LOCK:
+        now = time.monotonic()
+        if _HOST_PROBE["value"] is None or now - _HOST_PROBE["at"] >= _HOST_PROBE_TTL_SECONDS:
+            _HOST_PROBE.update(at=now, value=_probe_host())
+        capabilities = copy.deepcopy(_HOST_PROBE["value"])
+    return {**capabilities, **_live_capabilities()}
+
+
+def _probe_host() -> dict[str, Any]:
     capabilities = {name: {"status": "available", "source": "linux host collector"} for name in agent_config.CATEGORIES}
     init_name = _read_first_line(agent_config.HOST_PROC / "1/comm", 128).strip()
     systemd_present = init_name in {"systemd", "systemd-shutdown"}
@@ -67,6 +91,11 @@ def discover_capabilities() -> dict[str, Any]:
         "reason": None if (libvirt_ok or proxmox_ok or qemu_ok or virtualbox_ok) else "No hypervisor (libvirt / Proxmox / QEMU / VirtualBox) found on this host",
     }
     capabilities["firewall"] = _firewall_state()
+    return capabilities
+
+
+def _live_capabilities() -> dict[str, Any]:
+    capabilities: dict[str, Any] = {}
     cpu_now = _CPU_SAMPLER.current()
     capabilities["cpu_sampling"] = {
         "status": "available" if cpu_now else "unavailable",
