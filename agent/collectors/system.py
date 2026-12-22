@@ -115,6 +115,32 @@ def _read_os_release() -> dict[str, str]:
     return {}
 
 
+_PACKAGE_MANAGERS = {
+    "debian": "apt", "ubuntu": "apt", "rhel": "dnf", "fedora": "dnf", "centos": "dnf", "rocky": "dnf", "almalinux": "dnf",
+    "amzn": "dnf", "suse": "zypper", "opensuse": "zypper", "sles": "zypper", "alpine": "apk", "arch": "pacman",
+    "void": "xbps", "gentoo": "emerge",
+}
+
+
+def _package_manager(os_release: dict[str, str]) -> str | None:
+    """The distro's package manager, from ID then each ID_LIKE family. Releases that predate dnf say yum."""
+    version = os_release.get("VERSION_ID", "")
+    if (os_release.get("ID") == "amzn" and version == "2") or (os_release.get("ID") in {"centos", "rhel"} and version.startswith(("6", "7"))):
+        return "yum"
+    for name in [os_release.get("ID", ""), *os_release.get("ID_LIKE", "").split()]:
+        if name in _PACKAGE_MANAGERS:
+            return _PACKAGE_MANAGERS[name]
+    return None
+
+
+def _reboot_required(os_release: dict[str, str]) -> bool | None:
+    """True or False only where the distro publishes /run/reboot-required (Debian family); otherwise unknown, not False.
+    shortcut: the RHEL family needs `needs-restarting -r`, a slow dnf call that does not exist in the container."""
+    if "debian" not in {os_release.get("ID", ""), *os_release.get("ID_LIKE", "").split()}:
+        return None
+    return (agent_config.HOST_ROOT / "run/reboot-required").exists()
+
+
 def _host_hostname() -> str:
     """The HOST's name.  Inside a container socket.gethostname() is the container id, so prefer /etc/hostname."""
     for path in (agent_config.HOST_ROOT / "etc/hostname", Path("/etc/hostname")):
@@ -250,6 +276,7 @@ def collect_system() -> dict[str, Any]:
     logical = len(cpu["cores"]) if cpu and cpu["cores"] else (psutil.cpu_count(logical=True) or None)
     physical = psutil.cpu_count(logical=False) or logical
 
+    os_release = _read_os_release()
     data = {
         "cpu_count": physical,
         "cpu_logical_count": logical,
@@ -289,6 +316,8 @@ def collect_system() -> dict[str, Any]:
         "temperatures": _temperatures(),
         "batteries": _batteries(),
         "vmstat": vmstat,
-        "os_release": _read_os_release(),
+        "os_release": os_release,
+        "package_manager": _package_manager(os_release),
+        "reboot_required": _reboot_required(os_release),
     }
     return _status_data(data, "available" if cpu else "partial")
