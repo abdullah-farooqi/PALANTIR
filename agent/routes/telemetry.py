@@ -14,7 +14,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 
 import agent_config
 from auth import _guard
-from canonical import COLLECTORS, _CANONICAL_CACHE, _CANONICAL_LOCK, _canonical_collect, _canonical_envelope, _ensure_category_task
+from canonical import COLLECTORS, PLATFORM, _CANONICAL_CACHE, _CANONICAL_LOCK, _canonical_collect, _canonical_envelope, _ensure_category_task
 from capabilities import discover_capabilities
 from collectors.logs import collect_logs, journal_dirs
 from collectors.system import _cpu_model, _host_hostname, _host_machine_id, _read_os_release, _virtualization
@@ -35,7 +35,7 @@ def healthz() -> dict[str, str]:
 def info(x_palantir_agent_token: str | None = Header(default=None)) -> dict[str, Any]:
     _guard(x_palantir_agent_token)
     return {
-        "name": "PALANTIR Linux Host Collector",
+        "name": PLATFORM.title,
         "version": agent_config.APP_VERSION,
         "hostname": _host_hostname(),
         "machine_id": _host_machine_id(),
@@ -116,7 +116,7 @@ def canonical_capabilities(x_palantir_agent_token: str | None = Header(default=N
             "name": name,
             "status": details.get("status", "unavailable"),
             "reason": details.get("reason"),
-            "source": details.get("source", "linux-host-collector"),
+            "source": details.get("source", PLATFORM.source),
             "details": details,
         })
         nested = details.get("sources")

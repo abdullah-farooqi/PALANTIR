@@ -11,27 +11,15 @@ from typing import Any
 import psutil
 
 import agent_config
-from collectors.connections import collect_connections
-from collectors.containers import collect_containers
-from collectors.network import collect_network
-from collectors.processes import collect_processes
-from collectors.services import collect_services
-from collectors.storage import collect_storage
-from collectors.system import collect_system
-from collectors.vms import collect_vms
+import platforms
 from common import _iso_z, _read_first_line
 
 
-COLLECTORS = {
-    "system": collect_system,
-    "storage": collect_storage,
-    "network": collect_network,
-    "services": collect_services,
-    "processes": collect_processes,
-    "connections": collect_connections,
-    "containers": collect_containers,
-    "vms": collect_vms,
-}
+PLATFORM = platforms.select()
+
+
+# A plain dict that tests may edit; each platform selection gets its own copy.
+COLLECTORS = PLATFORM.collectors
 
 
 # Canonical reads use independent category caches. A slow optional source cannot delay or

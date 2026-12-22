@@ -21,6 +21,7 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY *.py ./
 COPY collectors/ collectors/
+COPY platforms/ platforms/
 COPY routes/ routes/
 
 # Final stage: the runtime filesystem as ONE layer, so what was deleted above is really gone from the image.
