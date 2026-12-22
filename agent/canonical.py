@@ -36,6 +36,13 @@ _CANONICAL_LOCK = threading.RLock()
 _CANONICAL_CACHE: dict[str, dict[str, Any]] = {}
 
 
+def _refresh_interval(entry: dict[str, Any]) -> float:
+    """Seconds to wait before asking this category again: the normal refresh, doubled for each miss in a row."""
+    normal = agent_config.CATEGORY_REFRESH_SECONDS
+    ceiling = max(normal, agent_config.CATEGORY_BACKOFF_MAX_SECONDS)
+    return min(normal * 2 ** min(entry.get("misses", 0), 16), ceiling)
+
+
 def _category_task(category: str) -> None:
     entry = _CANONICAL_CACHE[category]
     try:
@@ -59,12 +66,16 @@ def _category_task(category: str) -> None:
                 entry["state"] = state
                 entry["last_success"] = entry["last_attempt"]
                 entry["failure_reason"] = None
+                entry["misses"] = 0
+            else:
+                entry["misses"] = entry.get("misses", 0) + 1
             entry["future"] = None
     except Exception as exc:
         with _CANONICAL_LOCK:
             entry["last_attempt"] = time.monotonic()
             entry["failure_state"] = "unavailable"
             entry["failure_reason"] = f"{type(exc).__name__}: {exc}"[:300]
+            entry["misses"] = entry.get("misses", 0) + 1
             entry["future"] = None
 
 
@@ -74,11 +85,11 @@ def _ensure_category_task(category: str):
         entry = _CANONICAL_CACHE.setdefault(category, {
             "data": None, "state": "unavailable", "failure_state": "unavailable",
             "failure_reason": "No collection attempt has completed.", "last_attempt": None,
-            "last_success": None, "future": None,
+            "last_success": None, "future": None, "misses": 0,
         })
         future = entry.get("future")
         recently_attempted = entry["last_attempt"] is not None and (
-            now - entry["last_attempt"] < agent_config.CATEGORY_REFRESH_SECONDS
+            now - entry["last_attempt"] < _refresh_interval(entry)
         )
         if future is not None and not future.done():
             return future
@@ -224,7 +235,7 @@ def _canonical_envelope(category: str, override_reason: str | None = None) -> di
         "status": {
             "state": state,
             "reason": reason,
-            "source": "linux-host-collector",
+            "source": PLATFORM.source,
             "last_success": _iso_z(last_success),
             "last_attempt": _iso_z(last_attempt),
         },
