@@ -7,11 +7,11 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from collectors import init_systems
 from collectors.containers import _discover_k8s_endpoint
 from collectors.logs import journal_dirs
 from collectors.network import _firewall_state
 from collectors.vms import _qemu_processes
-from common import _read_first_line
 from routes.capture import _PCAP_MANAGER
 from samplers import _CPU_SAMPLER
 import agent_config
@@ -40,12 +40,11 @@ def discover_capabilities() -> dict[str, Any]:
 
 def _probe_host() -> dict[str, Any]:
     capabilities = {name: {"status": "available", "source": "linux host collector"} for name in agent_config.CATEGORIES}
-    init_name = _read_first_line(agent_config.HOST_PROC / "1/comm", 128).strip()
-    systemd_present = init_name in {"systemd", "systemd-shutdown"}
+    manager = init_systems.detect_manager()
     capabilities["services"] = {
-        "status": "available" if systemd_present else "unsupported",
-        "source": "systemd",
-        "reason": None if systemd_present else "The host is not running systemd.",
+        "status": {"systemd": "available", "openrc": "available", "runit": "available", "sysv": "partial"}.get(manager, "unsupported"),
+        "source": manager,
+        "reason": init_systems.UNSUPPORTED_REASON if manager == "none" else None,
     }
     journal_available = bool(shutil.which("journalctl") and journal_dirs())
     app_logs_available = any(glob.glob(pattern, recursive=True) for pattern in agent_config.APP_LOG_GLOBS)
