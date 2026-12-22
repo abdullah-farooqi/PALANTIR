@@ -14,6 +14,9 @@ AZURE_TAG = "7783-7084-3265-9085-8269-3286-77"
 # DMI labels as the hypervisors really write them. [I] taken from public documentation, not from a live instance.
 DMI = {
     "aws-nitro": {"sys_vendor": "Amazon EC2", "product_name": "m5.large", "bios_vendor": "Amazon EC2"},
+    # Measured on a real Amazon Linux 2023 t3.micro (2026-12-22): type and instance id sit in the labels.
+    "aws-nitro-real": {"sys_vendor": "Amazon EC2", "product_name": "t3.micro", "bios_vendor": "Amazon EC2",
+                       "board_asset_tag": "i-038574e8797ac9456", "chassis_asset_tag": "Amazon EC2"},
     "aws-xen": {"sys_vendor": "Xen", "bios_vendor": "Xen", "product_version": "4.11.amazon"},
     "gcp": {"sys_vendor": "Google", "product_name": "Google Compute Engine"},
     "azure": {"sys_vendor": "Microsoft Corporation", "product_name": "Virtual Machine", "chassis_asset_tag": AZURE_TAG},
@@ -247,3 +250,87 @@ def test_the_system_category_carries_the_cloud_block(tmp_path):
 
     assert data["cloud"]["provider"] == "gcp"
     assert data["cloud"]["metadata_status"] == "pending"
+
+
+def test_a_successful_read_says_it_came_from_the_metadata_service(tmp_path):
+    _write_dmi(tmp_path, DMI["aws-nitro"])
+
+    identity.refresh(client=Metadata(_aws).client())
+
+    assert identity.snapshot()["metadata_source"] == "metadata_service"
+
+
+@pytest.mark.parametrize("failure", [
+    lambda request: httpx.Response(403, text="refused"),
+    lambda request: httpx.Response(405, text="no"),
+    lambda request: (_ for _ in ()).throw(httpx.ReadTimeout("token answer lost")),  # a hop limit of 1 drops the token reply
+])
+def test_aws_reads_without_a_token_when_the_token_request_fails_in_a_way_that_leaves_the_service_reachable(tmp_path, failure):
+    _write_dmi(tmp_path, DMI["aws-nitro"])
+
+    def handler(request):
+        if request.method == "PUT":
+            return failure(request)
+        assert "x-aws-ec2-metadata-token" not in request.headers
+        return httpx.Response(200, json={"instanceId": "i-0abc", "instanceType": "m5.large", "region": "eu-west-1",
+                                         "availabilityZone": "eu-west-1b", "accountId": "123456789012"})
+
+    service = Metadata(handler)
+    identity.refresh(client=service.client())
+
+    cloud = identity.snapshot()
+    assert cloud["metadata_status"] == "available" and cloud["metadata"]["region"] == "eu-west-1"
+    assert [(method, path) for method, _host, path, _headers in service.seen] == [
+        ("PUT", "/latest/api/token"), ("GET", "/latest/dynamic/instance-identity/document"),
+    ]
+
+
+def test_a_service_that_cannot_be_connected_to_is_not_asked_a_second_time(tmp_path):
+    _write_dmi(tmp_path, DMI["aws-nitro-real"])
+    attempts = []
+
+    def blocked(request):
+        attempts.append(request.method)
+        raise httpx.ConnectTimeout("dropped by a firewall")
+
+    identity.refresh(client=Metadata(blocked).client())
+
+    assert attempts == ["PUT"]
+    assert identity.snapshot()["metadata_status"] == "unreachable"
+
+
+def test_with_the_service_blocked_aws_still_reports_type_and_id_from_the_hardware_labels(tmp_path):
+    _write_dmi(tmp_path, DMI["aws-nitro-real"])
+
+    identity.refresh(client=Metadata(lambda request: (_ for _ in ()).throw(httpx.ConnectTimeout("blocked"))).client())
+
+    cloud = identity.snapshot()
+    assert cloud["metadata_status"] == "unreachable"
+    assert cloud["metadata_source"] == "dmi_labels"
+    assert cloud["metadata"] == {"instance_id": "i-038574e8797ac9456", "instance_type": "t3.micro", "region": None, "zone": None}
+
+
+def test_a_label_that_does_not_look_like_an_instance_id_or_type_is_not_reported(tmp_path):
+    _write_dmi(tmp_path, {**DMI["aws-nitro-real"], "board_asset_tag": "not an id; rm -rf", "product_name": "weird name"})
+
+    identity.refresh(client=Metadata(lambda request: httpx.Response(503)).client())
+
+    assert identity.snapshot()["metadata"] is None
+
+
+def test_old_xen_instances_have_no_such_labels_so_nothing_is_invented(tmp_path):
+    _write_dmi(tmp_path, {**DMI["aws-xen"], "product_name": "HVM domU"})
+
+    identity.refresh(client=Metadata(lambda request: httpx.Response(503)).client())
+
+    assert identity.snapshot()["metadata"] is None
+
+
+def test_an_earlier_answer_from_the_service_beats_the_labels(tmp_path):
+    _write_dmi(tmp_path, DMI["aws-nitro-real"])
+    identity.refresh(client=Metadata(_aws).client())  # region and zone known
+
+    identity.refresh(client=Metadata(lambda request: httpx.Response(503)).client())
+
+    cloud = identity.snapshot()
+    assert cloud["metadata_source"] == "metadata_service" and cloud["metadata"]["region"] == "eu-west-1"
