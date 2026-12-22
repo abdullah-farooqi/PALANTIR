@@ -55,20 +55,61 @@ def _syslog_time(text: str, now: float) -> float:
 # pino and bunyan number their levels in tens; syslog uses 0-7.
 _NUMERIC_LEVELS = {10: "debug", 20: "debug", 30: "info", 40: "warning", 50: "error", 60: "critical"}
 
+_CRI_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\S+)\s+(stdout|stderr)\s+([FP])\s(.*)$", re.DOTALL)
+_AUDIT_STAMP = re.compile(r"\bmsg=audit\((\d+(?:\.\d+)?):\d+\)")
+
+
+def _container_service(path: str) -> str | None:
+    """The container a log line belongs to: the id prefix for Docker, the container name for a Kubernetes pod log."""
+    log = Path(path)
+    if log.name.endswith("-json.log"):
+        return log.name[: -len("-json.log")][:12]
+    if log.parent.parent.parent.name == "pods":  # pods/<namespace>_<pod>_<uid>/<container>/<n>.log
+        return log.parent.name
+    return None
+
+
+def _short_time(stamp: Any) -> Any:
+    """Container runtimes write nanoseconds; older Pythons parse at most microseconds."""
+    return re.sub(r"(\.\d{6})\d+", r"\1", stamp) if isinstance(stamp, str) else stamp
+
+
+def _unwrap_docker_json(data: dict[str, Any], path: str) -> dict[str, Any]:
+    if isinstance(data.get("log"), str) and "stream" in data:  # Docker json-file: {"log": ..., "stream": ..., "time": ...}
+        return {"message": data["log"].rstrip("\r\n"), "timestamp": _short_time(data.get("time")),
+                "stream": data["stream"], "service": _container_service(path)}
+    return data
+
+
+def _cri_line(raw: str, path: str) -> dict[str, Any]:
+    match = _CRI_LINE.match(raw)  # containerd / CRI-O: "<time> <stdout|stderr> <F|P> <message>"
+    if not match:
+        return {}
+    stamp, stream, _partial, message = match.groups()
+    return {"message": message, "timestamp": _short_time(stamp), "stream": stream, "service": _container_service(path)}
+
+
+def _audit_line(raw: str) -> dict[str, Any]:
+    match = _AUDIT_STAMP.search(raw)  # auditd: "type=... msg=audit(<epoch>.<ms>:<serial>): ..."
+    return {"message": raw, "service": "auditd", "timestamp": float(match.group(1))} if match else {}
+
 
 def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool = True) -> dict[str, Any]:
     data: dict[str, Any] = {}
     now = time.time()
-    syslog_match = re.match(r"^(?:<(\d+)>)?([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?)\s+\S+\s+([A-Za-z0-9_.-]+)(?:\[(\d+)\])?:\s*(.*)$", raw)
+    syslog_match = re.match(r"^(?:<(\d+)>)?([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?)\s+\S+\s+(?:[a-z0-9]+\.(emerg|alert|crit|err|warn|notice|info|debug)\s+)?([A-Za-z0-9_.-]+)(?:\[(\d+)\])?:\s*(.*)$", raw)
     try:
         candidate = json.loads(raw)
         if isinstance(candidate, dict):
             data = candidate
     except json.JSONDecodeError:
         pass
+    data = _unwrap_docker_json(data, path) if data else (_cri_line(raw, path) or _audit_line(raw))
     if syslog_match and not data:
-        priority_value, timestamp_text, service_text, pid_text, message_text = syslog_match.groups()
+        priority_value, timestamp_text, busybox_level, service_text, pid_text, message_text = syslog_match.groups()
         data = {"message": message_text, "service": service_text, "pid": pid_text}
+        if busybox_level:  # busybox syslog: "host facility.level program: message"
+            data["severity"] = {"emerg": "emergency", "crit": "critical"}.get(busybox_level, busybox_level)
         if priority_value is not None:
             data["priority"] = int(priority_value) % 8
         try:
@@ -133,10 +174,29 @@ def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool =
 _SEVERITY_PRIORITY = {"emergency": 0, "alert": 1, "critical": 2, "error": 3, "warning": 4, "notice": 5, "info": 6, "debug": 7}
 
 
+def _container_log_patterns() -> list[str]:
+    return [f"{agent_config.HOST_ROOT}/var/lib/docker/containers/*/*-json.log"] if agent_config.CONTAINER_LOGS_ENABLED else []
+
+
 def _log_roots() -> list[Path]:
-    """The fixed leading folder of each allowlisted pattern."""
-    return [Path(os.path.realpath(Path(*itertools.takewhile(lambda part: not set("*?[") & set(part), Path(pattern).parts[:-1]))))
-            for pattern in agent_config.APP_LOG_GLOBS]
+    """The fixed leading folder of each allowlisted pattern, and of the classic syslog files."""
+    patterns = [*agent_config.APP_LOG_GLOBS, *_container_log_patterns()]
+    roots = [Path(os.path.realpath(Path(*itertools.takewhile(lambda part: not set("*?[") & set(part), Path(pattern).parts[:-1]))))
+             for pattern in patterns]
+    if agent_config.SYSLOG_FILE_NAMES:
+        roots.append(Path(os.path.realpath(agent_config.HOST_LOG)))
+    return roots
+
+
+def _log_file_names(journal_active: bool) -> list[str]:
+    """Files to read, each once under its real path (a link and its target are one log). The classic syslog
+    files are left out while a journal is read: they hold the same lines."""
+    names = {name for pattern in [*agent_config.APP_LOG_GLOBS, *_container_log_patterns()]
+             for name in glob.glob(pattern, recursive=True)}
+    if not journal_active:
+        names.update(str(agent_config.HOST_LOG / name) for name in agent_config.SYSLOG_FILE_NAMES
+                     if (agent_config.HOST_LOG / name).exists())
+    return sorted({os.path.realpath(name) for name in names})
 
 
 def _open_log(path: Path):
@@ -191,13 +251,14 @@ def _rotated_copy(path: Path, inode: int) -> Path | None:
     return None
 
 
-def _collect_application_logs(limit: int, redact: bool = True, room: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+def _collect_application_logs(limit: int, redact: bool = True, room: int | None = None,
+                              journal_active: bool = False) -> tuple[list[dict[str, Any]], bool]:
     """New lines of the allowlisted files, and whether lines remain beyond `limit`."""
     events: list[dict[str, Any]] = []
     more = False
     room = REPLY_BUDGET_BYTES if room is None else room
     with _LOG_STATE_LOCK:
-        for name in sorted({name for pattern in agent_config.APP_LOG_GLOBS for name in glob.glob(pattern, recursive=True)}):
+        for name in _log_file_names(journal_active):
             if len(events) >= limit:
                 more = True
                 break
@@ -339,7 +400,7 @@ def collect_logs(since: float, limit: int, redact: bool = True) -> dict[str, Any
             status = "permission_denied"
     # Files are read only once the journal has caught up: their newer lines would move the server's
     # "newest line" past journal lines it has not received yet.
-    file_events, file_more = ([], False) if journal_more else _collect_application_logs(limit - len(events), redact=redact, room=room)
+    file_events, file_more = ([], False) if journal_more else _collect_application_logs(limit - len(events), redact=redact, room=room, journal_active=bool(journalctl and files))
     events.extend(file_events)
     if file_events and status != "available":
         status = "available"

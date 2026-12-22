@@ -44,6 +44,16 @@ LOG_LIMIT_MAX = int(os.getenv("LOG_LIMIT_MAX", "5000"))
 APP_LOG_GLOBS = [item for item in os.getenv("APP_LOG_GLOBS", f"{HOST_LOG}/**/*.log").split(",") if item]
 
 
+# The classic syslog files, read only where no journal carries the same lines (Alpine, minimal and older hosts).
+# Names under HOST_LOG; set to an empty value to read none.
+SYSLOG_FILE_NAMES = [item for item in os.getenv("SYSLOG_FILE_NAMES", "messages,syslog,secure,cron,maillog").split(",") if item]
+
+
+# Docker's json-file logs (var/lib/docker/containers/*/*-json.log). Off by default: container output is noisy and
+# may hold data the host's own logs do not. Kubernetes pod logs under HOST_LOG/pods need no switch.
+CONTAINER_LOGS_ENABLED = os.getenv("CONTAINER_LOGS_ENABLED", "0") == "1"
+
+
 def _first_socket(candidates: list[str], default: str) -> Path:
     """First candidate that is a live unix socket (blank candidates are skipped), else `default`."""
     for candidate in candidates:
