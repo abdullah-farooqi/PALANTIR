@@ -80,3 +80,5 @@ Not yet measured: IPv6-only metadata (`fd00:ec2::254`), Ubuntu and Debian on AWS
 | Alpine 3.25 (OpenRC) | 25 services read from `/run/openrc`, a stopped service shows as stopped; `package_manager` = `apk`, `reboot_required` = unknown |
 
 Not measured on a real host: runit and SysV init (fixtures only), the cgroup-based per-container fallback (not built).
+
+> The Rocky 9.9 and Alpine 3.25 test VMs and their ISOs were deleted on 2026-12-22 at the user's request. To reproduce these results, rebuild them as described under "Reproduce" above.
