@@ -522,7 +522,7 @@ PALANTIR/
 │   ├── Automatic-Host-Setup.sh                 # One-click Target Host deployment
 │   ├── Automatic-Build-And-Push-Docker-Image.sh # Automated Docker build & push
 │   ├── Automatic-VM-Setup-For-NAT.sh           # Port forwarding for VMs behind NAT
-│   ├── Install-Collector-Service.sh            # Native systemd collector (needs root)
+│   ├── Install-Collector-Service.sh            # Native collector: systemd, OpenRC or runit (needs root)
 │   └── tests/              # Installer tests with every tool stubbed
 ├── sql/
 │   ├── init.sql            # PostgreSQL schema, indexes & time partitions
