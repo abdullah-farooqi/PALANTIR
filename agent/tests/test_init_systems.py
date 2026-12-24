@@ -17,6 +17,7 @@ def host(tmp_path, monkeypatch):
     (tmp_path / "proc/1").mkdir(parents=True)
     monkeypatch.setattr(agent_config, "HOST_ROOT", tmp_path)
     monkeypatch.setattr(agent_config, "HOST_PROC", tmp_path / "proc")
+    monkeypatch.setattr(init_systems, "_sysv_cache", None)  # each test runs the command afresh
     return tmp_path
 
 
@@ -40,6 +41,39 @@ def _runit(host: Path, services_dir: str = "etc/service", **states: str) -> None
         supervise.mkdir(parents=True)
         (supervise / "stat").write_text(stat + "\n")
         (supervise / "pid").write_text("4242\n" if stat == "run" else "")
+
+
+def _void_runit(host: Path, name: str, stat: str) -> None:
+    """Void Linux: /etc/service/<name> -> /etc/sv/<name>, whose supervise -> /run/runit/supervise.<name>, all absolute links.
+    Seen through a /host mount, none of those targets exist on the container's own filesystem."""
+    state = host / "run/runit" / f"supervise.{name}"
+    state.mkdir(parents=True)
+    (state / "stat").write_text(stat + "\n")
+    definition = host / "etc/sv" / name
+    definition.mkdir(parents=True)
+    (definition / "supervise").symlink_to(f"/run/runit/supervise.{name}")
+    (host / "etc/service").mkdir(parents=True, exist_ok=True)
+    (host / "etc/service" / name).symlink_to(f"/etc/sv/{name}")
+
+
+def test_runit_is_found_when_the_service_folder_is_itself_an_absolute_link(host):
+    _pid1(host, "runit")
+    _void_runit(host, "sshd", "run")
+    _void_runit(host, "cron", "down")
+
+    assert init_systems.detect_manager() == "runit"
+    rows = {row["unit"]: row for row in init_systems.list_runit()}
+    assert rows["sshd"]["active"] == "active" and rows["cron"]["active"] == "inactive"
+
+
+def test_a_relative_link_cannot_lead_outside_the_host_folder(host, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "stat").write_text("run\n")
+    folder = host / "etc/service/evil"
+    folder.mkdir(parents=True)
+    (folder / "supervise").symlink_to(Path("../" * 12) / str(outside).lstrip("/"))  # climbs out of the host folder
+
+    assert init_systems.list_runit() == []
 
 
 def test_systemd_is_recognised_by_the_name_of_pid_1(host):
@@ -165,6 +199,43 @@ def test_collect_services_on_a_host_with_no_manager_says_why(host):
     assert result["data"]["manager"] == "none"
     assert result["data"]["services"] == []
     assert "no supported service manager" in result["data"]["reason"].lower()
+
+
+def test_sysv_status_runs_every_init_script_so_it_is_asked_once_a_minute(host, monkeypatch):
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(args[0])
+        return subprocess.CompletedProcess(args[0], 0, " [ + ]  cron\n", "")
+
+    clock = [500.0]
+    monkeypatch.setattr(init_systems.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(init_systems.shutil, "which", lambda name: "/usr/sbin/service")
+    monkeypatch.setattr(init_systems.subprocess, "run", run)
+
+    init_systems.list_services("sysv")
+    clock[0] += 30
+    rows, _status, _reason = init_systems.list_services("sysv")
+    clock[0] += 31
+    init_systems.list_services("sysv")
+
+    assert len(calls) == 2 and rows[0]["unit"] == "cron"
+
+
+def test_a_failed_sysv_run_is_not_cached_as_an_answer(host, monkeypatch):
+    attempts = []
+
+    def run(*args, **kwargs):
+        attempts.append(1)
+        raise subprocess.TimeoutExpired(args[0], 5)
+
+    monkeypatch.setattr(init_systems.shutil, "which", lambda name: "/usr/sbin/service")
+    monkeypatch.setattr(init_systems.subprocess, "run", run)
+
+    assert init_systems.list_services("sysv")[1] == "unavailable"
+    init_systems.list_services("sysv")
+
+    assert len(attempts) == 2  # a timeout is retried at the next refresh, not remembered for a minute
 
 
 def test_collect_services_on_sysv_is_partial(host, monkeypatch):

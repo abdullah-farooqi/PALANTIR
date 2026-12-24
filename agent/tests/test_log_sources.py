@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,28 @@ def test_classic_syslog_files_are_read_when_the_host_has_no_journal(host):
     events = _poll(journal_active=False)
 
     assert {(event["source"], event["service"]) for event in events} == {("messages", "chronyd"), ("secure", "sshd")}
+
+
+def test_a_journal_that_cannot_be_read_does_not_hide_the_classic_files(host, monkeypatch):
+    # journalctl is installed and a journal file exists, but reading it fails (permission, damage): the files are all there is.
+    journal_dir = host / "var/log/journal"
+    journal_dir.mkdir()
+    (journal_dir / "system.journal").write_bytes(b"")
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("journal not readable")
+
+    monkeypatch.setattr(logs_collector.shutil, "which", lambda _name: "/usr/bin/journalctl")
+    monkeypatch.setattr(logs_collector, "journal_dirs", lambda: [journal_dir])
+    monkeypatch.setattr(logs_collector, "_read_journals", refuse)
+    syslog = host / "var/log/syslog"
+    _append(syslog, "Dec 22 10:00:00 host app: old line")
+    logs_collector.collect_logs(0.0, 100)  # the first sight of a file starts at its end
+
+    _append(syslog, "Dec 22 10:00:05 host app: new line")
+    result = logs_collector.collect_logs(0.0, 100)
+
+    assert [event["message"] for event in result["data"]["events"]] == ["new line"]
 
 
 def test_they_are_skipped_when_the_journal_already_carries_the_same_lines(host):
@@ -121,6 +144,36 @@ def test_a_kubernetes_cri_line_gives_the_message_and_the_container_name():
     assert event["message"] == "upstream timed out"
     assert event["service"] == "nginx"
     assert event["timestamp"].startswith("2026-12-22T10:00:00.123456")
+
+
+def _parse_within(seconds, raw, path):
+    """Run the parser on a side thread: the bug under test is a loop that never ends, and that must fail, not hang."""
+    import threading
+
+    result: list = []
+    worker = threading.Thread(target=lambda: result.append(logs_collector._parse_file_log(raw, path, 1, 0)), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert not worker.is_alive(), "the parser did not return"
+    return result[0]
+
+
+def test_a_huge_number_in_a_log_line_cannot_hang_the_reader():
+    # Any local user can write a line like this with `logger`; a number too big for a float became infinity,
+    # and the loop that scales milliseconds down to seconds never ended.
+    huge = "9" * 400
+    for raw, path in (
+        (f"type=USER msg=audit({huge}:1): x", "/var/log/audit/audit.log"),
+        (f"Dec 22 10:00:00 host app: msg=audit({huge}.5:1) hello", "/var/log/messages"),
+        ('{"time": 1e999, "message": "x"}', "/var/log/app.log"),
+    ):
+        event = _parse_within(5, raw, path)
+        assert event["timestamp_epoch"] <= time.time() + 1, raw
+
+
+def test_a_huge_audit_number_is_not_taken_as_a_time():
+    event = _parse_within(5, f"type=USER msg=audit({'9' * 400}:1): x", "/var/log/audit/audit.log")
+    assert abs(event["timestamp_epoch"] - time.time()) < 5  # read time, not a made-up one
 
 
 def test_an_audit_line_takes_its_time_from_the_audit_stamp():

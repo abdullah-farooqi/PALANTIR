@@ -29,18 +29,21 @@ if [ -z "$TOKEN" ] && [ -n "${PALANTIR_AGENT_TOKEN_FILE:-}" ]; then
 fi
 # These go into a file that systemd reads as root: one line each, and the token in the form the master accepts.
 [ -z "$TOKEN" ] || [[ "$TOKEN" =~ ^[A-Za-z0-9._-]{32,}$ ]] || fail "PALANTIR_AGENT_TOKEN must be at least 32 characters (letters, digits, . _ -)"
+# OpenRC and runit run that file as shell on every start, so a value may not hold a character the shell acts on.
 for url in "$MASTER_URL" "$ADVERTISE_URL"; do
-  [ -z "$url" ] || [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || fail "a master or advertise address must be one line starting with http:// or https://"
+  [ -z "$url" ] || [[ "$url" =~ ^https?://[A-Za-z0-9._~:/@%+=,-]+$ ]] || fail "a master or advertise address must start with http:// or https:// and use only letters, digits and . _ ~ : / @ % + = , -"
 done
-[[ "$MASTER_CA" =~ ^[^[:space:]]*$ ]] || fail "PALANTIR_MASTER_CA must be one path without spaces"
+[[ "$MASTER_CA" =~ ^[A-Za-z0-9._/-]*$ ]] || fail "PALANTIR_MASTER_CA must be a path of letters, digits and . _ / -"
+[[ "${PCAP_ENABLED:-1}" =~ ^[01]$ ]] || fail "PCAP_ENABLED must be 0 or 1"
+[[ "${PCAP_SNAPLEN:-262144}" =~ ^[0-9]{1,7}$ ]] || fail "PCAP_SNAPLEN must be a number"
+case "${PCAP_FILTER_EXCLUDE:-}" in  # it is written inside double quotes, where these four would still act
+  *[\$\`\"\\]* | *$'\n'*) fail 'PCAP_FILTER_EXCLUDE may not contain $ ` " \ or a line break' ;;
+esac
 # What to type to install Python, venv and tcpdump here, read from os-release; nothing when the distro is not one we know.
 OS_RELEASE_FILE="${PALANTIR_OS_RELEASE:-/etc/os-release}"
-os_release_value() {  # ID, ID_LIKE or VERSION_ID, read in a subshell so the file cannot change this script's variables
-  (
-    # shellcheck source=/dev/null
-    [ -r "$OS_RELEASE_FILE" ] && . "$OS_RELEASE_FILE" >/dev/null 2>&1
-    case "$1" in ID) echo "${ID:-}" ;; ID_LIKE) echo "${ID_LIKE:-}" ;; VERSION_ID) echo "${VERSION_ID:-}" ;; esac
-  )
+os_release_value() {  # ID, ID_LIKE or VERSION_ID, read as text: this script runs as root and never runs the file
+  [ -r "$OS_RELEASE_FILE" ] || return 0
+  sed -n "s/^$1=//p" "$OS_RELEASE_FILE" | head -n 1 | tr -d "\"'"
 }
 install_hint() {
   case " $(os_release_value ID) $(os_release_value ID_LIKE) " in
@@ -58,13 +61,15 @@ install_hint() {
 HINT="$(install_hint)"
 # The newest suitable Python wins: Rocky 9 and Amazon Linux 2023 ship python3 as 3.9 and offer python3.12 beside it.
 PYTHON=""
+NO_VENV=""  # the newest suitable Python that cannot make a venv, named in the refusal if none can
 for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
   if command -v "$candidate" >/dev/null && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
-    PYTHON="$candidate"; break
+    if "$candidate" -c 'import ensurepip, venv' 2>/dev/null; then PYTHON="$candidate"; break; fi
+    NO_VENV="${NO_VENV:-$candidate}"
   fi
 done
+[ -n "$PYTHON" ] || [ -z "$NO_VENV" ] || fail "$NO_VENV cannot make a venv: install python3-venv (apt) or python3-virtualenv first.${HINT:+ On this system: $HINT.}"
 [ -n "$PYTHON" ] || fail "Python 3.10 or newer is required (python3 here is: $(python3 -V 2>&1 || echo missing)).${HINT:+ On this system: $HINT.} Or use the Docker collector (scripts/Automatic-Host-Setup.sh) instead."
-"$PYTHON" -c 'import ensurepip, venv' 2>/dev/null || fail "$PYTHON cannot make a venv: install python3-venv (apt) or python3-virtualenv first.${HINT:+ On this system: $HINT.}"
 if ! command -v tcpdump >/dev/null; then
   TCPDUMP_WARNING="WARNING: tcpdump is not installed; packet capture will be unavailable."
   if [ -n "$HINT" ]; then read -r PKG_TOOL PKG_VERB _ <<< "$HINT"; TCPDUMP_WARNING="$TCPDUMP_WARNING Install it with: $PKG_TOOL $PKG_VERB tcpdump"; fi

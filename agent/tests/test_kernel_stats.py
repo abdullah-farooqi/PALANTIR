@@ -13,6 +13,7 @@ from collectors import kernel_stats
 def proc(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_config, "HOST_PROC", tmp_path)
     monkeypatch.setattr(agent_config, "HOST_ROOT", tmp_path / "root")
+    monkeypatch.setattr(kernel_stats, "_time_sync_cache", None)  # each test asks the host afresh
     return tmp_path
 
 
@@ -128,6 +129,29 @@ def test_sockstat_without_ipv6_still_reports_v4(proc):
 
 def test_sockstat_unsupported_when_missing(proc):
     assert kernel_stats.read_sockstat()["status"] == "unsupported"
+
+
+def test_time_sync_asks_the_host_once_a_minute_not_on_every_refresh(proc, monkeypatch):
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(args[0])
+        return subprocess.CompletedProcess(args[0], 0, "NTP=yes\nNTPSynchronized=yes\n", "")
+
+    clock = [1000.0]
+    monkeypatch.setattr(kernel_stats.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(kernel_stats.shutil, "which", lambda name: "/usr/bin/timedatectl")
+    monkeypatch.setattr(kernel_stats.subprocess, "run", run)
+
+    first = kernel_stats.read_time_sync()
+    clock[0] += 30
+    second = kernel_stats.read_time_sync()
+    clock[0] += 31
+    kernel_stats.read_time_sync()
+
+    assert len(calls) == 2 and first == second
+    first["synchronized"] = False  # a caller changing its copy must not change the cached answer
+    assert kernel_stats.read_time_sync()["synchronized"] is True
 
 
 def test_time_sync_from_timedatectl(proc, monkeypatch):

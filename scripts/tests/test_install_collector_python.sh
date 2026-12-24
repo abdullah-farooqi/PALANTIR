@@ -20,6 +20,7 @@ case "\$FAKE:\$(basename "\$0"):\$*" in
   old:*:*version_info*) exit 1 ;;
   olddefault:python3:*version_info*) exit 1 ;;
   novenv:*ensurepip*) exit 1 ;;
+  novenv313:python3.13:*ensurepip*) exit 1 ;;
 esac
 exec "$REAL_PYTHON" "\$@"
 STUB
@@ -40,6 +41,9 @@ check "a Python without venv is refused with the package to add" \
   '[ "$CODE" -ne 0 ] && grep -q "python3-venv" "$WORK/out" && ! grep -q "^+ install" "$WORK/out"'
 install_dry FAKE=good; CODE=$?
 check "a suitable Python goes ahead, the newest one first" '[ "$CODE" -eq 0 ] && grep -q "^+ python3.13 -m venv" "$WORK/out"'
+install_dry FAKE=novenv313; CODE=$?
+check "the newest Python has no venv module: the next one that does is used, not a refusal" \
+  '[ "$CODE" -eq 0 ] && grep -q "^+ python3.12 -m venv" "$WORK/out" && ! grep -q "^+ python3.13 -m venv" "$WORK/out"'
 install_dry FAKE=olddefault; CODE=$?
 check "an old default python3 is passed over for a newer one installed beside it" \
   '[ "$CODE" -eq 0 ] && grep -q "^+ python3.13 -m venv" "$WORK/out" && ! grep -q "^+ python3 -m venv" "$WORK/out"'

@@ -4,6 +4,7 @@ import functools
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -56,7 +57,7 @@ def _syslog_time(text: str, now: float) -> float:
 _NUMERIC_LEVELS = {10: "debug", 20: "debug", 30: "info", 40: "warning", 50: "error", 60: "critical"}
 
 _CRI_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\S+)\s+(stdout|stderr)\s+([FP])\s(.*)$", re.DOTALL)
-_AUDIT_STAMP = re.compile(r"\bmsg=audit\((\d+(?:\.\d+)?):\d+\)")
+_AUDIT_STAMP = re.compile(r"\bmsg=audit\((\d{1,11}(?:\.\d{1,6})?):\d+\)")  # bounded: a longer number is not an epoch
 
 
 def _container_service(path: str) -> str | None:
@@ -144,7 +145,7 @@ def _parse_file_log(raw: str, path: str, inode: int, offset: int, redact: bool =
         except ValueError:
             pass
     elif isinstance(timestamp_raw, (int, float)) and not isinstance(timestamp_raw, bool):
-        event_at = float(timestamp_raw)
+        event_at = float(timestamp_raw) if math.isfinite(timestamp_raw) else now  # inf would never scale down
         while event_at > 100_000_000_000:  # milliseconds, microseconds or nanoseconds down to seconds
             event_at /= 1000
     # The server asks for lines newer than the newest it holds: one future stamp would hide everything after it.
@@ -400,7 +401,7 @@ def collect_logs(since: float, limit: int, redact: bool = True) -> dict[str, Any
             status = "permission_denied"
     # Files are read only once the journal has caught up: their newer lines would move the server's
     # "newest line" past journal lines it has not received yet.
-    file_events, file_more = ([], False) if journal_more else _collect_application_logs(limit - len(events), redact=redact, room=room, journal_active=bool(journalctl and files))
+    file_events, file_more = ([], False) if journal_more else _collect_application_logs(limit - len(events), redact=redact, room=room, journal_active=status == "available")
     events.extend(file_events)
     if file_events and status != "available":
         status = "available"

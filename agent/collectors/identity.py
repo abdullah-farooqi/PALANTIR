@@ -76,11 +76,15 @@ def _request(client: httpx.Client, method: str, path: str, headers: dict[str, st
              params: dict[str, str] | None = None) -> httpx.Response:
     if (method, path) not in _ALLOWED:
         raise ValueError(f"{method} {path} is not an allowed metadata request")
-    response = client.request(method, f"{_METADATA_HOST}{path}", headers=headers, params=params)
-    response.raise_for_status()
-    if len(response.content) > _MAX_BODY_BYTES:
-        raise ValueError("metadata answer is too large")
-    return response
+    # Streamed, so a service that never stops sending is cut off at the limit instead of being read into memory.
+    with client.stream(method, f"{_METADATA_HOST}{path}", headers=headers, params=params) as response:
+        response.raise_for_status()
+        body = b""
+        for chunk in response.iter_bytes():
+            body += chunk
+            if len(body) > _MAX_BODY_BYTES:
+                raise ValueError("metadata answer is too large")
+        return httpx.Response(response.status_code, content=body)
 
 
 def _clean(value: Any) -> str | None:
@@ -184,7 +188,7 @@ def refresh(client: httpx.Client | None = None) -> None:
         try:
             block["metadata"] = _FETCHERS[block["provider"]](client)
             block.update(metadata_status="available", metadata_source="metadata_service", fetched_at=_now())
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, RecursionError) as exc:  # RecursionError: a deeply nested JSON body
             block.update(metadata_status="unreachable", metadata_error=f"{type(exc).__name__}: {exc}"[:200])
             _keep_best_known(block, previous, dmi)
         finally:
