@@ -124,21 +124,29 @@ _PACKAGE_MANAGERS = {
 
 def _package_manager(os_release: dict[str, str]) -> str | None:
     """The distro's package manager, from ID then each ID_LIKE family. Releases that predate dnf say yum."""
-    version = os_release.get("VERSION_ID", "")
-    if (os_release.get("ID") == "amzn" and version == "2") or (os_release.get("ID") in {"centos", "rhel"} and version.startswith(("6", "7"))):
+    distro = os_release.get("ID", "")
+    names = [distro, *os_release.get("ID_LIKE", "").split()]
+    major = os_release.get("VERSION_ID", "").split(".")[0]
+    old_red_hat_family = distro != "fedora" and bool({"rhel", "centos", "fedora"} & set(names)) and major in {"5", "6", "7"}
+    if old_red_hat_family or (distro == "amzn" and major in {"2", "2018"}):  # Amazon Linux 1 and 2 are yum too
         return "yum"
-    for name in [os_release.get("ID", ""), *os_release.get("ID_LIKE", "").split()]:
+    for name in names:
         if name in _PACKAGE_MANAGERS:
             return _PACKAGE_MANAGERS[name]
     return None
 
 
 def _reboot_required(os_release: dict[str, str]) -> bool | None:
-    """True or False only where the distro publishes /run/reboot-required (Debian family); otherwise unknown, not False.
+    """True or False only where the host publishes /run/reboot-required; otherwise unknown, not False.
+    That is the Debian family with update-notifier-common (Ubuntu has it; plain Debian often does not): without the
+    package a missing marker says nothing, so it is not read as "no reboot needed".
     shortcut: the RHEL family needs `needs-restarting -r`, a slow dnf call that does not exist in the container."""
     if "debian" not in {os_release.get("ID", ""), *os_release.get("ID_LIKE", "").split()}:
         return None
-    return (agent_config.HOST_ROOT / "run/reboot-required").exists()
+    root = agent_config.HOST_ROOT
+    if (root / "run/reboot-required").exists():
+        return True
+    return False if (root / "usr/share/update-notifier/notify-reboot-required").exists() else None
 
 
 def _host_hostname() -> str:

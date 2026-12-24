@@ -186,6 +186,43 @@ def test_credential_and_user_data_paths_are_refused_before_any_request_is_sent(m
     assert service.seen == []
 
 
+def test_an_answer_that_never_ends_is_cut_off_at_the_size_limit_not_read_to_the_end():
+    pulled = []
+
+    def endless():
+        for number in range(1000):
+            pulled.append(number)
+            yield b"x" * 8192
+
+    service = Metadata(lambda request: httpx.Response(200, content=endless()))
+
+    with pytest.raises(ValueError):
+        identity._request(service.client(), "GET", "/latest/dynamic/instance-identity/document")
+
+    assert len(pulled) <= identity._MAX_BODY_BYTES // 8192 + 2  # stopped near the limit, not at 8 MB
+
+
+def test_a_normal_answer_still_comes_back_whole():
+    service = Metadata(lambda request: httpx.Response(200, json={"region": "ap-southeast-2"}))
+
+    response = identity._request(service.client(), "GET", "/latest/dynamic/instance-identity/document")
+
+    assert response.json() == {"region": "ap-southeast-2"}
+
+
+def test_a_deeply_nested_answer_is_a_failed_read_not_an_unexpected_error(tmp_path):
+    _write_dmi(tmp_path, DMI["aws-nitro"])
+    nested = "[" * 30000 + "]" * 30000  # under the size limit, but deeper than Python will parse
+
+    def handler(request):
+        return httpx.Response(200, text="token-123") if request.method == "PUT" else httpx.Response(200, text=nested)
+
+    identity.refresh(client=Metadata(handler).client())  # must not raise
+
+    cloud = identity.snapshot()
+    assert cloud["provider"] == "aws" and cloud["metadata_status"] == "unreachable"
+
+
 def test_an_unreachable_service_is_reported_and_the_last_good_answer_is_kept(tmp_path):
     _write_dmi(tmp_path, DMI["aws-nitro"])
     identity.refresh(client=Metadata(_aws).client())

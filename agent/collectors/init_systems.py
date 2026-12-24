@@ -10,12 +10,14 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import agent_config
 from common import _read_first_line
 
 SERVICE_COMMAND_TIMEOUT_SECONDS = 5
+SYSV_CACHE_SECONDS = 60
 MAX_UNIT_NAME_LENGTH = 128
 _SYSTEMD_PID1_NAMES = {"systemd", "systemd-shutdown"}
 _RUNIT_DIRECTORIES = ("etc/service", "var/service")
@@ -39,12 +41,24 @@ def _row(unit: str, active: str, sub: str, description: str) -> dict[str, str]:
 
 def _follow(path: Path) -> Path:
     """Follow a link as the host would: an absolute target is re-rooted when the host is mounted under /host."""
+    root = agent_config.HOST_ROOT
     for _ in range(4):
         if not path.is_symlink():
             return path
-        target = Path(os.readlink(path))
-        path = agent_config.HOST_ROOT / str(target).lstrip("/") if target.is_absolute() else path.parent / target
+        try:
+            target = Path(os.readlink(path))
+        except OSError:  # swapped or removed while we looked
+            return root / "_unreadable_link_"
+        path = root / str(target).lstrip("/") if target.is_absolute() else Path(os.path.normpath(path.parent / target))
+        if not path.is_relative_to(root):  # a link that climbs out of the host folder is not followed
+            return root / "_link_outside_host_"
     return path
+
+
+def _supervise_dir(service: Path) -> Path:
+    """A runit service's supervise folder. The service folder is often a link itself (Void: /etc/service/x -> /etc/sv/x),
+    so it is resolved first, or the kernel would resolve it against this container's root instead of the host's."""
+    return _follow(_follow(service) / "supervise")
 
 
 def _entries(directory: Path) -> list[Path]:
@@ -59,7 +73,7 @@ def _runit_directories() -> list[Path]:
 
 
 def _runit_services() -> list[Path]:
-    return [entry for directory in _runit_directories() for entry in _entries(directory) if _follow(entry / "supervise").is_dir()]
+    return [entry for directory in _runit_directories() for entry in _entries(directory) if _supervise_dir(entry).is_dir()]
 
 
 def detect_manager() -> str:
@@ -99,7 +113,7 @@ def list_openrc() -> list[dict[str, str]]:
 def list_runit() -> list[dict[str, str]]:
     rows: dict[str, dict[str, str]] = {}
     for service in _runit_services():
-        stat = (_read_first_line(_follow(service / "supervise") / "stat", 32) or "").strip() or "unknown"
+        stat = (_read_first_line(_supervise_dir(service) / "stat", 32) or "").strip() or "unknown"
         rows.setdefault(service.name, _row(service.name, _RUNIT_ACTIVE.get(stat, "inactive"), stat, "runit service"))
     return list(rows.values())
 
@@ -114,16 +128,26 @@ def parse_sysv_status(output: str) -> list[dict[str, str]]:
     return rows
 
 
+_sysv_cache: tuple[float, list[dict[str, str]]] | None = None
+
+
 def _list_sysv() -> tuple[list[dict[str, str]], str]:
+    """`service --status-all` runs the status of every init script, as root: a good answer is kept for a minute."""
+    global _sysv_cache
+    now = time.monotonic()
+    if _sysv_cache is not None and now - _sysv_cache[0] < SYSV_CACHE_SECONDS:
+        return [dict(row) for row in _sysv_cache[1]], "partial"
     command = shutil.which("service")
     if not command:
         return [], "unavailable"
     try:
         result = subprocess.run([command, "--status-all"], capture_output=True, text=True, timeout=SERVICE_COMMAND_TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.TimeoutExpired):
-        return [], "unavailable"
+        return [], "unavailable"  # not cached: the next refresh tries again
     # Some versions print the status lines on stderr.
-    return parse_sysv_status(result.stdout + "\n" + result.stderr), "partial"
+    rows = parse_sysv_status(result.stdout + "\n" + result.stderr)
+    _sysv_cache = (now, rows)
+    return [dict(row) for row in rows], "partial"
 
 
 def list_services(manager: str) -> tuple[list[dict[str, str]], str, str | None]:

@@ -8,13 +8,15 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 import agent_config
 from common import _read_first_line
 
-COMMAND_TIMEOUT_SECONDS = 5
+COMMAND_TIMEOUT_SECONDS = 2  # under the 4 s a category may take, so one stuck command cannot make it stale
+TIME_SYNC_CACHE_SECONDS = 60
 _PRESSURE_RESOURCES = ("cpu", "memory", "io")
 _PRESSURE_FIELD = re.compile(r"(avg10|avg60|avg300|total)=([0-9.]+)")
 
@@ -106,7 +108,20 @@ def read_sockstat() -> dict[str, Any]:
     }
 
 
+_time_sync_cache: tuple[float, dict[str, Any]] | None = None
+
+
 def read_time_sync() -> dict[str, Any]:
+    """The clock state, asked of the host once a minute: it does not change faster, and a stuck timedated must not
+    slow every refresh of the system category."""
+    global _time_sync_cache
+    now = time.monotonic()
+    if _time_sync_cache is None or now - _time_sync_cache[0] >= TIME_SYNC_CACHE_SECONDS:
+        _time_sync_cache = (now, _read_time_sync())
+    return dict(_time_sync_cache[1])
+
+
+def _read_time_sync() -> dict[str, Any]:
     """Is the clock disciplined? Log timestamps from an unsynchronised host cannot be lined up with other hosts'."""
     tool = shutil.which("timedatectl")
     if tool:

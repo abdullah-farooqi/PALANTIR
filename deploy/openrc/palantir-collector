@@ -27,4 +27,5 @@ depend() {
 
 start_pre() {
 	checkpath --directory --mode 0700 /var/lib/palantir-agent
+	checkpath --file --mode 0600 /var/log/palantir-collector.log  # its prints can include addresses; the systemd and runit paths use umask 077
 }

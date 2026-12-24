@@ -23,6 +23,25 @@ check "a token the master would refuse is refused before anything is written" '[
 install_dry PALANTIR_AGENT_TOKEN="$GOOD" PALANTIR_MASTER_URL=$'http://192.0.2.10:8000\nLD_PRELOAD=/tmp/x.so'; CODE=$?
 check "a master URL with a line break cannot add environment lines" '[ "$CODE" -ne 0 ] && grep -q "ERROR" "$WORK/out"'
 
+# OpenRC and runit run this file as shell, as root, on every start: no value may carry a shell character.
+for bad in 'http://x;touch${IFS}/tmp/pwned' 'http://x|sh' 'http://x&y' 'http://x$(id)' 'http://x`id`' 'http://x"y' "http://x'y" 'http://x(y)' 'http://x\y'; do
+  install_dry PALANTIR_AGENT_TOKEN="$GOOD" PALANTIR_MASTER_URL="$bad"; CODE=$?
+  check "a master URL with a shell character is refused: $bad" '[ "$CODE" -ne 0 ] && grep -q "ERROR" "$WORK/out"'
+done
+install_dry PALANTIR_AGENT_TOKEN="$GOOD" PALANTIR_MASTER_URL=http://192.0.2.10:8000 PALANTIR_MASTER_CA='/etc/x;id'; CODE=$?
+check "a CA path with a shell character is refused" '[ "$CODE" -ne 0 ] && grep -q "ERROR" "$WORK/out"'
+install_dry PALANTIR_AGENT_TOKEN="$GOOD" PCAP_SNAPLEN='1;id'; CODE=$?
+check "a packet length that is not a number is refused" '[ "$CODE" -ne 0 ] && grep -q "ERROR" "$WORK/out"'
+install_dry PALANTIR_AGENT_TOKEN="$GOOD" PCAP_FILTER_EXCLUDE='port 1 $(id)'; CODE=$?
+check "a capture filter that would expand in the shell is refused" '[ "$CODE" -ne 0 ] && grep -q "ERROR" "$WORK/out"'
+install_dry PALANTIR_AGENT_TOKEN="$GOOD" PCAP_FILTER_EXCLUDE='port 22 or (host 10.0.0.1 and not port 80)' PALANTIR_MASTER_URL=https://master.example.com:8444/path-1_x.y; CODE=$?
+check "ordinary values still pass" '[ "$CODE" -eq 0 ]'
+
+# The os-release hook is read as text: a file given there is never run.
+printf 'ID=rocky\ntouch %s/ran-by-os-release\n' "$WORK" > "$WORK/evil-os-release"
+install_dry PALANTIR_AGENT_TOKEN="$GOOD" PALANTIR_OS_RELEASE="$WORK/evil-os-release"; CODE=$?
+check "the os-release file is not executed" '[ ! -e "$WORK/ran-by-os-release" ]'
+
 install_dry PALANTIR_AGENT_TOKEN="$GOOD" PALANTIR_MASTER_URL=192.0.2.10:8000; CODE=$?
 check "a master URL without http:// or https:// is refused (the heartbeat could never send)" '[ "$CODE" -ne 0 ] && grep -q "ERROR" "$WORK/out"'
 
