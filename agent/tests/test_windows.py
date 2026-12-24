@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent_config  # noqa: E402
+from routes import actions  # noqa: E402
 import canonical  # noqa: E402
 import capabilities  # noqa: E402
 import platforms  # noqa: E402
@@ -300,6 +301,11 @@ class _Service:
     def display_name(self):
         return self._display
 
+    def start_type(self):
+        if self._error:
+            raise self._error
+        return "automatic" if self._name == "Spooler" else "manual"
+
 
 def test_services_use_the_same_columns_as_systemd(monkeypatch, windows):
     monkeypatch.setattr(psutil, "win_service_iter", lambda: [
@@ -309,7 +315,10 @@ def test_services_use_the_same_columns_as_systemd(monkeypatch, windows):
     reply = table.collect_services()
     assert reply["status"] == "available" and reply["data"]["manager"] == "windows-scm"
     rows = {row["unit"]: row for row in reply["data"]["services"]}
-    assert rows["Dhcp"] == {"unit": "Dhcp", "load": "loaded", "active": "active", "sub": "running", "description": "DHCP Client"}
+    assert rows["Dhcp"] == {"unit": "Dhcp", "load": "loaded", "active": "active", "sub": "running", "description": "DHCP Client",
+                            "start": "manual"}
+    # Stopped but set to start by itself: the master needs both to tell that from a service nobody asked for.
+    assert rows["Spooler"]["start"] == "automatic" and rows["locked"]["start"] == "unknown"
     assert rows["Spooler"]["active"] == "inactive" and rows["x"]["active"] == "activating"
     assert rows["locked"]["active"] == "unknown" and rows["gone"]["active"] == "unknown"  # listed, not guessed
 
@@ -424,3 +433,26 @@ def test_protocol_counters_use_the_names_linux_uses_and_add_both_address_familie
 def test_a_protocol_table_that_cannot_be_read_is_left_out(monkeypatch, windows):
     monkeypatch.setattr(readers, "_statistics", lambda function, family: None)
     assert readers.protocol_counters() == {}
+
+
+@pytest.mark.parametrize("name", ["MemCompression", "Memory Compression", "Registry", "lsass.exe", "CSRSS.EXE"])
+def test_the_names_psutil_gives_for_critical_processes_are_refused(monkeypatch, windows, name):
+    monkeypatch.setattr(actions, "_own_ancestors", lambda: set())
+    monkeypatch.setattr(psutil, "Process", lambda pid: namedtuple("Fake", "name")(lambda: name))
+    assert actions._protected_process_reason(4321)
+
+
+def test_the_process_list_says_which_processes_are_protected(monkeypatch, windows):
+    Fake = namedtuple("Fake", "info")
+    found = [Fake({"pid": 4, "name": "System"}), Fake({"pid": 900007, "name": "MemCompression"}),
+             Fake({"pid": 900008, "name": "work.exe"}), Fake({"pid": 900009, "name": None})]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(found))
+    monkeypatch.setattr(processes, "_ppid_map", lambda: {})
+    rows = processes.collect_processes()["data"]["rows"]
+    assert {row["pid"]: row["protected"] for row in rows} == {4: True, 900007: True, 900008: False, 900009: True}
+
+
+def test_a_linux_process_row_has_no_protected_field(monkeypatch):
+    Fake = namedtuple("Fake", "info")
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter([Fake({"pid": 8, "name": "work"})]))
+    assert "protected" not in processes.collect_processes()["data"]["rows"][0]

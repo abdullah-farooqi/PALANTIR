@@ -14,6 +14,7 @@ import httpx
 from fastapi import APIRouter, Body, Header, HTTPException, Query
 
 import agent_config
+from collectors import windows
 from auth import _guard, _guard_actions
 from collectors.containers import _unix_request
 from common import _iso_z
@@ -25,10 +26,6 @@ router = APIRouter()
 _PROTECTED_NAMES = {"dockerd", "containerd", "containerd-shim", "podman"}
 _PROTECTED_CONTAINER_PREFIX = "palantir-"
 
-
-# Windows stops with a blue screen, or logs everybody out, when one of these ends. Compared without ".exe", any case.
-_WINDOWS_CRITICAL_NAMES = {"system idle process", "system", "registry", "memory compression", "secure system", "smss", "csrss",
-                           "wininit", "winlogon", "services", "lsass", "lsaiso", "svchost", "palantir-collector"}
 
 
 def _own_ancestors() -> set[int]:
@@ -64,7 +61,7 @@ def _protected_process_reason(pid: int) -> str | None:
             return "a process whose name cannot be read" if agent_config.WINDOWS else None
         if agent_config.WINDOWS:
             name = name.lower().removesuffix(".exe")
-            if name in _WINDOWS_CRITICAL_NAMES:
+            if name in windows.CRITICAL_NAMES:
                 return f"{name}, which Windows or the collector depends on"
         if name in _PROTECTED_NAMES:
             return f"{name}, which the host's containers depend on"

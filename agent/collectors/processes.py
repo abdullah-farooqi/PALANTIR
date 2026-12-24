@@ -5,6 +5,7 @@ from typing import Any
 import psutil
 
 import agent_config
+from collectors import windows
 from common import _read_text, _redact_text, _status_data
 from samplers import _CPU_SAMPLER, _RATE_SAMPLER
 
@@ -64,6 +65,8 @@ def collect_processes() -> dict[str, Any]:
                 "cpu_pct": round(min(100.0, core_pct / cores), 2) if core_pct is not None else None,
                 "cpu_core_pct": round(core_pct, 2) if core_pct is not None else None,
             })
+            if agent_config.WINDOWS:
+                rows[-1]["protected"] = windows.is_protected(pid, item.get("name"))
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 

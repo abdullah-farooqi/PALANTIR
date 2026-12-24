@@ -88,6 +88,9 @@ A Windows host serves and streams the same payload shapes, with
   (not ICMP) under the `/proc/net/snmp` names; they are 32-bit and wrap.
 - `firewall.ruleset` holds `profiles` (name, enabled, default actions), not an
   nftables ruleset. The web UI cannot display it yet.
+- Process rows add `protected` (true: the collector will not end it). Service
+  rows add `start`: `automatic`, `manual`, `disabled` or `unknown`.
+- What the master and UI still have to do: [windows-master-todo.md](windows-master-todo.md).
 - Filesystems are drive letters (`C:\`), so nothing has the mount point `/`. The
   master takes `C:\` as the root disk.
 - Logs are event logs read through `wevtutil`; no log file is read. The source is

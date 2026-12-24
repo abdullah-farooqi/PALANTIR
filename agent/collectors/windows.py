@@ -124,6 +124,22 @@ class _Slow:
             self._value, self._at = value, time.monotonic()
 
 
+# --- critical processes -----------------------------------------------------------------------------------------------
+
+# Windows stops with a blue screen, or logs everybody out, when one of these ends. Compared without ".exe", any case.
+# psutil says "MemCompression" where Task Manager says "Memory Compression".
+CRITICAL_NAMES = frozenset({"system idle process", "system", "registry", "memcompression", "memory compression",
+                            "secure system", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso",
+                            "svchost", "palantir-collector"})
+
+
+def is_protected(pid: int | None, name: str | None) -> bool:
+    """What the process list marks as not to be ended. The terminate route refuses these, and the collector's parents."""
+    if pid in (0, 4) or pid == os.getpid() or not name:  # a name that cannot be read is most likely protected
+        return True
+    return name.lower().removesuffix(".exe") in CRITICAL_NAMES
+
+
 # --- identity and system ----------------------------------------------------------------------------------------------
 
 def machine_id() -> str | None:
@@ -414,8 +430,12 @@ def services() -> list[dict[str, str]] | None:
                 state, description = str(service.status()), str(service.display_name())[:256]
             except (psutil.Error, OSError):  # one service that refuses must not hide the others
                 state, description = "unknown", ""
+            try:
+                start = str(service.start_type())  # automatic, manual or disabled
+            except (psutil.Error, OSError):
+                start = "unknown"
             rows.append({"unit": name, "load": "loaded", "active": _ACTIVE.get(state, "unknown"), "sub": state,
-                         "description": description})
+                         "description": description, "start": start})
         return rows
     except (psutil.Error, OSError, AttributeError):
         return None
