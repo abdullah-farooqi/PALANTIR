@@ -50,6 +50,8 @@ def collector_endpoints(urls: Iterable[str | None]) -> list[tuple[str, int]]:
     for url in urls:
         try:
             parts = urlsplit(url or "")
+            if parts.scheme not in {"http", "https"}:  # stream://<name> is a label a host chose, never an address to trust
+                continue
             endpoints.add((str(ipaddress.ip_address(parts.hostname or "")), parts.port or 80))
         except ValueError:  # hostnames cannot be matched against packet addresses
             continue

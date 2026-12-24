@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import math
 import re
@@ -224,6 +225,15 @@ def top_processes_from_payload(data: Dict[str, Any], limit: int = 25) -> Optiona
     return cleaned[:limit]
 
 
+LOG_EVENT_ID_LENGTH = 64
+POSTGRES_INTEGER_MAX = 2**31 - 1
+
+
+def _text(value: Any) -> str:
+    """Text the database can store: a lone surrogate (from a JSON escape) cannot be encoded as UTF-8."""
+    return str(value).encode("utf-8", "replace").decode("utf-8")
+
+
 def _data_time(payload: Dict[str, Any], now: Optional[datetime] = None) -> datetime:
     """When the readings in ``payload`` were taken, on this machine's clock.
 
@@ -237,7 +247,10 @@ def _data_time(payload: Dict[str, Any], now: Optional[datetime] = None) -> datet
         served = datetime.fromisoformat(str(payload["served_at"]).replace("Z", "+00:00"))
     except (KeyError, ValueError):
         return now
-    age = (served - taken).total_seconds()
+    try:
+        age = (served - taken).total_seconds()
+    except TypeError:  # one time has a zone and the other does not
+        return now
     return now - timedelta(seconds=age) if 0 <= age <= 3600 else now
 
 
@@ -491,7 +504,7 @@ class MetricsService:
             if category == "system":
                 typed = system_typed_values(payload_data)
                 # The per-second rows must sort BEFORE the full snapshot, so "newest system snapshot" is always the full one.
-                sample_rows = await self._cpu_sample_rows(node_id, session) if self.collector is not None else []  # a streaming host sends its own
+                sample_rows = await self._cpu_sample_rows(node_id, session) if self.collector is not None else []  # a streaming host sends no per-second samples yet
                 for sample_row in sample_rows:
                     session.add(sample_row)
                 if sample_rows:
@@ -587,17 +600,20 @@ class MetricsService:
                 event_at = datetime.fromisoformat(str(event["timestamp"]).replace("Z", "+00:00"))
                 if event_at.tzinfo is None:
                     event_at = event_at.replace(tzinfo=timezone.utc)
+                event_id = _text(event["event_id"])
+                pid = int(event["pid"]) if str(event.get("pid", "")).isdigit() else None
                 rows.append({
                     "node_id": node_id,
-                    "event_id": str(event["event_id"]),
+                    # The column holds 64 characters: a longer id is replaced by its hash, so it still repeats identically on a retry.
+                    "event_id": event_id if len(event_id) <= LOG_EVENT_ID_LENGTH else hashlib.sha256(event_id.encode()).hexdigest(),
                     "event_at": event_at,
-                    "source": str(event.get("source", "unknown"))[:255],
-                    "severity": str(event.get("severity", "unknown"))[:32],
-                    "service": str(event["service"])[:255] if event.get("service") is not None else None,
-                    "pid": int(event["pid"]) if str(event.get("pid", "")).isdigit() else None,
-                    "message": str(event.get("message", ""))[:16_384],
+                    "source": _text(event.get("source", "unknown"))[:255],
+                    "severity": _text(event.get("severity", "unknown"))[:32],
+                    "service": _text(event["service"])[:255] if event.get("service") is not None else None,
+                    "pid": pid if pid is not None and pid <= POSTGRES_INTEGER_MAX else None,
+                    "message": _text(event.get("message", ""))[:16_384],
                     "fields": event.get("fields") if isinstance(event.get("fields"), dict) else {},
-                    "parser": str(event.get("parser", "unknown"))[:64],
+                    "parser": _text(event.get("parser", "unknown"))[:64],
                 })
             except (KeyError, TypeError, ValueError) as exc:
                 logger.debug("Skipping malformed host log event from node %s: %s", node_id, exc)
@@ -627,9 +643,28 @@ class MetricsService:
         await _maybe_await(session.commit())  # per page: the host has already moved past these file lines
         return fresh
 
-    async def store_log_events(self, node_id: int, session, events: list) -> List[str]:
-        """Log events a host pushed: same parse and same once-only insert as a poll."""
-        return await self._store_log_rows(session, self._log_rows(node_id, events))
+    async def store_log_events(self, node_id: int, session, events: list) -> tuple[List[str], int]:
+        """Log events a host pushed: same parse and same once-only insert as a poll. Returns (new messages, unreadable lines)."""
+        rows = self._log_rows(node_id, events)
+        rejected = len(events) - len(rows)
+        try:
+            return await self._store_log_rows(session, rows), rejected
+        except Exception as exc:  # one line the database refuses must cost that line, not the whole batch
+            await _maybe_await(session.rollback())
+            logger.warning("A batch of %d log lines for node %s failed as a whole (%s); storing them one by one", len(rows), node_id, exc)
+        fresh: List[str] = []
+        for row in rows:
+            try:
+                async with session.begin_nested():
+                    statement = pg_insert(LogEvent).values([row]).on_conflict_do_nothing(
+                        constraint="uq_log_events_node_event"
+                    ).returning(LogEvent.message)
+                    fresh.extend(r[0] for r in await _maybe_await(session.execute(statement)))
+            except Exception as exc:
+                rejected += 1
+                logger.debug("Log line %s of node %s was refused by the database: %s", row.get("event_id"), node_id, exc)
+        await _maybe_await(session.commit())
+        return fresh, rejected
 
     async def _collect_logs(self, node_id: int, session) -> None:
         assert self.collector is not None

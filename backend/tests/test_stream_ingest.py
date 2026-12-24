@@ -291,3 +291,148 @@ async def test_calling_a_streaming_host_fails_with_a_plain_reason_and_makes_no_r
             await AgentCollectorClient("stream://abc123", token="k" * 40).get_metrics("system")
         assert not router.calls
 
+
+
+# What the review round found: a failed category must be counted, recorded and never break the request or the host's state.
+def _fail_persist(monkeypatch, only=None):
+    from services.metrics import MetricsService
+
+    original = MetricsService._persist_category
+
+    async def flaky(self, node_id, session, category, payload, attempted_at, report=None):
+        if only is None or category == only:
+            raise RuntimeError("no partition for today")
+        return await original(self, node_id, session, category, payload, attempted_at, report)
+
+    monkeypatch.setattr(MetricsService, "_persist_category", flaky)
+
+
+def _last_seen(node_id):
+    with get_sync_session() as session:
+        return session.get(MonitoredNode, node_id).last_seen_at
+
+
+@pytest.mark.asyncio
+async def test_a_category_that_cannot_be_stored_is_counted_and_recorded_without_losing_the_rest(host, monkeypatch):
+    node_id, machine = host
+    _fail_persist(monkeypatch, only="network")
+
+    response = await _post(BATCH, machine, {"protocol": 1, "snapshots": [_snapshot("system"), _snapshot("network"), _snapshot("storage")]})
+
+    assert response.status_code == 200 and response.json()["stored"] == 2 and response.json()["failed"] == 1
+    assert _count(MetricSnapshot, node_id) == 2
+    with get_sync_session() as session:
+        status = session.execute(select(CategoryCollectionStatus.status).where(
+            CategoryCollectionStatus.node_id == node_id, CategoryCollectionStatus.category == "network")).scalar()
+    assert status == "collection_error"  # the operator can see why a category went quiet
+
+
+@pytest.mark.asyncio
+async def test_a_batch_where_nothing_could_be_stored_is_refused_and_does_not_look_reachable(host, monkeypatch):
+    node_id, machine = host
+    before = _last_seen(node_id)
+    _fail_persist(monkeypatch)
+
+    response = await _post(BATCH, machine, {"protocol": 1, "snapshots": [_snapshot("system"), _snapshot("network")]})
+
+    assert response.status_code == 503 and response.json()["error"] == "storage_failed"
+    assert _last_seen(node_id) == before
+
+
+@pytest.mark.asyncio
+async def test_a_failing_log_rule_keeps_the_logs_and_the_response_sane(host, monkeypatch):
+    from sqlalchemy import text
+    from services.metrics import MetricsService
+
+    node_id, machine = host
+    before = _last_seen(node_id)
+
+    async def broken_rule(self, node_id, session, fresh):
+        await session.execute(text("SELECT * FROM a_table_that_does_not_exist"))  # a database error poisons the transaction
+
+    monkeypatch.setattr(MetricsService, "_log_alerts", broken_rule)
+
+    response = await _post(BATCH, machine, {"protocol": 1, "logs": [_log("rule-1")]})
+
+    assert response.status_code == 200 and response.json()["logs_stored"] == 1
+    assert _count(LogEvent, node_id) == 1 and _last_seen(node_id) != before
+
+
+@pytest.mark.asyncio
+async def test_log_lines_the_master_cannot_read_are_counted_not_silently_dropped(host, caplog):
+    node_id, machine = host
+    events = [_log("good"), {"event_id": 1, "message": "no timestamp"}, {"event_id": "b", "timestamp": "garbage", "message": "x"}]
+
+    with caplog.at_level("WARNING"):
+        response = await _post(BATCH, machine, {"protocol": 1, "logs": events})
+
+    assert response.json()["logs_stored"] == 1 and response.json()["logs_rejected"] == 2
+    assert _count(LogEvent, node_id) == 1 and "ejected" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_clock_the_master_cannot_compare_does_not_break_the_batch(host):
+    node_id, machine = host
+    snapshot = _snapshot("system")
+    snapshot["payload"]["collected_at"] = "2026-12-24T10:00:00"  # no zone, while served_at has one
+
+    response = await _post(BATCH, machine, {"protocol": 1, "snapshots": [snapshot]})
+
+    assert response.status_code == 200 and response.json()["stored"] == 1 and _count(MetricSnapshot, node_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_nul_character_in_a_log_line_or_snapshot_cannot_block_the_host(host):
+    node_id, machine = host
+    snapshot = _snapshot("system")
+    snapshot["payload"]["data"]["note"] = "has a nul \u0000 inside"
+    body = json.dumps({"protocol": 1, "snapshots": [snapshot], "logs": [_log("nul-1", "bad \u0000 line")]})
+    assert "\\u0000" in body  # it travels as a JSON escape, which is valid JSON
+
+    response = await _post(BATCH, machine, None, raw=body.encode())
+
+    assert response.status_code == 200 and response.json()["stored"] == 1 and response.json()["logs_stored"] == 1
+
+
+def test_a_streaming_label_never_counts_as_a_collector_address():
+    from services.pcap_views import collector_endpoints
+
+    # A host that enrolled itself picks this text, so it must not make traffic to 203.0.113.9 look like the master's own.
+    assert collector_endpoints(["stream://203.0.113.9", "http://10.1.2.3:20000"]) == [("10.1.2.3", 20000)]
+
+
+# The attack round: one odd value must cost that value, never the batch or the host.
+@pytest.mark.asyncio
+async def test_not_a_number_in_a_snapshot_is_stored_as_missing_not_a_500(host):
+    node_id, machine = host
+    snapshot = _snapshot("system")
+    snapshot["payload"]["data"]["cpu_pct"] = float("nan")
+    raw = json.dumps({"protocol": 1, "snapshots": [snapshot]}).encode()  # json.dumps writes NaN, as a Python collector would
+
+    response = await _post(BATCH, machine, None, raw=raw)
+
+    assert response.status_code == 200 and response.json()["stored"] == 1 and _count(MetricSnapshot, node_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_log_lines_the_database_cannot_hold_are_dropped_one_by_one_and_the_rest_are_kept(host):
+    node_id, machine = host
+    events = [_log("fine-1"), _log("x" * 100, "event id longer than the column"), _log("surrogate", "lone \ud800 surrogate"),
+              {**_log("big-pid"), "pid": "9" * 30}, _log("fine-2")]
+
+    response = await _post(BATCH, machine, {"protocol": 1, "logs": events})
+
+    body = response.json()
+    assert response.status_code == 200 and body["logs_stored"] >= 3  # both good lines and the line with the huge pid
+    assert _count(LogEvent, node_id) == body["logs_stored"]
+    assert body["logs_stored"] + body["logs_rejected"] == 5  # nothing vanishes unaccounted
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_streaming_address_says_so_and_a_name_is_stored_lowercase(fleet):
+    refused = await _register("admin", _name(fleet), "stream://a/b", OWN_KEY)
+    assert refused.status_code == 422 and "machine ID" in refused.text
+
+    machine = uuid4().hex.upper()
+    enrolled = await _register("admin", _name(fleet), f"stream://{machine}", OWN_KEY)
+    assert enrolled.status_code == 201 and enrolled.json()["collector_url"] == f"stream://{machine.lower()}"
