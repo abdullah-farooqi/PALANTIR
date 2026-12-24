@@ -294,6 +294,8 @@ async def _snapshot_evidence(
     reason = None
     if node is None or not node.collector_url:
         reason = "The affected node has no active collector URL."
+    elif node.collector_url.startswith("stream://"):
+        reason = "This host connects out to the master, so the master cannot ask it for a capture. That needs the relay, which is not available yet."
     elif capture.get("status") == "unavailable":
         # Asking, and retrying for half an hour, cannot succeed until the host records again.
         problem = (capture.get("details") or {}).get("last_error") or capture.get("reason")

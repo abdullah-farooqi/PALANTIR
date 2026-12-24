@@ -74,6 +74,8 @@ class AgentCollectorClient:
         timeout: float | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if self.base_url.startswith("stream://"):  # one guard for every caller: routes, capture tasks, investigations
+            raise CollectorRequestError("This host connects out to the master, so the master cannot call it. Commands to a streaming host need the relay, which is not available yet.")
         try:
             await ensure_collector_host_allowed(self.base_url)
             async with httpx.AsyncClient(timeout=timeout or self.timeout, verify=settings.AGENT_CA_FILE or True) as client:

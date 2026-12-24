@@ -93,7 +93,7 @@ async def authenticate(session: AsyncSession, redis: Redis, *, machine: str, met
     if not first_use:
         raise StreamRejected(409, "replayed", "This signed request was already used")
     if not node.active:
-        raise StreamRejected(403, "inactive", "This host is deactivated on the master")
+        raise StreamRejected(403, "inactive", "This host is not active on the master: it may be waiting for an admin to approve it, or it was deactivated")
     if not (node.collector_url or "").startswith("stream://"):
         raise StreamRejected(403, "wrong_mode", "This host is registered as one the master pulls from, not as a streaming host")
     return node

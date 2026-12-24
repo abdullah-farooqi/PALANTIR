@@ -28,12 +28,13 @@ LOG_LIMIT = 5000
 MIN_LOG_LIMIT = 50
 BASE_BACKOFF_SECONDS = 5.0
 MAX_BACKOFF_SECONDS = 300.0
+INACTIVE_WAIT_SECONDS = 60.0  # waiting for an admin to approve the host: a person acts, so ask again soon
 LONG_WAIT_SECONDS = 300.0  # for refusals that waiting is the only cure for: a wrong key, a deactivated host, an old master
 REQUEST_TIMEOUT_SECONDS = 20.0
 FOLLOW_UP_SECONDS = 1.0  # more log lines are waiting: do not sit out a whole interval
 
 # Refusals that retrying sooner cannot fix. Everything else is treated as a transient fault and backs off.
-LONG_WAIT_CODES = {"unauthorized", "stale_timestamp", "inactive", "wrong_mode", "unsupported_version", "bad_request"}
+LONG_WAIT_CODES = {"unauthorized", "stale_timestamp", "wrong_mode", "unsupported_version", "bad_request"}
 
 
 def sign(key: str, machine: str, method: str, path: str, timestamp: int, nonce: str, body: bytes) -> str:
@@ -111,6 +112,10 @@ class Streamer:
             self.log_limit = max(MIN_LOG_LIMIT, self.log_limit // 2)
         if code in {"unsupported_version", "bad_request"} or response.status_code == 404:
             self.logs_since = None  # say hello again when the master is back
+        if code == "inactive":
+            self.failures += 1
+            self._note(problem)
+            return self.rand(INACTIVE_WAIT_SECONDS, INACTIVE_WAIT_SECONDS * 1.1)
         if code in LONG_WAIT_CODES or response.status_code in {401, 403, 404}:
             self.failures += 1
             self._note(problem)
