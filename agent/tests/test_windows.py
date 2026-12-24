@@ -540,3 +540,20 @@ def test_text_written_to_make_redaction_slow_does_not():
     started = time.perf_counter()
     common._redact_text("net use " * 2000)  # an event message is up to 16k, and anyone can write one
     assert time.perf_counter() - started < 0.2
+
+
+# The same redaction runs on Linux hosts: it must not eat their ordinary lines, nor hide less than it did.
+@pytest.mark.parametrize("text", [
+    "sudo:  bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/apt update", "OLDPWD=/var/log",
+    "date -u +%Y-%m-%dT%H:%M:%SZ", "rsync -u user@host:/srv/data /backup", "docker run --user www-data:www-data nginx",
+    "COMMAND=/usr/bin/passwd alice", "journalctl -u nginx --since 10:00", '"GET /token HTTP/1.1" 200'])
+def test_ordinary_linux_lines_are_left_alone(text):
+    assert common._redact_text(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "password=Zz9<tail", "password=[Zz9tail]", "password='Zz9tail", 'token="Zz9tail', "DB_PASSWORD=Zz9[tail",
+    "DB_PWD=Zz9tail", "curl --user bob:Zz9tail https://x"])
+def test_secrets_stay_hidden_however_they_are_punctuated(text):
+    hidden = common._redact_text(text)
+    assert "Zz9" not in hidden and "tail" not in hidden

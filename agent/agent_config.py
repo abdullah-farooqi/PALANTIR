@@ -155,16 +155,17 @@ SENSITIVE_KEY = re.compile(r"password|passwd|token|secret|api[_-]?key|authorizat
 
 
 # Each pattern's first group is kept and what follows it is replaced. A value is a quoted string or one word.
-_SECRET = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"<\[]+)"""
-_SECRET_NAME = r"(?:password|passwd|pwd|token|secret|api[_-]?key|authorization)"
+_SECRET = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|["']?[^\s,;'"]+)"""  # the last: a quote that is never closed
+_SECRET_NAME = r"(?:password|passwd|token|secret|api[_-]?key|authorization)"
 SENSITIVE_VALUES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"""({_SECRET_NAME}["']?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?{_SECRET}""",   # name=value, name: value, "name": "value"
-    rf"((?<![\w-])(?:--?|/)(?:password|passwd|pwd|token|secret|api[_-]?key|rp)\s+){_SECRET}",   # -Password value, /rp value
+    rf"""((?<![A-Za-z])pwd["']?\s*[:=]\s*)(?![/~$.]){_SECRET}""",                  # Pwd=value, but not the shell's PWD=/path
+    rf"((?<![\w-])(?:--?|/)(?:password|passwd|pwd|token|secret|api[_-]?key|rp)\s+)(?!HTTP/){_SECRET}",   # -Password value, /rp value
     r"(<(?:password|passwd|pwd|secret|token)>)[^<]+",                               # task and settings XML
-    r"""((?<![\w-])(?:-u|--user)\s+["']?(?!\d+:)[^\s:"']+:)[^\s"']+""",             # curl -u user:value
+    r"""(\bcurl(?:\.exe)?\b[^\r\n]{0,300}?\s(?:-u|--user)\s+["']?[^\s:"']+:)[^\s"']+""",   # curl -u user:value
     r"""(\bnet1?(?:\.exe)?["']?\s+use\b[^\r\n]{0,300}?\s)(?![/*\\"])[^\s"]+(?=\s+/user:)""",    # bounded: see the test
     r"""(\bnet1?(?:\.exe)?["']?\s+use\b[^\r\n]{0,300}?\s/user:\S{1,200}\s+)(?![/*])[^\s"]+""",
-    r"(\bnet1?(?:\.exe)?\s+user\s+[^\s/]+\s+)(?![/*])[^\s\[]+",                     # net user name value
+    r"(\bnet1?(?:\.exe)?\s+user\s+[^\s/]+\s+)(?![/*])\S+",                         # net user name value
 ))
 
 

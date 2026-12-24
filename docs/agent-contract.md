@@ -72,6 +72,14 @@ Files stay pinned until released or until the snapshot expires. `status.history`
 reports the seconds and bytes really retained. PCAP access still requires
 `PALANTIR_AGENT_TOKEN`.
 
+## Streamed batches
+
+Besides `protocol`, `collector_version`, `snapshots` and `logs`, a batch may carry
+`logs_status` (`status` and `reason` of the log read) and `capabilities` (the body of
+`/v1/capabilities`). A master that does not know them ignores them. A reply may carry
+`interval_seconds`, which the host applies at once. Snapshots are sent once an interval
+even while a log backlog is being sent in between.
+
 ## Windows hosts
 
 A Windows host serves and streams the same payload shapes, with
@@ -90,7 +98,9 @@ A Windows host serves and streams the same payload shapes, with
   nftables ruleset. The web UI cannot display it yet.
 - Process rows add `protected` (true: the collector will not end it). Service
   rows add `start`: `automatic`, `manual`, `disabled` or `unknown`.
-- What the master and UI still have to do: [windows-master-todo.md](windows-master-todo.md).
+- What the master and UI still have to do: [windows-master-guide.md](windows-master-guide.md).
+- Event channels are followed by record number; a caller that asks from further back
+  than it was last answered starts over from that time.
 - Filesystems are drive letters (`C:\`), so nothing has the mount point `/`. The
   master takes `C:\` as the root disk.
 - Logs are event logs read through `wevtutil`; no log file is read. The source is
