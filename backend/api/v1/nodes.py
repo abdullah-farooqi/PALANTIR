@@ -58,8 +58,11 @@ class NodeRegisterRequest(BaseModel):
     @field_validator("collector_url")
     @classmethod
     def validate_collector_url(cls, v: str) -> str:
-        if STREAM_ADDRESS.match(v.strip()):  # a host that connects out has no address to check
-            return v.strip()
+        if v.strip().startswith("stream://"):  # a host that connects out has no address to check
+            match = STREAM_ADDRESS.match(v.strip())
+            if not match:
+                raise ValueError("Invalid collector_url: a streaming address is stream:// followed by the host's machine ID (letters, digits, '.', '_' or '-', up to 128)")
+            return f"stream://{match.group(1).lower()}"
         try:
             return validate_collector_url(v)
         except ValueError as err:

@@ -1,5 +1,6 @@
 """Streaming hosts push to the master here. No bearer token: the host's own key signs each request (services/stream.py)."""
 
+import asyncio
 import logging
 from typing import Any, Awaitable, Callable
 
@@ -39,7 +40,7 @@ async def _handle(request: Request, session: AsyncSession,
             timestamp=headers.get("x-palantir-timestamp", ""), nonce=headers.get("x-palantir-nonce", ""),
             signature=headers.get("x-palantir-signature", ""), body=body,
         )
-        data = stream.parse(body, headers.get("content-encoding", "").lower() == "gzip")
+        data = await asyncio.to_thread(stream.parse, body, headers.get("content-encoding", "").lower() == "gzip")  # up to 8 MB of JSON
         return JSONResponse(await action(session, redis, node, data))
     except stream.StreamRejected as exc:
         # Who sent it, so a misconfigured host can be found (unauthenticated: %r keeps hostile text on one line).

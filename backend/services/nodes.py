@@ -106,7 +106,7 @@ class NodeService:
         if collector_url.strip().startswith("stream://") and not streaming:
             raise ValueError("A streaming address is stream:// followed by the host's machine ID")
         # A streaming host connects out, so there is nothing to call or to check as an address.
-        collector_url = streaming.group(0) if streaming else validate_collector_url(collector_url)
+        collector_url = f"stream://{streaming.group(1).lower()}" if streaming else validate_collector_url(collector_url)
         if streaming and not agent_token:
             raise ValueError("A streaming host signs every request with its own key, so it needs one.")
         if enroll_only and not agent_token:
