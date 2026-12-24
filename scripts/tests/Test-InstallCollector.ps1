@@ -56,10 +56,17 @@ try {
     function Find-Python { 'C:\Program Files\Python312\python.exe' }
     function Test-PortBusy { $false }
     function Protect-Folder([string]$Path) { New-Item -ItemType Directory -Force -Path $Path | Out-Null; $calls.Add("protect $(Split-Path $Path -Leaf)") }
-    function Install-Venv($Python, $Venv, $Requirements) { $calls.Add('venv') }
+    $fail = @{ venv = $false; start = 0; envTokenSeen = $false }
+    function Install-Venv($Python, $Venv, $Requirements) {
+        $calls.Add('venv')
+        if ($env:PALANTIR_ENROLL_TOKEN) { $fail.envTokenSeen = $true }
+        if ($fail.venv) { throw 'pip could not install the requirements' }
+        New-Item -ItemType Directory -Force -Path $Venv | Out-Null
+    }
     function Test-CollectorService { $state.service }
     function Invoke-ServiceTool($Exe, [string]$Verb) {
         $calls.Add("service $Verb")
+        if ($Verb -eq 'start' -and $fail.start -gt 0) { $fail.start--; throw 'the new code did not start' }
         if ($Verb -eq 'install') { $state.service = $true }
         if ($Verb -eq 'uninstall') { $state.service = $false }
     }
@@ -85,12 +92,56 @@ try {
     Invoke-CollectorSetup -WinSW $fake -InstallDir $install -DataDir $data *>&1 | Out-Null
     Check 'an upgrade keeps the master address it had' (($calls -join ',') -match 'register http://192\.0\.2\.1:18765')
     # "stop" returns while the old program still holds the folder that is about to be replaced.
-    Check 'an upgrade waits for the service to stop, then starts the new code' (($calls -join ',') -match 'service stopwait,.*venv,.*service start' -and ($calls -join ',') -notmatch 'service install')
+    Check 'an upgrade builds everything first, then stops the service and starts the new code' (($calls -join ',') -match 'venv,.*service stopwait,service start' -and ($calls -join ',') -notmatch 'service install')
     Check 'an upgrade keeps the key' ((Get-Content -LiteralPath (Join-Path $data 'config\agent.key') -TotalCount 1) -eq $key)
+
+    # --- an upgrade that goes wrong leaves the old collector running ------------------------------------------------
+    $marker = Join-Path $install 'agent\old-code.txt'
+    Set-Content -LiteralPath $marker -Value 'the code that is running'
+    $calls.Clear(); $fail.venv = $true
+    $refused = Refuses { Invoke-CollectorSetup -WinSW $fake -InstallDir $install -DataDir $data *>&1 }
+    $fail.venv = $false
+    Check 'an upgrade that cannot install its requirements never stops the service' ($refused -and ($calls -join ',') -notmatch 'service stop' -and (Test-Path $marker))
+
+    $calls.Clear(); $fail.start = 1
+    $refused = Refuses { Invoke-CollectorSetup -WinSW $fake -InstallDir $install -DataDir $data *>&1 }
+    Check 'new code that does not start is replaced by the old, which is started again' ($refused -and (Test-Path $marker) -and @($calls | Where-Object { $_ -eq 'service start' }).Count -eq 2)
+
+    $exe = Join-Path $install 'service\palantir-collector.exe'
+    Set-Content -LiteralPath $exe -Value 'a damaged wrapper'
+    $calls.Clear()
+    $refused = Refuses { Invoke-CollectorSetup -InstallDir $install -DataDir $data *>&1 }
+    Check 'a wrapper with the wrong hash stops the upgrade before it stops the service' ($refused -and ($calls -join ',') -notmatch 'service stop' -and (Test-Path $exe))
+    Copy-Item -LiteralPath $fake -Destination $exe -Force
+    Remove-Item -LiteralPath $exe -Force
+    Invoke-CollectorSetup -WinSW $fake -InstallDir $install -DataDir $data *>&1 | Out-Null
+    Check 'a missing wrapper is put back before it is needed to stop the service' (Test-Path $exe)
+
+    $env:PALANTIR_ENROLL_TOKEN = 'e' * 40
+    Invoke-CollectorSetup -WinSW $fake -InstallDir $install -DataDir $data *>&1 | Out-Null
+    Check 'the enroll token is not in the environment of what the installer starts' (-not $fail.envTokenSeen)
+    Remove-Item Env:PALANTIR_ENROLL_TOKEN -ErrorAction SilentlyContinue
+
+    $i3 = Join-Path $work 'i3'; $d3 = Join-Path $work 'd3'; $state.service = $false
+    Invoke-CollectorSetup -MasterUrl 'http://192.0.2.1:18765' -WinSW $fake -InstallDir $i3 -DataDir $d3 -Port 20123 *>&1 | Out-Null
+    Invoke-CollectorSetup -WinSW $fake -InstallDir $i3 *>&1 | Out-Null
+    $xml3 = Get-Content (Join-Path $i3 'service\palantir-collector.xml') -Raw
+    Check 'an upgrade keeps the port and the data folder it had' ($xml3 -match '--port 20123 ' -and $xml3.Contains("$d3\config\agent.key"))
+    Check 'the service log takes any character' ($xml3 -match 'PYTHONIOENCODING" value="utf-8"')
+
+    $notPem = Join-Path $work 'master.der'
+    Set-Content -LiteralPath $notPem -Value 'not a certificate'
+    Check 'a certificate authority file that is not PEM is refused' (Refuses { Invoke-CollectorSetup -WinSW $fake -MasterCa $notPem -InstallDir $i3 -DataDir $d3 *>&1 })
+    Set-Content -LiteralPath (Join-Path $work 'junk.xml') -Value '<<not xml'
+    Check 'settings that cannot be read are treated as none' ((Get-ServiceSetting (Join-Path $work 'junk.xml') 'PALANTIR_MASTER_URL') -eq '')
+
+    $state.service = $true
+    Set-Content -LiteralPath (Join-Path $install 'somebody-elses.txt') -Value 'keep me'
 
     $calls.Clear()
     Invoke-CollectorSetup -Uninstall -InstallDir $install -DataDir $data *>&1 | Out-Null
-    Check 'uninstall waits for the service to stop, then removes it and the program' (($calls -join ',') -eq 'service stopwait,service uninstall' -and -not (Test-Path $install))
+    Check 'uninstall waits for the service to stop, then removes it and the program' (($calls -join ',') -eq 'service stopwait,service uninstall' -and -not (Test-Path (Join-Path $install 'agent')) -and -not (Test-Path (Join-Path $install 'venv')))
+    Check 'uninstall removes nothing it did not put there' (Test-Path (Join-Path $install 'somebody-elses.txt'))
     Check 'uninstall keeps the key, so a reinstall is the same host' (Test-Path (Join-Path $data 'config\agent.key'))
     Check 'no master address on a first install is an error' (Refuses { Invoke-CollectorSetup -WinSW $fake -InstallDir (Join-Path $work 'i2') -DataDir (Join-Path $work 'd2') })
 }

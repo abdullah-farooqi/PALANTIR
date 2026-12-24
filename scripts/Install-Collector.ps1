@@ -12,7 +12,9 @@
   never put on a command line or written to a file. The host's own key is made here and kept in
   %ProgramData%\PALANTIR\config, which only SYSTEM and Administrators can open.
 
-  Running it again upgrades the service and keeps the key and the master address.
+  Running it again upgrades the service and keeps the key, the master address, the port and the data folder.
+  The new program is built beside the old one, which keeps running until everything is ready; if the new one does
+  not start, the old one is put back. An upgrade downloads the requirements again.
 .PARAMETER WinSW
   A WinSW-x64.exe (version 2.12.0) already on this machine. Without it the file is downloaded from GitHub.
   Either way it must have the pinned SHA-256.
@@ -29,11 +31,12 @@ param(
     [switch]$DryRun,
     [switch]$Uninstall,
     [string]$InstallDir = "$env:ProgramFiles\PALANTIR",
-    [string]$DataDir = "$env:ProgramData\PALANTIR",
-    [int]$Port = 20000
+    [string]$DataDir,  # default: what the installed service uses, else %ProgramData%\PALANTIR
+    [int]$Port         # default: what the installed service uses, else 20000
 )
 
 $ErrorActionPreference = 'Stop'
+$script:EnrollToken = ''
 $ServiceName = 'palantir-collector'
 $WinSWUrl = 'https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe'
 $WinSWSha256 = '05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da'
@@ -122,6 +125,7 @@ function New-ServiceXml([string]$InstallDir, [string]$DataDir, [string]$MasterUr
         PCAP_ENABLED              = '0'
         PYTHONUNBUFFERED          = '1'
         PYTHONDONTWRITEBYTECODE   = '1'
+        PYTHONIOENCODING          = 'utf-8'  # a log line with a character the code page lacks would otherwise raise
     }
     $escape = { param($text) [Security.SecurityElement]::Escape($text) }
     $env_ = ($settings.GetEnumerator() | ForEach-Object { "  <env name=`"$($_.Key)`" value=`"$(& $escape $_.Value)`"/>" }) -join "`n"
@@ -161,13 +165,16 @@ function Test-PortBusy([int]$Port) {
 }
 
 function Install-Venv([string]$Python, [string]$Venv, [string]$Requirements) {
-    & $Python -m venv $Venv
+    # -I and --isolated: what LocalSystem will run must not depend on the variables, settings or download cache of
+    # the account that runs the installer.
+    & $Python -I -m venv $Venv
     if ($LASTEXITCODE) { throw 'Python could not make the virtual environment' }
-    & "$Venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -r $Requirements
+    & "$Venv\Scripts\python.exe" -I -m pip --isolated --no-cache-dir install --quiet --disable-pip-version-check -r $Requirements
     if ($LASTEXITCODE) { throw 'pip could not install the requirements' }
 }
 
 function Read-EnrollToken {
+    if ($script:EnrollToken) { return $script:EnrollToken }
     if ($env:PALANTIR_ENROLL_TOKEN) { return $env:PALANTIR_ENROLL_TOKEN.Trim() }
     foreach ($attempt in 1..3) {
         try { $secure = Read-Host -AsSecureString 'Enroll token from the master (empty: do not register now)' }
@@ -185,7 +192,7 @@ function Read-EnrollToken {
 function Register-Host([string]$Python, [string]$AgentDir, [string]$KeyFile, [string]$MasterUrl, [string]$CaFile) {
     $token = Read-EnrollToken
     if (-not $token) {
-        $id = & $Python -B "$AgentDir\register.py" --machine-id
+        $id = & $Python -E -s -B "$AgentDir\register.py" --machine-id
         Write-Host "No registration sent; a host that is already registered stays registered. To register it, run this again with the enroll token, or add it on the master as stream://$id with the key in $KeyFile"
         return
     }
@@ -193,7 +200,7 @@ function Register-Host([string]$Python, [string]$AgentDir, [string]$KeyFile, [st
     $env:PALANTIR_AGENT_TOKEN_FILE = $KeyFile
     try {
         $word = @{ master_url = $MasterUrl; enroll_token = $token; ca_file = $CaFile } | ConvertTo-Json -Compress |
-            & $Python -B "$AgentDir\register.py"
+            & $Python -E -s -B "$AgentDir\register.py"
         $code = $LASTEXITCODE
     }
     finally { Remove-Item Env:PALANTIR_AGENT_TOKEN_FILE -ErrorAction SilentlyContinue }
@@ -203,9 +210,37 @@ function Register-Host([string]$Python, [string]$AgentDir, [string]$KeyFile, [st
 }
 
 function Get-ServiceSetting([string]$XmlFile, [string]$Name) {
-    if (-not (Test-Path -LiteralPath $XmlFile)) { return '' }
-    $xml = [xml](Get-Content -LiteralPath $XmlFile -Raw)
+    $xml = Read-ServiceXml $XmlFile
+    if (-not $xml) { return '' }
     [string]($xml.service.env | Where-Object { $_.name -eq $Name } | Select-Object -First 1).value
+}
+
+function Read-ServiceXml([string]$XmlFile) {
+    # A dry run has no rights to the installed folder: what cannot be read counts as not there.
+    try {
+        if (-not (Test-Path -LiteralPath $XmlFile)) { return $null }
+        return [xml](Get-Content -LiteralPath $XmlFile -Raw)
+    }
+    catch { return $null }
+}
+
+# The new folder takes the old one's name; the old one is kept until the new code has started.
+function Switch-Folder([string]$New, [string]$Current) {
+    if (Test-Path -LiteralPath "$Current.old") { Remove-Item -LiteralPath "$Current.old" -Recurse -Force }
+    if (Test-Path -LiteralPath $Current) { Rename-Item -LiteralPath $Current -NewName (Split-Path "$Current.old" -Leaf) }
+    Rename-Item -LiteralPath $New -NewName (Split-Path $Current -Leaf)
+}
+
+function Restore-Folder([string]$Current) {
+    if (-not (Test-Path -LiteralPath "$Current.old")) { return }
+    if (Test-Path -LiteralPath $Current) { Remove-Item -LiteralPath $Current -Recurse -Force }
+    Rename-Item -LiteralPath "$Current.old" -NewName (Split-Path $Current -Leaf)
+}
+
+# Only for a service whose own wrapper is gone, so that it can still be removed.
+function Remove-ServiceWithoutWrapper {
+    & "$env:SystemRoot\System32\sc.exe" stop $ServiceName | Out-Null
+    & "$env:SystemRoot\System32\sc.exe" delete $ServiceName | Out-Null
 }
 
 function Copy-Agent([string]$Source, [string]$Destination) {
@@ -220,28 +255,47 @@ function Copy-Agent([string]$Source, [string]$Destination) {
 
 function Invoke-CollectorSetup {
     param([string]$MasterUrl, [string]$MasterCa, [string]$WinSW, [switch]$DryRun, [switch]$Uninstall,
-          [string]$InstallDir = "$env:ProgramFiles\PALANTIR", [string]$DataDir = "$env:ProgramData\PALANTIR", [int]$Port = 20000)
+          [string]$InstallDir = "$env:ProgramFiles\PALANTIR", [string]$DataDir, [int]$Port)
 
     $serviceDir = "$InstallDir\service"
     $serviceExe = "$serviceDir\$ServiceName.exe"
     $serviceXml = "$serviceDir\$ServiceName.xml"
     $agentDir = "$InstallDir\agent"
-    $keyFile = "$DataDir\config\agent.key"
+    $venvDir = "$InstallDir\venv"
 
     if (-not $DryRun -and -not (Test-Elevated)) { throw 'Run this from an elevated PowerShell (Run as administrator), or add -DryRun to preview.' }
 
     if ($Uninstall) {
-        if ($DryRun) { Write-Host "+ stop and remove the service $ServiceName, delete $InstallDir, keep $DataDir"; return }
+        if ($DryRun) { Write-Host "+ stop and remove the service $ServiceName, delete the program from $InstallDir, keep the data folder"; return }
+        $kept = Get-ServiceSetting $serviceXml 'PALANTIR_AGENT_TOKEN_FILE'
         if (Test-CollectorService) {
-            Invoke-ServiceTool $serviceExe 'stopwait'
-            Invoke-ServiceTool $serviceExe 'uninstall'
+            if (Test-Path -LiteralPath $serviceExe) {
+                Invoke-ServiceTool $serviceExe 'stopwait'
+                Invoke-ServiceTool $serviceExe 'uninstall'
+            }
+            else { Remove-ServiceWithoutWrapper }
         }
-        if (Test-Path -LiteralPath $serviceExe) { Remove-Item -LiteralPath $InstallDir -Recurse -Force }
-        Write-Host "Removed. The host's key and the logs are still in $DataDir; delete that folder to forget this host."
+        # Only what this script puts there: -InstallDir may name a folder that holds other things.
+        foreach ($folder in $agentDir, $venvDir, $serviceDir) {
+            foreach ($path in $folder, "$folder.new", "$folder.old") {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+            }
+        }
+        if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) { Remove-Item -LiteralPath $InstallDir -Force }
+        Write-Host "Removed. The host's key and the logs are still in $(if ($kept) { Split-Path (Split-Path $kept) } else { "$env:ProgramData\PALANTIR" }); delete that folder to forget this host."
         return
     }
 
     $upgrade = Test-CollectorService
+    if (-not $DataDir) {
+        $kept = Get-ServiceSetting $serviceXml 'PALANTIR_AGENT_TOKEN_FILE'
+        $DataDir = if ($kept) { Split-Path (Split-Path $kept) } else { "$env:ProgramData\PALANTIR" }
+    }
+    if (-not $Port) {
+        $installed = Read-ServiceXml $serviceXml
+        $Port = if ($installed -and "$($installed.service.arguments)" -match '--port (\d+)') { [int]$Matches[1] } else { 20000 }
+    }
+    $keyFile = "$DataDir\config\agent.key"
     if (-not $MasterUrl) { $MasterUrl = Get-ServiceSetting $serviceXml 'PALANTIR_MASTER_URL' }
     if (-not $MasterUrl) { throw 'Give the master address: -MasterUrl https://<master>:8444' }
     $MasterUrl = $MasterUrl.TrimEnd('/')
@@ -249,6 +303,7 @@ function Invoke-CollectorSetup {
     $caFile = ''
     if ($MasterCa) {
         if (-not (Test-Path -LiteralPath $MasterCa -PathType Leaf)) { throw "No certificate authority file at $MasterCa" }
+        if ((Get-Content -LiteralPath $MasterCa -Raw) -notmatch '-----BEGIN CERTIFICATE-----') { throw "$MasterCa is not a PEM certificate (it must hold -----BEGIN CERTIFICATE-----)" }
         $caFile = "$DataDir\config\master-ca.crt"
     }
     else { $caFile = Get-ServiceSetting $serviceXml 'PALANTIR_MASTER_CA' }
@@ -261,45 +316,77 @@ function Invoke-CollectorSetup {
     if ($DryRun) {
         Write-Host "+ use $python"
         Write-Host "+ lock $InstallDir and $DataDir to SYSTEM and Administrators"
-        if ($upgrade) { Write-Host "+ stop the service $ServiceName" }
-        Write-Host "+ copy the agent to $agentDir, make $InstallDir\venv and install requirements.txt (pip downloads from PyPI)"
+        Write-Host "+ copy the agent and make a virtual environment beside the installed ones (pip downloads from PyPI)"
         Write-Host "+ make this host's key in $keyFile unless it is there"
-        Write-Host "+ WinSW 2.12.0: $(if ($WinSW) { $WinSW } else { "download $WinSWUrl" }) (checked against SHA-256 $WinSWSha256)"
-        Write-Host "+ write $serviceXml (streams to $MasterUrl, listens on 127.0.0.1:$Port)"
+        Write-Host "+ WinSW 2.12.0: $(if ($WinSW) { $WinSW } else { "the installed one, else download $WinSWUrl" }) (checked against SHA-256 $WinSWSha256)"
+        if ($upgrade) { Write-Host "+ stop the service $ServiceName" }
+        Write-Host "+ put the new program in place, write $serviceXml (streams to $MasterUrl, listens on 127.0.0.1:$Port)"
         Write-Host "+ $(if (-not $upgrade) { 'register the service as LocalSystem, then ' })start the service"
         Write-Host '+ register this host on the master (asks for the enroll token unless PALANTIR_ENROLL_TOKEN is set)'
         return
     }
+    # Taken out of the environment before anything is started, so that no child process inherits it.
+    if ($env:PALANTIR_ENROLL_TOKEN) { $script:EnrollToken = $env:PALANTIR_ENROLL_TOKEN.Trim(); Remove-Item Env:PALANTIR_ENROLL_TOKEN }
     if ($WinSW -and -not (Test-Path -LiteralPath $WinSW -PathType Leaf)) { throw "No file at $WinSW" }
     if ($WinSW) { Assert-WinSWHash $WinSW }
 
     Protect-Folder $InstallDir
     Protect-Folder $DataDir
     New-Item -ItemType Directory -Force -Path "$DataDir\config", "$DataDir\logs", $serviceDir | Out-Null
-    if ($upgrade) { Invoke-ServiceTool $serviceExe 'stopwait' }  # "stop" returns while the folder is still in use
 
-    Copy-Agent (Join-Path $RepoRoot 'agent') $agentDir
-    Install-Venv $python "$InstallDir\venv" "$agentDir\requirements.txt"
+    # Everything that can fail for want of a network, a file or a right happens while the old collector still runs.
+    foreach ($left in "$agentDir.new", "$venvDir.new") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Recurse -Force } }
+    Copy-Agent (Join-Path $RepoRoot 'agent') "$agentDir.new"
+    Install-Venv $python "$venvDir.new" "$agentDir.new\requirements.txt"
     New-AgentKey $keyFile
-    if ($MasterCa) { Copy-Item -LiteralPath $MasterCa -Destination $caFile -Force }
+    if ($MasterCa -and [IO.Path]::GetFullPath($MasterCa) -ne [IO.Path]::GetFullPath($caFile)) { Copy-Item -LiteralPath $MasterCa -Destination $caFile -Force }
 
     # The wrapper is checked where it will run from, a folder only administrators can write.
-    if ($WinSW) { Copy-Item -LiteralPath $WinSW -Destination $serviceExe -Force }
+    $wrapper = "$serviceDir\wrapper.new"
+    if ($WinSW) { Copy-Item -LiteralPath $WinSW -Destination $wrapper -Force }
     elseif (-not (Test-Path -LiteralPath $serviceExe)) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $WinSWUrl -OutFile $serviceExe -UseBasicParsing
+        Invoke-WebRequest -Uri $WinSWUrl -OutFile $wrapper -UseBasicParsing
     }
-    try { Assert-WinSWHash $serviceExe }
-    catch { Remove-Item -LiteralPath $serviceExe -Force; throw }
-    [IO.File]::WriteAllText($serviceXml, (New-ServiceXml -InstallDir $InstallDir -DataDir $DataDir -MasterUrl $MasterUrl -CaFile $caFile -Port $Port),
-        (New-Object Text.UTF8Encoding($false)))
+    if (Test-Path -LiteralPath $wrapper) {
+        try { Assert-WinSWHash $wrapper }
+        catch { Remove-Item -LiteralPath $wrapper -Force; throw }
+    }
+    else { Assert-WinSWHash $serviceExe }  # the installed one; a bad one is left for -WinSW to replace
+    if (-not (Test-Path -LiteralPath $serviceExe)) { Move-Item -LiteralPath $wrapper -Destination $serviceExe -Force }
 
-    if (-not $upgrade) { Invoke-ServiceTool $serviceExe 'install' }
-    Invoke-ServiceTool $serviceExe 'start'
+    if ($upgrade) { Invoke-ServiceTool $serviceExe 'stopwait' }  # "stop" returns while the folder is still in use
+    $previousXml = if (Test-Path -LiteralPath $serviceXml) { [IO.File]::ReadAllText($serviceXml) }
+    try {
+        if (Test-Path -LiteralPath $wrapper) { Move-Item -LiteralPath $wrapper -Destination $serviceExe -Force }
+        Switch-Folder "$agentDir.new" $agentDir
+        Switch-Folder "$venvDir.new" $venvDir
+        [IO.File]::WriteAllText($serviceXml, (New-ServiceXml -InstallDir $InstallDir -DataDir $DataDir -MasterUrl $MasterUrl -CaFile $caFile -Port $Port),
+            (New-Object Text.UTF8Encoding($false)))
+        if (-not $upgrade) { Invoke-ServiceTool $serviceExe 'install' }
+        Invoke-ServiceTool $serviceExe 'start'
+    }
+    catch {
+        $problem = $_
+        if ($upgrade) {
+            try {
+                Restore-Folder $agentDir
+                Restore-Folder $venvDir
+                if ($previousXml) { [IO.File]::WriteAllText($serviceXml, $previousXml, (New-Object Text.UTF8Encoding($false))) }
+                Invoke-ServiceTool $serviceExe 'start'
+                Write-Warning 'The upgrade failed; the previous version was put back and started.'
+            }
+            catch { Write-Warning "The previous version could not be started again: $($_.Exception.Message)" }
+        }
+        throw $problem
+    }
+    foreach ($old in "$agentDir.old", "$venvDir.old") {
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
+    }
     Write-Host "The service $ServiceName is running. Its log is in $DataDir\logs (open it from an elevated shell)."
     Write-Host 'Scheduled-task events (4698) are only logged after this, which this script does not run for you:'
     Write-Host "  $AuditCommand"
-    Register-Host "$InstallDir\venv\Scripts\python.exe" $agentDir $keyFile $MasterUrl $caFile
+    Register-Host "$venvDir\Scripts\python.exe" $agentDir $keyFile $MasterUrl $caFile
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
