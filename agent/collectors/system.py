@@ -342,7 +342,8 @@ def collect_system() -> dict[str, Any]:
             "total_bytes": mem.total,
             "available_bytes": mem.available,
             "used_bytes": mem.used,  # total - available, i.e. what is really in use
-            "free_bytes": mem.free,
+            # Windows reports "free" as the same number as "available": no figure rather than a repeated one.
+            "free_bytes": None if agent_config.WINDOWS else mem.free,
             "buffers_bytes": getattr(mem, "buffers", meminfo.get("Buffers")),
             "cached_bytes": getattr(mem, "cached", meminfo.get("Cached")),
             "active_bytes": getattr(mem, "active", meminfo.get("Active")),

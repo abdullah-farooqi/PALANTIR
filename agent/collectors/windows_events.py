@@ -38,13 +38,10 @@ COMMAND_TIMEOUT_SECONDS = 8
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
 
 _NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
-_GENERAL = "Level=1 or Level=2 or Level=3"
-_SELECT = {
-    "Security": "EventID=1102 or EventID=4625 or EventID=4720 or EventID=4732 or EventID=4698",  # logons would flood
-    "System": f"{_GENERAL} or EventID=104 or EventID=7045",
-    "Application": _GENERAL,
-    SYSMON: "",  # everything Sysmon was configured to record
-}
+_SECURITY = "EventID=1102 or EventID=4625 or EventID=4720 or EventID=4732 or EventID=4698"  # logons would flood
+_ALWAYS = {"System": "EventID=104 or EventID=7045"}
+# Event level -> the syslog priority it is worth, so LOG_MIN_PRIORITY means what it means on Linux. 0 is "always".
+_LEVEL_PRIORITY = {1: 2, 2: 3, 3: 4, 4: 6, 0: 6, 5: 7}
 _LEVELS = {1: "critical", 2: "error", 3: "warning", 5: "debug"}
 _ALARMING = {("System", 104), ("Security", 1102), ("Security", 4625)}
 _NOTABLE = {("System", 7045), ("Security", 4720), ("Security", 4732), ("Security", 4698)}
@@ -53,6 +50,7 @@ _NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _DENIED = "not readable by this account"
 
 _BEHIND: dict[str, float] = {}
+_SAID = {"problems": ""}
 _LOCK = threading.Lock()
 
 
@@ -66,6 +64,7 @@ class _Reading(NamedTuple):
 def reset() -> None:
     with _LOCK:
         _BEHIND.clear()
+        _SAID["problems"] = ""
 
 
 def _wevtutil(*arguments: str) -> subprocess.CompletedProcess:
@@ -84,10 +83,23 @@ def channels() -> list[str]:
     return found
 
 
+def _selection(channel: str) -> str:
+    """Which events of a channel are wanted; "" is all of them (the default for System and Application, as the
+    journal on Linux sends everything, and always for Sysmon, which records only what it was configured to)."""
+    if channel == "Security":
+        return _SECURITY
+    wanted = [level for level, priority in _LEVEL_PRIORITY.items() if priority <= agent_config.LOG_MIN_PRIORITY]
+    if channel == SYSMON or len(wanted) == len(_LEVEL_PRIORITY):
+        return ""
+    levels = [f"Level={level}" for level in sorted(wanted or [1])]  # an empty list would ask for everything
+    return " or ".join([*levels, *([_ALWAYS[channel]] if channel in _ALWAYS else [])])
+
+
 def _query(channel: str, since: float) -> str:
     moment = datetime.fromtimestamp(int(since * 1000) / 1000, timezone.utc).isoformat(timespec="milliseconds")
     time_filter = f"TimeCreated[@SystemTime>='{moment.replace('+00:00', 'Z')}']"
-    wanted = f"({_SELECT[channel]}) and " if _SELECT[channel] else ""
+    selection = _selection(channel)
+    wanted = f"({selection}) and " if selection else ""
     return f"*[System[{wanted}{time_filter}]]"
 
 
@@ -201,6 +213,13 @@ def _fitting(events: list[dict[str, Any]]) -> int:
     return len(events)
 
 
+def _say(problems: str) -> None:
+    """The reply's reason reaches nobody on a streaming host, so a change goes to the service log."""
+    if problems != _SAID["problems"]:
+        print(f"[palantir-collector] event logs: {problems or 'all readable'}", flush=True)
+        _SAID["problems"] = problems
+
+
 def collect(since: float, limit: int, redact: bool = True) -> dict[str, Any]:
     """Events from `since` on, oldest first, at most `limit`. `has_more` says the next call will find more."""
     limit = max(1, min(limit, agent_config.LOG_LIMIT_MAX))
@@ -234,6 +253,7 @@ def collect(since: float, limit: int, redact: bool = True) -> dict[str, Any]:
             _BEHIND[channel] = min(event["timestamp_epoch"], _BEHIND.get(channel, event["timestamp_epoch"]))
             more = True
         events = events[:keep]
+        _say("; ".join(problems))
     payload = {"events": events, "next_since": max([since, *(event["timestamp_epoch"] for event in events)]),
                "has_more": more}
     if problems:

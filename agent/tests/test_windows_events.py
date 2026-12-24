@@ -102,12 +102,38 @@ def test_the_queries_ask_only_for_what_is_wanted(monkeypatch):
     _read()
     queries = {channel: options["/q"] for channel, options in fake.calls}
     assert set(queries) == {"Security", "System", "Application"}  # Sysmon is not installed, so it is not asked
-    assert "Level=1 or Level=2 or Level=3 or EventID=104 or EventID=7045" in queries["System"]
-    assert "EventID=104" not in queries["Application"]
+    # Every level, information included: a Linux host sends its info lines too.
+    assert queries["System"].startswith("*[System[TimeCreated[") and queries["Application"].startswith("*[System[TimeCreated[")
     assert "EventID=1102 or EventID=4625 or EventID=4720 or EventID=4732 or EventID=4698" in queries["Security"]
     assert "Level" not in queries["Security"]
     assert all(options["/uni"] == "true" and options["/f"] == "RenderedXml" and options["/rd"] == "false"
                and 0 < int(options["/c"]) <= 500 for _, options in fake.calls)
+
+
+def test_log_min_priority_narrows_the_levels_as_it_does_on_linux(monkeypatch):
+    monkeypatch.setattr(agent_config, "LOG_MIN_PRIORITY", 4)
+    fake = _wevtutil(monkeypatch, channels={})
+    _read()
+    queries = {channel: options["/q"] for channel, options in fake.calls}
+    assert "(Level=1 or Level=2 or Level=3 or EventID=104 or EventID=7045) and TimeCreated" in queries["System"]
+    assert "(Level=1 or Level=2 or Level=3) and TimeCreated" in queries["Application"]
+    assert "EventID=4625" in queries["Security"] and "Level" not in queries["Security"]
+
+
+def test_an_information_event_is_sent_as_info(monkeypatch):
+    _wevtutil(monkeypatch, channels={"Application": [(BASE, event("Application", 1, level=4))],
+                                     "System": [(BASE, event("System", 2, level=0))]})
+    assert [item["severity"] for item in _read()["data"]["events"]] == ["info", "info"]
+
+
+def test_a_channel_that_fails_is_said_in_the_service_log_once(monkeypatch, capsys):
+    fake = _wevtutil(monkeypatch, channels={}, broken=["System"])
+    _read()
+    _read()
+    assert capsys.readouterr().out.count("System: did not answer") == 1
+    fake.broken.clear()
+    _read()
+    assert "event logs: all readable" in capsys.readouterr().out
 
 
 def test_sysmon_is_read_only_where_it_is_installed(monkeypatch):

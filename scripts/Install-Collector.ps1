@@ -186,7 +186,7 @@ function Register-Host([string]$Python, [string]$AgentDir, [string]$KeyFile, [st
     $token = Read-EnrollToken
     if (-not $token) {
         $id = & $Python -B "$AgentDir\register.py" --machine-id
-        Write-Host "Not registered. Run this again with the enroll token, or add the host on the master as stream://$id with the key in $KeyFile"
+        Write-Host "No registration sent; a host that is already registered stays registered. To register it, run this again with the enroll token, or add it on the master as stream://$id with the key in $KeyFile"
         return
     }
     $OutputEncoding = New-Object Text.UTF8Encoding($false)  # for the pipe to Python

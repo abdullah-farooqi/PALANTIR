@@ -82,13 +82,21 @@ A Windows host serves and streams the same payload shapes, with
 - `services` come from the Service Control Manager (`manager` is `windows-scm`).
   No service is reported as `failed`.
 - CPU times hold `user`, `system` and `idle` only, and there is no load average.
+  `memory.free_bytes` is null: Windows gives it the same value as available.
+  "System Idle Process" is not listed. There are no temperatures.
+- `block_devices` are the physical disks. `protocol_counters` hold TCP, UDP and IP
+  (not ICMP) under the `/proc/net/snmp` names; they are 32-bit and wrap.
+- `firewall.ruleset` holds `profiles` (name, enabled, default actions), not an
+  nftables ruleset. The web UI cannot display it yet.
 - Filesystems are drive letters (`C:\`), so nothing has the mount point `/`. The
   master takes `C:\` as the root disk.
 - Logs are event logs read through `wevtutil`; no log file is read. The source is
   `System`, `Application`, `Security` or `Sysmon`, and every message starts with
-  `[Source/EventID]` in any display language. Read: critical, error and warning
-  events of System and Application, System 104 and 7045, Security 1102, 4625,
-  4720, 4732 and 4698, and everything from Sysmon where it is already installed.
+  `[Source/EventID]` in any display language. Read: every level of System and
+  Application (`LOG_MIN_PRIORITY` narrows it as on Linux; `4` keeps warnings and
+  worse, plus System 104 and 7045), Security 1102, 4625, 4720, 4732 and 4698
+  only, and everything from Sysmon where it is already installed. A channel that
+  cannot be read is also noted once in the service log.
   4698 is only written when "Other Object Access Events" auditing is on. One read
   takes at most 500 events per channel and 4 MiB in all, and `has_more` says that
   more wait. A message is cut at 16384 characters and an event keeps 40 data

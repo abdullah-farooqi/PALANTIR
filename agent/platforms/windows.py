@@ -45,7 +45,7 @@ def collect_storage() -> dict[str, Any]:
         "filesystems": filesystems,
         "unresponsive_mounts": unresponsive,
         "disk_io": _disk_io(),
-        "block_devices": [],
+        "block_devices": windows.block_devices(),
         "raid": {"detected": False, "arrays": [], "mdstat_raw": "", "reason": windows.UNSUPPORTED["raid"]},
     }, "available" if filesystems and not unresponsive else "partial")
 

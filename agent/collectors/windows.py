@@ -239,7 +239,76 @@ def time_sync() -> dict[str, Any]:
     return {"status": "available", "synchronized": synchronized, "ntp_enabled": None, "source": "w32tm"}
 
 
+# --- disks ------------------------------------------------------------------------------------------------------------
+
+_REMOVABLE_BUSES = {"usb", "sd", "mmc", "7", "12", "13"}  # Get-PhysicalDisk gives names or their numbers
+_VIRTUAL_BUSES = {"virtual", "file backed virtual", "14", "15"}
+
+
+def _read_disks() -> list[dict[str, Any]] | None:
+    rows = _powershell_rows("Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,Size,MediaType,BusType")
+    if rows is None:
+        return None
+    devices = []
+    for row in rows[:128]:
+        number = str(row.get("DeviceId") or "")
+        if not number.isdigit():
+            continue
+        media, bus, size = str(row.get("MediaType")).lower(), str(row.get("BusType")).lower(), row.get("Size")
+        devices.append({
+            "name": f"PhysicalDrive{number}",  # the name psutil's disk counters use
+            "size_bytes": size if isinstance(size, int) and size >= 0 else None,
+            "rotational": True if media in {"hdd", "3"} else False if media in {"ssd", "4"} else None,
+            "removable": bus in _REMOVABLE_BUSES,
+            "model": " ".join(str(row.get("FriendlyName") or "").split())[:128] or None,
+            "kind": "nvme" if bus in {"nvme", "17"} else "virtual" if bus in _VIRTUAL_BUSES else "disk",
+        })
+    return devices
+
+
+_DISKS = _Slow(_read_disks, 300)
+
+
+def block_devices() -> list[dict[str, Any]]:
+    _, devices = _DISKS.get()
+    return devices or []
+
+
 # --- network ----------------------------------------------------------------------------------------------------------
+
+# The DWORD positions in MIB_TCPSTATS, MIB_UDPSTATS and MIB_IPSTATS, under the names /proc/net/snmp uses.
+_PROTOCOL_TABLES = {
+    "Tcp": ("GetTcpStatisticsEx", {"ActiveOpens": 4, "PassiveOpens": 5, "AttemptFails": 6, "EstabResets": 7, "CurrEstab": 8,
+                                   "InSegs": 9, "OutSegs": 10, "RetransSegs": 11, "InErrs": 12, "OutRsts": 13}),
+    "Udp": ("GetUdpStatisticsEx", {"InDatagrams": 0, "NoPorts": 1, "InErrors": 2, "OutDatagrams": 3}),
+    "Ip": ("GetIpStatisticsEx", {"InReceives": 2, "InHdrErrors": 3, "InAddrErrors": 4, "InDiscards": 7, "InDelivers": 8,
+                                 "OutRequests": 9, "OutDiscards": 11, "OutNoRoutes": 12, "ReasmFails": 16, "FragFails": 18}),
+}
+
+
+def _statistics(function: str, family: int) -> list[int] | None:
+    """One table from the IP Helper library: plain numbers, the same in every display language."""
+    try:
+        import ctypes
+
+        table = (ctypes.c_uint32 * 64)()  # larger than any of the three
+        failed = getattr(ctypes.windll.iphlpapi, function)(ctypes.byref(table), family)
+    except (AttributeError, OSError):
+        return None
+    return None if failed else list(table)
+
+
+def protocol_counters() -> dict[str, dict[str, int]]:
+    """IPv4 and IPv6 added together, as Linux counts TCP. 32-bit counters: they wrap on a busy, long-running host."""
+    counters = {}
+    for protocol, (function, columns) in _PROTOCOL_TABLES.items():
+        tables = [table for table in (_statistics(function, 2), _statistics(function, 23)) if table]
+        if tables:
+            counters[protocol] = {name: sum(table[index] for table in tables) for name, index in columns.items()}
+    return counters
+
+
+# --- the firewall and adapters ----------------------------------------------------------------------------------------
 
 _ACTIONS = {0: "not_configured", 2: "allow", 4: "block"}
 
@@ -356,6 +425,7 @@ def reset() -> None:
     """Forget everything remembered (tests)."""
     _FIREWALL.reset()
     _ADAPTERS.reset()
+    _DISKS.reset()
     _CHASSIS_TAG["value"] = ""
 
 

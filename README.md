@@ -172,7 +172,7 @@ You need Python 3.10 or newer installed for all users (`winget install Python.Py
 
 Running the installer again upgrades the service and keeps the host's key; `-Uninstall` removes it. The service's log is in `%ProgramData%\PALANTIR\logs`.
 
-Not on Windows yet: containers, virtual machines and packet capture. Event logs arrive in the host's logs, but the master has no alert rules for them yet. The host card's Disk figure and the root-disk alert are those of drive `C:`. The card's CPU history stays empty, as for any streaming host: the master only fetches CPU samples from hosts it polls. Details are in [docs/agent-contract.md](docs/agent-contract.md#windows-hosts).
+Not on Windows yet: containers, virtual machines, temperatures and packet capture, and the web UI cannot show the firewall profiles. Event logs arrive in the host's logs, but the master has no alert rules for them yet. The host card's Disk figure and the root-disk alert are those of drive `C:`. The card's CPU history stays empty, as for any streaming host: the master only fetches CPU samples from hosts it polls. Details are in [docs/agent-contract.md](docs/agent-contract.md#windows-hosts).
 
 ---
 

@@ -16,7 +16,7 @@ import agent_config  # noqa: E402
 import canonical  # noqa: E402
 import capabilities  # noqa: E402
 import platforms  # noqa: E402
-from collectors import identity, kernel_stats, network, storage, system, windows_events  # noqa: E402
+from collectors import identity, kernel_stats, network, processes, storage, system, windows_events  # noqa: E402
 from collectors import windows as readers  # noqa: E402
 from platforms import windows as table  # noqa: E402
 
@@ -377,3 +377,50 @@ def test_every_category_answers_on_a_real_windows_host(monkeypatch):
         reply = collect()
         assert reply["status"] in {"available", "partial", "unsupported"}, (name, reply)
         json.dumps(reply)
+
+
+# --- what the first real master showed --------------------------------------------------------------------------------
+
+def test_memory_that_windows_cannot_tell_apart_from_available_is_left_out(monkeypatch, windows):
+    _commands(monkeypatch, {})
+    memory = system.collect_system()["data"]["memory"]
+    assert memory["free_bytes"] is None and memory["available_bytes"] > 0
+
+
+def test_the_idle_process_is_not_a_process(monkeypatch, windows):
+    Fake = namedtuple("Fake", "info")
+    found = [Fake({"pid": 0, "name": "System Idle Process"}), Fake({"pid": 8, "name": "work.exe"})]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(found))
+    monkeypatch.setattr(processes, "_ppid_map", lambda: {})
+    data = processes.collect_processes()["data"]
+    assert data["process_count"] == 1
+    assert [row["name"] for row in data["rows"]] == ["work.exe"] == [row["name"] for row in data["top_by_rss"]]
+
+
+DISKS = json.dumps([
+    {"DeviceId": "0", "FriendlyName": "KXG NVMe 512GB", "Size": 512110190592, "MediaType": "SSD", "BusType": "NVMe"},
+    {"DeviceId": "1", "FriendlyName": "Old  disk", "Size": 1000204886016, "MediaType": 3, "BusType": 7},
+    {"DeviceId": "x", "FriendlyName": "no number", "Size": -1, "MediaType": None, "BusType": None}])
+
+
+def test_physical_disks_are_the_block_devices(monkeypatch, windows):
+    _commands(monkeypatch, {"Get-PhysicalDisk": (0, DISKS)})
+    devices = _wait_for(readers.block_devices, bool)
+    assert devices == [
+        {"name": "PhysicalDrive0", "size_bytes": 512110190592, "rotational": False, "removable": False,
+         "model": "KXG NVMe 512GB", "kind": "nvme"},
+        {"name": "PhysicalDrive1", "size_bytes": 1000204886016, "rotational": True, "removable": True,
+         "model": "Old disk", "kind": "disk"}]
+
+
+def test_protocol_counters_use_the_names_linux_uses_and_add_both_address_families(monkeypatch, windows):
+    monkeypatch.setattr(readers, "_statistics", lambda function, family: list(range(30)) if function != "GetUdpStatisticsEx" else [5, 1, 2, 7, 3])
+    counters = readers.protocol_counters()
+    assert counters["Tcp"]["ActiveOpens"] == 8 and counters["Tcp"]["RetransSegs"] == 22 and counters["Tcp"]["CurrEstab"] == 16
+    assert counters["Udp"] == {"InDatagrams": 10, "NoPorts": 2, "InErrors": 4, "OutDatagrams": 14}
+    assert counters["Ip"]["InReceives"] == 4 and counters["Ip"]["OutRequests"] == 18
+
+
+def test_a_protocol_table_that_cannot_be_read_is_left_out(monkeypatch, windows):
+    monkeypatch.setattr(readers, "_statistics", lambda function, family: None)
+    assert readers.protocol_counters() == {}

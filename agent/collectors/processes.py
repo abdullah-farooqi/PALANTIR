@@ -28,6 +28,8 @@ def _process_infos():
     parents = _ppid_map()
     for proc in psutil.process_iter(attrs=[name for name in attrs if name not in {"ppid", "status"}]):
         info = dict(proc.info)
+        if info.get("pid") == 0:  # "System Idle Process" is the processor doing nothing, not a program using it
+            continue
         info.setdefault("ppid", parents.get(info.get("pid")))
         yield info
 

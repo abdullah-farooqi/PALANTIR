@@ -77,6 +77,8 @@ def collect_network() -> dict[str, Any]:
                 name: int(value) if value.lstrip("-").isdigit() else value
                 for name, value in zip(names, columns)
             }
+    if agent_config.WINDOWS:
+        protocols = windows.protocol_counters()
     return _status_data(
         {"interfaces": interfaces, "protocol_counters": protocols, "firewall": _firewall_state(), **kernel_stats.network_stats()},
         "available" if interfaces else "partial",
