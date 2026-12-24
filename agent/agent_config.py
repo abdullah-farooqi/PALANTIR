@@ -38,7 +38,19 @@ else:
     STATE_DIR = Path("/var/lib/palantir-agent")
 
 
-AGENT_TOKEN = os.getenv("PALANTIR_AGENT_TOKEN", "")
+def _agent_token() -> str:
+    """This collector's key: from the environment, or from a file that the service settings only name."""
+    value, path = os.getenv("PALANTIR_AGENT_TOKEN", ""), os.getenv("PALANTIR_AGENT_TOKEN_FILE", "")
+    if value or not path:
+        return value
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            return handle.readline(512).strip()
+    except (OSError, UnicodeError):
+        return ""  # no key: every guarded route refuses and streaming does not start
+
+
+AGENT_TOKEN = _agent_token()
 
 
 LOG_MIN_PRIORITY = int(os.getenv("LOG_MIN_PRIORITY", "7"))

@@ -179,6 +179,10 @@ jobs:
       - name: Run host collector tests
         run: python -m pytest -q agent/tests
 
+      - name: Test the Windows installer
+        shell: powershell
+        run: ./scripts/tests/Test-InstallCollector.ps1
+
   frontend-build:
     name: Frontend Build & Verification
     runs-on: ubuntu-latest
