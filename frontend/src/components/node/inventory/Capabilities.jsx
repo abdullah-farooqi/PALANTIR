@@ -2,7 +2,7 @@ import { Empty } from '../../ui/ui';
 
 // What the collector on the host can read, in the words a person would use.
 const INFO = {
-  system: 'CPU, memory and uptime', storage: 'Disks and their activity', network: 'Interfaces and traffic', services: 'systemd services',
+  system: 'CPU, memory and uptime', storage: 'Disks and their activity', network: 'Interfaces and traffic', services: 'Services (systemd, OpenRC, runit or SysV)',
   processes: 'Running processes', connections: 'Open network connections', firewall: 'Firewall rules', logs: 'System and application logs',
   cpu_sampling: 'Per-second CPU history', packet_capture: 'Network packet capture',
   docker: 'Docker containers: list, start, stop, restart, logs', podman: 'Podman containers', containerd: 'containerd containers', lxc: 'LXC containers', lxd: 'LXD containers', kubernetes: 'Kubernetes pods',

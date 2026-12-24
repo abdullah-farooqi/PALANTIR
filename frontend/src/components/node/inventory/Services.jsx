@@ -65,7 +65,7 @@ export function Services({ latest, filter }) {
         rowKey={(r) => r.unit}
         filter={filter}
         initialSort={{ key: 'active', dir: 'asc' }}
-        empty={emptyMsg(latest, 'services', 'systemd services (the collector needs the host D-Bus socket mounted)')}
+        empty={emptyMsg(latest, 'services', 'services (on systemd hosts the collector needs the host D-Bus socket mounted)')}
       />
     </>
   );

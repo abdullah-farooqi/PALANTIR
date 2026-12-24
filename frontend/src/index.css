@@ -1892,6 +1892,10 @@ select option:checked { background: #26301a; color: #2196F3; }
 .host-silent { margin: 14px 0 4px; color: #B5B5B5; font: 12px/1.5 'JetBrains Mono', monospace; }
 .host-silent strong { color: #FFFFFF; font-weight: 600; }
 
+/* One line under the card header: where the host runs, then anything that needs attention. */
+.host-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0 0; color: #B5B5B5; font: 12px/1.5 'JetBrains Mono', monospace; }
+.host-facts .host-notice { color: #eab308; }
+
 /* Click targets: at least 24px in both directions (WCAG 2.2 AA), so a row checkbox or a column header is easy to hit. */
 .tbl th .th-sort { display: inline-flex; align-items: center; min-height: 28px; padding: 0 4px; margin: 0 -4px; }
 table input[type="checkbox"] { width: 18px; height: 18px; margin: 3px; accent-color: #2196F3; cursor: pointer; }

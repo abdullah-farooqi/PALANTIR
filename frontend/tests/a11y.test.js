@@ -76,6 +76,11 @@ test('the operating system comes only from what the host reported', () => {
   assert.equal(distroFor({ ID: 'arch', NAME: 'Arch Linux' }).label, 'Arch Linux');
   assert.equal(distroFor({ ID: 'linuxmint', ID_LIKE: 'ubuntu debian' }).label, 'Linux Mint');
   assert.equal(distroFor({ ID: 'ubuntu', ID_LIKE: 'debian' }).label, 'Ubuntu');
+  // Amazon Linux says it is "like" Fedora, but its own name wins; it shows the generic icon until it has its own.
+  assert.equal(distroFor({ ID: 'amzn', NAME: 'Amazon Linux', ID_LIKE: 'fedora' }).label, 'Amazon Linux');
+  assert.equal(distroFor({ ID: 'amzn', NAME: 'Amazon Linux' }).img, '/img/linux.png');
+  assert.equal(distroFor({ ID: 'opensuse-leap', ID_LIKE: 'suse opensuse' }).label, 'SUSE');
+  assert.equal(distroFor({ ID: 'alpine' }).label, 'Alpine');
   assert.equal(distroFor({ ID: 'rocky', ID_LIKE: 'rhel centos fedora' }).badgeClass, 'redhat');
   assert.equal(distroFor({ NAME: 'Search Appliance OS', PRETTY_NAME: 'Popular Linux' }).label, 'Linux OS');
   // A host that has sent nothing shows its saved type; what it reports wins over that.
