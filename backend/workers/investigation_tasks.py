@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 
 from core.config import settings
 from core.database import get_sync_session
+from core.filesystems import root_filesystem
 from core.investigation_contracts import InvestigationEvidenceResult
 from models.alert import AlertEvent
 from models.anomaly import AnomalyEvent
@@ -74,7 +75,7 @@ def _evidence(session, investigation: AgentInvestigation, node: MonitoredNode, n
                         "disk_devices": len(io_list),
                     }
                     if fs_list:
-                        root_fs = next((f for f in fs_list if f.get("mountpoint") == "/"), fs_list[0])
+                        root_fs = root_filesystem(fs_list) or fs_list[0]
                         if root_fs.get("percent") is not None:
                             values["root_used_pct"] = round(float(root_fs["percent"]), 1)
                 elif row.category == "processes":

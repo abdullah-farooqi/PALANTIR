@@ -9,6 +9,7 @@ from typing import Any, Dict, List, NamedTuple, Optional
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from core.filesystems import root_filesystem
 from integrations.agent.client import AgentCollectorClient
 from models.alert import AlertEvent
 from models.category_status import CategoryCollectionStatus
@@ -187,7 +188,7 @@ def alert_values(category: str, data: Dict[str, Any], typed: Dict[str, Optional[
                 "swap_pct": _finite(swap.get("percent")), "load_avg_1m": typed.get("load_avg")}
     if category == "storage":
         filesystems = [f for f in data.get("filesystems") or [] if isinstance(f, dict)]
-        root = next((f for f in filesystems if f.get("mountpoint") == "/"), {})
+        root = root_filesystem(filesystems) or {}
         used = [v for v in (_finite(f.get("percent")) for f in filesystems) if v is not None]
         return {"root_used_pct": _finite(root.get("percent")), "max_disk_used_pct": max(used, default=None)}
     if category == "network":

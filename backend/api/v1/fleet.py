@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 from core.config import settings
 from core.api_auth import require_operator
 from core.database import get_session
+from core.filesystems import root_filesystem
 from models.alert import AlertEvent
 from models.anomaly import AnomalyEvent
 from models.category_status import CategoryCollectionStatus
@@ -281,7 +282,7 @@ async def get_fleet_hosts(session: AsyncSession = Depends(get_session)):
         load = data.get("load_average") if isinstance(data.get("load_average"), list) else []
         filesystems = [f for f in _payload(storage.get(node.id)).get("filesystems") or [] if isinstance(f, dict)]
         fs_used = [f.get("percent") for f in filesystems if isinstance(f.get("percent"), (int, float))]
-        root = next((f for f in filesystems if f.get("mountpoint") == "/"), None)
+        root = root_filesystem(filesystems)
         net = network.get(node.id)
         items.append({
             "node_id": node.id,

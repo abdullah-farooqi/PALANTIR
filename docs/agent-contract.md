@@ -82,7 +82,8 @@ A Windows host serves and streams the same payload shapes, with
 - `services` come from the Service Control Manager (`manager` is `windows-scm`).
   No service is reported as `failed`.
 - CPU times hold `user`, `system` and `idle` only, and there is no load average.
-- Filesystems are drive letters (`C:\`), so nothing has the mount point `/`.
+- Filesystems are drive letters (`C:\`), so nothing has the mount point `/`. The
+  master takes `C:\` as the root disk.
 - Logs are event logs read through `wevtutil`; no log file is read. The source is
   `System`, `Application`, `Security` or `Sysmon`, and every message starts with
   `[Source/EventID]` in any display language. Read: critical, error and warning

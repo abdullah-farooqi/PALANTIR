@@ -80,6 +80,23 @@ async def test_fleet_hosts_carries_everything_a_grid_card_shows(client):
 
 
 @pytest.mark.asyncio
+async def test_a_windows_card_shows_drive_c_as_its_disk(client):
+    from models.metric import MetricSnapshot
+
+    node = await _node()
+    async with AsyncSessionLocal() as session:
+        session.add(MetricSnapshot(node_id=node.id, collected_at=datetime.now(timezone.utc), category="storage",
+                                   data={"data": {"filesystems": [
+                                       {"mountpoint": "D:\\", "percent": 90.0, "used_bytes": 9, "total_bytes": 10},
+                                       {"mountpoint": "C:\\", "percent": 61.0, "used_bytes": 610, "total_bytes": 1000}]}}))
+        await session.commit()
+    [card] = [item for item in (await client.get("/api/v1/fleet/hosts")).json()["items"] if item["node_id"] == node.id]
+    telemetry = card["telemetry"]
+    assert (telemetry["disk_root_pct"], telemetry["disk_root_used_bytes"], telemetry["disk_root_total_bytes"]) == (61.0, 610, 1000)
+    assert telemetry["disk_max_pct"] == 90.0
+
+
+@pytest.mark.asyncio
 async def test_kill_names_the_exact_process_the_operator_clicked(client, monkeypatch):
     from integrations.agent.client import AgentCollectorClient
 

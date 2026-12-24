@@ -196,6 +196,10 @@ def test_network_alert_values_take_the_busiest_real_interface_and_counted_half_o
     assert alert_values("storage", {"filesystems": [{"mountpoint": "/boot", "percent": 99},
                                                     {"mountpoint": "/", "percent": 46.3}]}, {}) == {
         "root_used_pct": 46.3, "max_disk_used_pct": 99.0}
+    # A Windows host has drive letters and no "/": Windows is on C:.
+    assert alert_values("storage", {"filesystems": [{"mountpoint": "D:\\", "percent": 99},
+                                                    {"mountpoint": "C:\\", "percent": 61}]}, {}) == {
+        "root_used_pct": 61.0, "max_disk_used_pct": 99.0}
 
 
 def test_the_offline_hosts_poll_does_not_hold_back_the_main_poll():
