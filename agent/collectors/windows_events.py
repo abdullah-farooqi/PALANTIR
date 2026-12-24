@@ -6,14 +6,17 @@ and the same redaction as every other log source. Only the live channels are rea
 
 Each message starts with "[Channel/EventID]", which the master's rules match whatever language Windows speaks.
 
-A channel that could not be read completely (too many events, a small limit, a time-out) keeps its own position in
-`_BEHIND`, so the caller's single "newest line" cursor cannot skip over what it still holds.
-shortcut: that position is in memory; a restart in the middle of a backlog resumes from the master's cursor.
+The caller keeps one "newest line" time, which is not enough to say where each channel was: a line can be logged with
+an earlier time than one already sent from another channel, and a clock can be set back. So each channel is followed
+by its record numbers in `_CURSORS`. A caller that asks from further back than it was answered starts over from there.
+shortcut: the positions are in memory. A restart resumes from the caller's time, a little early (the master stores a
+repeated event once).
 """
 
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
 import subprocess
@@ -35,6 +38,7 @@ MAX_FIELD_CHARS = 1024
 # The master refuses a streamed batch over 8 MiB unpacked, and the snapshots share it.
 REPLY_BUDGET_BYTES = 4 * 1024 * 1024
 COMMAND_TIMEOUT_SECONDS = 8
+RESTART_OVERLAP_SECONDS = 60
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
 
 _NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
@@ -49,7 +53,9 @@ _NOTABLE = {("System", 7045), ("Security", 4720), ("Security", 4732), ("Security
 _NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _DENIED = "not readable by this account"
 
-_BEHIND: dict[str, float] = {}
+# channel -> {"floor": time} until its first event, then {"record": number}; "slow" counts time-outs in a row
+_CURSORS: dict[str, dict[str, float]] = {}
+_ANSWERED: dict[str, float | None] = {"since": None}
 _SAID = {"problems": ""}
 _LOCK = threading.Lock()
 
@@ -59,11 +65,14 @@ class _Reading(NamedTuple):
     full: bool  # there may be more after the last one
     problem: str | None
     denied: bool
+    last: int | None = None  # the highest record number in the answer, readable or not
+    timed_out: bool = False
 
 
 def reset() -> None:
     with _LOCK:
-        _BEHIND.clear()
+        _CURSORS.clear()
+        _ANSWERED["since"] = None
         _SAID["problems"] = ""
 
 
@@ -95,12 +104,30 @@ def _selection(channel: str) -> str:
     return " or ".join([*levels, *([_ALWAYS[channel]] if channel in _ALWAYS else [])])
 
 
-def _query(channel: str, since: float) -> str:
-    moment = datetime.fromtimestamp(int(since * 1000) / 1000, timezone.utc).isoformat(timespec="milliseconds")
-    time_filter = f"TimeCreated[@SystemTime>='{moment.replace('+00:00', 'Z')}']"
+def _query(channel: str, position: dict[str, float]) -> str:
+    if "record" in position:
+        where = f"EventRecordID>{int(position['record'])}"
+    else:
+        moment = datetime.fromtimestamp(int(position["floor"] * 1000) / 1000, timezone.utc).isoformat(timespec="milliseconds")
+        where = f"TimeCreated[@SystemTime>='{moment.replace('+00:00', 'Z')}']"
     selection = _selection(channel)
     wanted = f"({selection}) and " if selection else ""
-    return f"*[System[{wanted}{time_filter}]]"
+    return f"*[System[{wanted}{where}]]"
+
+
+def _highest_record(text: str) -> int | None:
+    found = [int(number) for number in re.findall(r"<EventRecordID>(\d{1,18})</EventRecordID>", text)]
+    return max(found, default=None)
+
+
+def _cleared(channel: str, record: float) -> bool:
+    """Clearing a log starts its record numbers again: the newest one is then lower than where we had got to."""
+    try:
+        done = _wevtutil("qe", channel, "/q:*", "/f:RenderedXml", "/c:1", "/rd:true", "/uni:true", "/e:Events")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    newest = _highest_record(done.stdout.decode("utf-16", errors="replace")) if not done.returncode else None
+    return newest is not None and newest < record
 
 
 def _epoch(system_time: str) -> float:
@@ -174,12 +201,12 @@ def _parse(channel: str, chunk: str, redact: bool) -> dict[str, Any] | None:
                   system.findtext(f"{_NS}Computer") or "", text, data, redact)
 
 
-def _read(channel: str, since: float, count: int, redact: bool) -> _Reading:
+def _read(channel: str, position: dict[str, float], count: int, redact: bool) -> _Reading:
     try:
-        done = _wevtutil("qe", channel, f"/q:{_query(channel, since)}", "/f:RenderedXml", f"/c:{count}", "/rd:false",
+        done = _wevtutil("qe", channel, f"/q:{_query(channel, position)}", "/f:RenderedXml", f"/c:{count}", "/rd:false",
                          "/uni:true", "/e:Events")
     except subprocess.TimeoutExpired:
-        return _Reading([], False, f"did not answer within {COMMAND_TIMEOUT_SECONDS} s", False)
+        return _Reading([], False, f"did not answer within {COMMAND_TIMEOUT_SECONDS} s", False, timed_out=True)
     except (OSError, subprocess.SubprocessError) as exc:
         return _Reading([], False, f"wevtutil could not run ({type(exc).__name__})", False)
     if done.returncode:
@@ -200,7 +227,7 @@ def _read(channel: str, since: float, count: int, redact: bool) -> _Reading:
             continue  # one unreadable event must not cost the others
         if found:
             events.append(found)
-    return _Reading(events, len(chunks) >= count, None, False)
+    return _Reading(events, len(chunks) >= count, None, False, last=_highest_record(text))
 
 
 def _fitting(events: list[dict[str, Any]]) -> int:
@@ -221,41 +248,47 @@ def _say(problems: str) -> None:
 
 
 def collect(since: float, limit: int, redact: bool = True) -> dict[str, Any]:
-    """Events from `since` on, oldest first, at most `limit`. `has_more` says the next call will find more."""
+    """Events not sent yet, or all from `since` for a caller that goes back; at most `limit`.
+    `has_more` says the next call will find more."""
     limit = max(1, min(limit, agent_config.LOG_LIMIT_MAX))
-    events: list[dict[str, Any]] = []
+    readings: list[tuple[str, _Reading]] = []
     problems: list[str] = []
     readable = denied = 0
-    more = False
     with _LOCK:
-        wanted = channels()
-        for channel in wanted:
-            start = min(since, _BEHIND.get(channel, since))
-            count = min(MAX_PER_CHANNEL, limit)
-            reading = _read(channel, start, count, redact)
+        if _ANSWERED["since"] is not None and since < _ANSWERED["since"] - 0.001:
+            _CURSORS.clear()
+        for channel in channels():
+            position = _CURSORS.setdefault(channel, {"floor": since - RESTART_OVERLAP_SECONDS})
+            count = max(1, min(MAX_PER_CHANNEL, limit) >> int(position.get("slow", 0)))
+            reading = _read(channel, position, count, redact)
             if reading.problem:
                 problems.append(f"{'Sysmon' if channel == SYSMON else channel}: {reading.problem}")
                 denied += reading.denied
-                if not reading.denied:
-                    _BEHIND[channel] = start  # ask from here again, however far the others have moved on
+                if reading.timed_out:  # ask for less next time, or a large log never gets anywhere
+                    position["slow"] = min(position.get("slow", 0) + 1, 6)
                 continue
+            position.pop("slow", None)
+            if reading.last is None and "record" in position and _cleared(channel, position["record"]):
+                position = _CURSORS[channel] = {"record": 0}
+                reading = _read(channel, position, count, redact)
             readable += 1
-            _BEHIND.pop(channel, None)
-            if reading.full and reading.events:
-                last = max(event["timestamp_epoch"] for event in reading.events)
-                _BEHIND[channel] = last if last > start else start + 0.001  # never ask for the same page forever
-                more = True
-            events.extend(reading.events)
-        events.sort(key=lambda event: event["timestamp_epoch"])
-        keep = _fitting(events[:limit])
-        for event in events[keep:]:  # left for the next call: that channel starts again from there
-            channel = SYSMON if event["source"] == "Sysmon" else event["source"]
-            _BEHIND[channel] = min(event["timestamp_epoch"], _BEHIND.get(channel, event["timestamp_epoch"]))
-            more = True
-        events = events[:keep]
+            readings.append((channel, reading))
+        # Oldest first, but never out of record order within a channel, so what is left over is always its end.
+        merged = list(heapq.merge(*[[(channel, event) for event in reading.events] for channel, reading in readings],
+                                  key=lambda pair: pair[1]["timestamp_epoch"]))
+        keep = _fitting([event for _, event in merged[:limit]])
+        left = {channel for channel, _ in merged[keep:]}
+        for channel, event in merged[:keep]:
+            if event["fields"]["record_id"] is not None:
+                _CURSORS[channel] = {"record": event["fields"]["record_id"]}
+        for channel, reading in readings:
+            if channel not in left and reading.last is not None:
+                _CURSORS[channel] = {"record": reading.last}  # past the ones that could not be read, too
+        events = [event for _, event in merged[:keep]]
+        more = bool(left) or any(reading.full for _, reading in readings)
         _say("; ".join(problems))
-    payload = {"events": events, "next_since": max([since, *(event["timestamp_epoch"] for event in events)]),
-               "has_more": more}
+        _ANSWERED["since"] = next_since = max([since, *(event["timestamp_epoch"] for event in events)])
+    payload = {"events": events, "next_since": next_since, "has_more": more}
     if problems:
         payload["reason"] = "; ".join(problems)[:300]
     status = "available" if readable else "permission_denied" if denied else "unavailable"
@@ -266,7 +299,7 @@ def capability() -> dict[str, Any]:
     """Which channels this account can read, for the capability list."""
     sources, problems, denied = [], [], False
     for channel in channels():
-        reading = _read(channel, time.time(), 1, True)
+        reading = _read(channel, {"floor": time.time()}, 1, True)
         name = "Sysmon" if channel == SYSMON else channel
         if reading.problem:
             problems.append(f"{name}: {reading.problem}")

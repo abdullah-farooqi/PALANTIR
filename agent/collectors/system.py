@@ -21,6 +21,8 @@ def _disk_io() -> list[dict[str, Any]]:
     except (OSError, RuntimeError):
         stats = None
     rates = _RATE_SAMPLER.disk_rates()
+    # shortcut: psutil 7.2.2 gives these in seconds on Windows despite the field names; check when the pin moves.
+    scale = 1000 if agent_config.WINDOWS else 1
     rows = []
     for name, item in sorted((stats or {}).items()):
         row = {
@@ -29,8 +31,8 @@ def _disk_io() -> list[dict[str, Any]]:
             "write_bytes": item.write_bytes,
             "read_count": item.read_count,
             "write_count": item.write_count,
-            "read_time_ms": item.read_time,
-            "write_time_ms": item.write_time,
+            "read_time_ms": item.read_time * scale,
+            "write_time_ms": item.write_time * scale,
         }
         row.update(rates.get(name, {}))  # *_per_sec / *_iops, only present when measured
         rows.append(row)

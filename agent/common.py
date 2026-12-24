@@ -26,7 +26,9 @@ def _mean(values: list[float]) -> float | None:
 
 
 def _redact_text(value: str) -> str:
-    return agent_config.SENSITIVE_VALUE.sub(r"\1[REDACTED]", value)
+    for pattern in agent_config.SENSITIVE_VALUES:
+        value = pattern.sub(r"\1[REDACTED]", value)
+    return value
 
 
 def _safe_fields(fields: dict[str, Any], redact: bool = True) -> dict[str, Any]:

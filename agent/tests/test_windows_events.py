@@ -1,5 +1,6 @@
 """Windows event logs, from XML in the shape `wevtutil qe ... /f:RenderedXml /uni:true /e:Events` writes."""
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -31,6 +32,10 @@ def event(channel="System", number=7045, record=1, at=BASE, level=4, message="A 
             f"<EventData>{fields}</EventData>{rendering}</Event>")
 
 
+def _record(xml):
+    return int(re.search(r"<EventRecordID>(\d+)<", xml).group(1))
+
+
 class FakeWevtutil:
     """`channels` is {name: [(epoch, xml)]}. A name in `denied` exits 5; one in `broken` times out."""
 
@@ -49,8 +54,16 @@ class FakeWevtutil:
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         if channel in self.denied:
             return subprocess.CompletedProcess(argv, 5, b"", "Access is denied.".encode("utf-16"))
-        since = datetime.fromisoformat(options["/q"].split("@SystemTime>='")[1].split("'")[0].replace("Z", "+00:00")).timestamp()
-        found = [xml for at, xml in self.channels.get(channel, []) if at >= since][:int(options["/c"])]
+        query, found = options["/q"], list(self.channels.get(channel, []))  # in record order, as wevtutil answers
+        if "@SystemTime>='" in query:
+            since = datetime.fromisoformat(query.split("@SystemTime>='")[1].split("'")[0].replace("Z", "+00:00")).timestamp()
+            found = [(at, xml) for at, xml in found if at >= since]
+        if "EventRecordID>" in query:
+            after = int(re.search(r"EventRecordID>(\d+)", query).group(1))
+            found = [(at, xml) for at, xml in found if _record(xml) > after]
+        if options["/rd"] == "true":
+            found = found[::-1]
+        found = [xml for _, xml in found][:int(options["/c"])]
         return subprocess.CompletedProcess(argv, 0, ("<Events>\r\n" + "".join(found) + "</Events>\r\n").encode("utf-16"), b"")
 
 
@@ -265,3 +278,68 @@ def test_the_log_capability_names_the_channels_that_can_be_read(monkeypatch):
     _wevtutil(monkeypatch, channels={}, denied=["Security"])
     assert events.capability() == {"status": "available", "sources": ["System", "Application"],
                                    "reason": "Security: not readable by this account"}
+
+
+# --- what the record numbers are for ----------------------------------------------------------------------------------
+
+def _records(data):
+    return [item["fields"]["record_id"] for item in data["events"]]
+
+
+def _drain(since=BASE - 1, rounds=8):
+    seen = []
+    for _ in range(rounds):
+        data = _read(since)["data"]
+        seen += _records(data)
+        since = max(since, data["next_since"])
+        if not data["has_more"]:
+            break
+    return seen
+
+
+def test_an_event_logged_while_another_channel_was_read_is_not_lost(monkeypatch):
+    security = [(BASE, event("Security", 4720, record=1))]
+    _wevtutil(monkeypatch, channels={"Security": security, "Application": [(BASE + 100, event("Application", 9, level=2, at=BASE + 100))]})
+    first = _read()["data"]
+    security.append((BASE + 50, event("Security", 4720, record=2, at=BASE + 50)))  # older than the newest line sent
+    assert _records(_read(first["next_since"])["data"]) == [2]
+
+
+def test_a_clock_set_back_does_not_hide_new_events(monkeypatch):
+    system = [(BASE + 1000, event(record=1, at=BASE + 1000))]
+    _wevtutil(monkeypatch, channels={"System": system})
+    first = _read()["data"]
+    system.append((BASE, event(record=2, at=BASE)))
+    assert _records(_read(first["next_since"])["data"]) == [2]
+
+
+def test_a_burst_within_one_millisecond_is_delivered_whole(monkeypatch):
+    _wevtutil(monkeypatch, channels={"System": [(BASE, event(record=i)) for i in range(1, 701)]})
+    assert sorted(_drain()) == list(range(1, 701))
+
+
+def test_a_cleared_log_is_read_from_its_start(monkeypatch):
+    channels = {"System": [(BASE + i, event(record=i, at=BASE + i)) for i in (40, 41)]}
+    _wevtutil(monkeypatch, channels=channels)
+    first = _read()["data"]
+    channels["System"] = [(BASE + 60, event(number=104, record=1, at=BASE + 60))]  # record numbers start again
+    second = _read(first["next_since"])["data"]
+    assert _records(second) == [1] and second["events"][0]["fields"]["event_code"] == 104
+
+
+def test_a_channel_too_slow_to_answer_is_asked_for_less(monkeypatch):
+    fake = _wevtutil(monkeypatch, channels={}, broken=["System"])
+    _read()
+    _read()
+    assert [int(options["/c"]) for channel, options in fake.calls if channel == "System"] == [500, 250]
+
+
+def test_a_full_page_of_unreadable_events_does_not_stall_the_channel(monkeypatch):
+    bad = [(BASE + i, event(record=i, at=BASE + i).replace("</Level>", "</Lvl>")) for i in range(1, 501)]
+    _wevtutil(monkeypatch, channels={"System": [*bad, (BASE + 600, event(record=501, at=BASE + 600))]})
+    assert _drain() == [501]
+
+
+def test_the_first_read_reaches_back_a_little_in_case_of_a_restart(monkeypatch):
+    _wevtutil(monkeypatch, channels={"System": [(BASE - 30, event(record=1, at=BASE - 30))]})
+    assert _records(_read(BASE)["data"]) == [1]

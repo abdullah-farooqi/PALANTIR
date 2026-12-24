@@ -29,7 +29,7 @@ _REBOOT_KEYS = (
 _COMMAND_TIMEOUT_SECONDS = 3  # under the 4 s a category may take
 _BACKGROUND_TIMEOUT_SECONDS = 20  # PowerShell, which nothing waits for
 _MAX_OUTPUT_CHARS = 1_000_000
-_MAX_SERVICES = 1000
+_MAX_SERVICES = 3000  # a terminal server has many per-user services
 
 
 # --- registry ---------------------------------------------------------------------------------------------------------
@@ -97,8 +97,8 @@ def _powershell_rows(script: str) -> list[dict[str, Any]] | None:
 class _Slow:
     """A reading that takes seconds: taken in the background, reused for `ttl` seconds, never waited for."""
 
-    def __init__(self, read: Callable[[], Any], ttl: float) -> None:
-        self._read, self._ttl = read, ttl
+    def __init__(self, read: Callable[[], Any], ttl: float, keep_last: bool = False) -> None:
+        self._read, self._ttl, self._keep_last = read, ttl, keep_last  # keep_last: for what does not change by failing to be read
         self._lock = threading.Lock()
         self.reset()
 
@@ -121,6 +121,8 @@ class _Slow:
         except Exception:  # a background reading that fails is "unavailable", not a dead thread and a retry storm
             value = None
         with self._lock:
+            if value is None and self._keep_last:
+                value = self._value
             self._value, self._at = value, time.monotonic()
 
 
@@ -282,7 +284,7 @@ def _read_disks() -> list[dict[str, Any]] | None:
     return devices
 
 
-_DISKS = _Slow(_read_disks, 300)
+_DISKS = _Slow(_read_disks, 300, keep_last=True)
 
 
 def block_devices() -> list[dict[str, Any]]:
@@ -330,7 +332,8 @@ _ACTIONS = {0: "not_configured", 2: "allow", 4: "block"}
 
 
 def _read_firewall() -> list[dict[str, Any]] | None:
-    rows = _powershell_rows("Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction,DefaultOutboundAction")
+    # ActiveStore is what is in force, Group Policy included; the default store is only what was set on this machine.
+    rows = _powershell_rows("Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name,Enabled,DefaultInboundAction,DefaultOutboundAction")
     if not rows:
         return None
     return [{"name": str(row.get("Name") or "")[:32], "enabled": {0: False, 1: True}.get(row.get("Enabled")),

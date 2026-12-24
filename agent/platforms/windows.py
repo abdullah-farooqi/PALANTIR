@@ -55,7 +55,7 @@ def collect_services() -> dict[str, Any]:
     if rows is None:
         return _status_data({"manager": "windows-scm", "services": [],
                              "reason": "The Service Control Manager could not be asked."}, "unavailable")
-    return _status_data({"manager": "windows-scm", "services": rows}, "available")
+    return _status_data({"manager": "windows-scm", "services": rows, "truncated": len(rows) >= windows._MAX_SERVICES}, "available")
 
 
 def collect_containers() -> dict[str, Any]:

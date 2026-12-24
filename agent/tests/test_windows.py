@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent_config  # noqa: E402
+import common  # noqa: E402
 from routes import actions  # noqa: E402
 import canonical  # noqa: E402
 import capabilities  # noqa: E402
@@ -456,3 +457,86 @@ def test_a_linux_process_row_has_no_protected_field(monkeypatch):
     Fake = namedtuple("Fake", "info")
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter([Fake({"pid": 8, "name": "work"})]))
     assert "protected" not in processes.collect_processes()["data"]["rows"][0]
+
+
+# --- what the audit found ---------------------------------------------------------------------------------------------
+
+def test_disk_times_are_in_milliseconds(monkeypatch, windows):
+    Counters = namedtuple("Counters", "read_bytes write_bytes read_count write_count read_time write_time")
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda **kwargs: {"PhysicalDrive0": Counters(1, 2, 3, 4, 1.5, 0.25)})
+    (row,) = system._disk_io()  # psutil gives seconds on Windows, whatever its names say
+    assert row["read_time_ms"] == 1500 and row["write_time_ms"] == 250
+
+
+@pytest.mark.parametrize("text", [
+    "net.exe -Password Zz9tail", 'tool --password "Zz9 tail"', "cli --token Zz9tail", "schtasks /create /rp Zz9tail /tn x",
+    "Server=a;Pwd=Zz9tail;x=1", "<Password>Zz9tail</Password>", "curl -u bob:Zz9tail http://x",
+    "Authorization: Basic Zz9tail", 'PASSWORD="Zz9 tail"', '{"password": "Zz9 tail"}', r"net use \\s\share Zz9tail /user:bob",
+    r"net use \\s\share /user:bob Zz9tail", "net user bob Zz9tail /add"])
+def test_secrets_in_the_forms_windows_tools_write_are_hidden(text):
+    hidden = common._redact_text(text)
+    assert "Zz9" not in hidden and "tail" not in hidden and "[REDACTED]" in hidden
+
+
+@pytest.mark.parametrize("text", [
+    "net user /domain", "ssh -p 22 host", "docker run -u 1000:1000 image", "The password was changed for the account.",
+    r"tool --password-file C:\keys\x.txt", "the token bucket filled", r"net use \\s\share /user:bob", "net user bob /active:no"])
+def test_ordinary_command_lines_are_left_alone(text):
+    assert common._redact_text(text) == text
+
+
+def test_a_quoted_password_with_spaces_is_hidden_in_a_command_line(monkeypatch, windows):
+    Fake = namedtuple("Fake", "info")
+    found = [Fake({"pid": 900008, "name": "tool.exe", "cmdline": ["tool.exe", "--password", "Zz9 tail"]})]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(found))
+    monkeypatch.setattr(processes, "_ppid_map", lambda: {})
+    assert "tail" not in processes.collect_processes()["data"]["rows"][0]["command"]
+
+
+def test_the_firewall_is_read_as_it_is_in_force(monkeypatch, windows):
+    calls = _commands(monkeypatch, {"Get-NetFirewallProfile": (0, FIREWALL)})
+    _wait_for(network._firewall_state, lambda value: value["status"] == "available")
+    assert any("-PolicyStore ActiveStore" in " ".join(argv) for argv, _ in calls)
+
+
+def test_a_reused_process_number_is_not_shown_under_the_old_name(monkeypatch, windows):
+    cleared = []
+
+    def iterate(attrs=None):
+        return iter([])
+    iterate.cache_clear = lambda: cleared.append(True)  # psutil keeps a process's name for as long as its number lives
+    monkeypatch.setattr(psutil, "process_iter", iterate)
+    processes.collect_processes()
+    assert cleared
+
+
+def test_a_parent_younger_than_its_child_is_not_its_parent(monkeypatch, windows):
+    Fake = namedtuple("Fake", "info")
+    found = [Fake({"pid": 900001, "name": "new.exe", "create_time": 200.0}), Fake({"pid": 900002, "name": "old.exe", "create_time": 100.0})]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(found))
+    monkeypatch.setattr(processes, "_ppid_map", lambda: {900002: 900001})
+    rows = {row["pid"]: row["ppid"] for row in processes.collect_processes()["data"]["rows"]}
+    assert rows[900002] is None
+
+
+def test_a_cut_list_of_services_says_so(monkeypatch, windows):
+    monkeypatch.setattr(psutil, "win_service_iter", lambda: [_Service("a", "running"), _Service("b", "running")], raising=False)
+    assert table.collect_services()["data"]["truncated"] is False
+    monkeypatch.setattr(readers, "_MAX_SERVICES", 1)
+    assert table.collect_services()["data"]["truncated"] is True
+
+
+def test_a_failed_refresh_keeps_the_disks_last_seen(monkeypatch, windows):
+    _commands(monkeypatch, {"Get-PhysicalDisk": (0, DISKS)})
+    _wait_for(readers.block_devices, bool)
+    readers._DISKS._at -= 10_000
+    _commands(monkeypatch, {"Get-PhysicalDisk": (1, "")})
+    readers.block_devices()
+    readers._DISKS._thread.join(5)
+    assert len(readers.block_devices()) == 2
+
+
+def test_text_written_to_make_redaction_slow_does_not():
+    started = time.perf_counter()
+    common._redact_text("net use " * 2000)  # an event message is up to 16k, and anyone can write one
+    assert time.perf_counter() - started < 0.2

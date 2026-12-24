@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from typing import Any
 
 import psutil
@@ -27,6 +28,8 @@ def _process_infos():
         return
     # On Windows "status" costs most of a second and says "running" for nearly everything, so it is left unknown.
     parents = _ppid_map()
+    # psutil keeps a process's name and start time for as long as its number lives, and Windows reuses numbers quickly.
+    getattr(psutil.process_iter, "cache_clear", lambda: None)()
     for proc in psutil.process_iter(attrs=[name for name in attrs if name not in {"ppid", "status"}]):
         info = dict(proc.info)
         if info.get("pid") == 0:  # "System Idle Process" is the processor doing nothing, not a program using it
@@ -57,7 +60,9 @@ def collect_processes() -> dict[str, Any]:
                 "elevated": uids.effective == 0 if uids else None,  # runs as root, Process Hacker's "Elevated"
                 "rss_bytes": memory.rss if memory else None, "threads": item.get("num_threads"),
                 "username": item.get("username"), "started_at": created,
-                "command": _redact_text(" ".join(item.get("cmdline") or []))[:2048] or item.get("name"),
+                # Windows quoting is kept, so that a password with spaces is redacted whole.
+                "command": _redact_text((subprocess.list2cmdline if agent_config.WINDOWS else " ".join)(item.get("cmdline") or []))[:2048]
+                or item.get("name"),
                 "cpu_time_seconds": total_cpu_time,
                 # cpu_pct: share of the WHOLE machine (0-100, comparable with the system CPU figure).
                 # cpu_core_pct: share of one core, like `top` (can exceed 100 for multi-threaded processes).
@@ -70,6 +75,12 @@ def collect_processes() -> dict[str, Any]:
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
+    if agent_config.WINDOWS:  # Windows keeps the number of a parent that has exited, and may give it to someone else
+        started = {row["pid"]: row["started_at"] for row in rows}
+        for row in rows:
+            parent_start = started.get(row["ppid"])
+            if parent_start and row["started_at"] and parent_start > row["started_at"]:
+                row["ppid"] = None
     by_rss = sorted(rows, key=lambda row: row.get("rss_bytes") or 0, reverse=True)
     by_cpu = sorted(rows, key=lambda row: row.get("cpu_core_pct") or 0, reverse=True)
     selected = {row["pid"]: row for row in (*by_rss[:agent_config.PROCESS_LIMIT], *by_cpu[:agent_config.PROCESS_LIMIT])}
