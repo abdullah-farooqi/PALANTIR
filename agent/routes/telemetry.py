@@ -103,9 +103,8 @@ def canonical_snapshot_category(
     return _canonical_collect(internal)
 
 
-@router.get("/v1/capabilities")
-def canonical_capabilities(x_palantir_agent_token: str | None = Header(default=None)) -> dict[str, Any]:
-    _guard(x_palantir_agent_token)
+def capability_report() -> dict[str, Any]:
+    """What this host can do, as /v1/capabilities answers it; the streaming sender sends the same."""
     discovered = discover_capabilities()
     entries: list[dict[str, Any]] = []
     for name, details in discovered.items():
@@ -134,6 +133,12 @@ def canonical_capabilities(x_palantir_agent_token: str | None = Header(default=N
         "collected_at": _iso_z(datetime.now(timezone.utc)),
         "capabilities": entries,
     }
+
+
+@router.get("/v1/capabilities")
+def canonical_capabilities(x_palantir_agent_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _guard(x_palantir_agent_token)
+    return capability_report()
 
 
 @router.get("/v1/health")

@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import math
 import random
 import threading
 import time
@@ -32,6 +33,10 @@ DEFAULT_INTERVAL_SECONDS = 60.0
 LOG_LIMIT = 5000
 MIN_LOG_LIMIT = 50
 MAX_UNSENT_LOG_EVENTS = 20000
+MAX_UNSENT_LOG_BYTES = 32 * 1024 * 1024
+MAX_BATCH_LOG_BYTES = 4 * 1024 * 1024  # the master refuses a batch over 8 MiB unpacked, snapshots included
+MIN_INTERVAL_SECONDS = 1.0
+MAX_INTERVAL_SECONDS = 3600.0
 BASE_BACKOFF_SECONDS = 5.0
 MAX_BACKOFF_SECONDS = 300.0
 MAX_BACKOFF_EXPONENT = 10  # 5 s * 2**10 is already past the cap; a bigger exponent only risks overflow
@@ -63,15 +68,41 @@ def _retry_after(response: httpx.Response) -> float:
     return min(max(value, 0.0), MAX_BACKOFF_SECONDS) if value == value else 0.0
 
 
+def _number(value: object, low: float, high: float, default: float) -> float:
+    """What the master sent, as a number in range. Its answers are not signed, so they are not trusted."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return min(max(number, low), high) if math.isfinite(number) and number > 0 else default
+
+
+def _size(event: dict[str, Any]) -> int:
+    return len(json.dumps(event))
+
+
+def _safe(log: Callable[[str], None]) -> Callable[[str], None]:
+    """A line the service log cannot take must not stop the sender."""
+    def say(message: str) -> None:
+        try:
+            log(message)
+        except Exception:
+            pass
+    return say
+
+
 class Streamer:
     def __init__(self, *, master_url: str, key: str, machine_id: Callable[[], str], collectors: dict[str, Callable[[], dict[str, Any]]],
                  read_logs: Callable[[float, int], dict[str, Any]], client: httpx.Client | None = None, ca_file: str = "", version: str = "",
                  now: Callable[[], float] = time.time, rand: Callable[[float, float], float] = random.uniform,
-                 log: Callable[[str], None] = print) -> None:
+                 log: Callable[[str], None] = print, capabilities: Callable[[], dict[str, Any]] | None = None) -> None:
         self.master_url, self.key, self.machine_id = master_url.rstrip("/"), key, machine_id
         self.collectors, self.read_logs = collectors, read_logs
         self.client = client or httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS, verify=ca_file or True)
-        self.now, self.rand, self.log, self.version = now, rand, log, version
+        self.now, self.rand, self.log, self.version = now, rand, _safe(log), version
+        self.capabilities = capabilities
+        self._snapshots_at: float | None = None
+        self._logs_status: dict[str, Any] | None = None
         self.interval = DEFAULT_INTERVAL_SECONDS
         self.logs_since: float | None = None  # None until the master has said where to resume
         self.log_limit = LOG_LIMIT
@@ -85,7 +116,8 @@ class Streamer:
         self._last_logs_problem: str | None = None
 
     def _post(self, path: str, payload: dict[str, Any]) -> httpx.Response:
-        body = gzip.compress(json.dumps(payload).encode())
+        # A process name that is not valid text is sent with "?" in it; the database would refuse the whole category.
+        body = gzip.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8", "replace"))
         stamp, nonce = int(self.now()), uuid.uuid4().hex
         machine = self.machine_id()
         headers = {
@@ -112,13 +144,16 @@ class Streamer:
     def _read_new_logs(self) -> list[dict[str, Any]]:
         """New lines from the host. A host that cannot read its logs still sends its telemetry."""
         try:
-            data = self.read_logs(self.logs_since, self.log_limit).get("data")
+            reply = self.read_logs(self.logs_since, self.log_limit)
+            data = reply.get("data")
         except Exception as exc:
             self._more_logs = False
+            self._logs_status = {"status": "unavailable", "reason": type(exc).__name__}
             self._note_logs(f"logs not read: {type(exc).__name__}: {str(exc)[:120]}")
             return []
         self._last_logs_problem = None
         data = data if isinstance(data, dict) else {}
+        self._logs_status = {"status": reply.get("status"), "reason": data.get("reason")}
         cursor = data.get("next_since")
         if isinstance(cursor, (int, float)) and cursor > self.logs_since:
             self.logs_since = float(cursor)  # what was read is either sent now or kept in self._unsent
@@ -140,7 +175,23 @@ class Streamer:
             if not self._dropped_noted:  # once per outage, not every tick
                 self.log(f"[palantir-collector] stream: dropped the oldest {overflow} waiting log lines; the master has been out of reach too long")
                 self._dropped_noted = True
+        size = 0
+        for index in range(len(merged) - 1, -1, -1):  # the newest are kept
+            size += _size(merged[index])
+            if size > MAX_UNSENT_LOG_BYTES:
+                if not self._dropped_noted:
+                    self.log(f"[palantir-collector] stream: dropped the oldest {index + 1} waiting log lines; they were too large to keep")
+                    self._dropped_noted = True
+                return merged[index + 1:]
         return merged
+
+    def _batch_of(self, pending: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        size = 0
+        for index, event in enumerate(pending[:self.log_limit]):
+            size += _size(event)
+            if size > MAX_BATCH_LOG_BYTES and index:
+                return pending[:index]
+        return pending[:self.log_limit]
 
     def _note(self, problem: str | None) -> None:
         """Log a change of state, never the same state every minute."""
@@ -186,8 +237,8 @@ class Streamer:
         response = self._post(HELLO_PATH, {"protocol": PROTOCOL})
         if response.status_code == 200:
             body = response.json()
-            self.interval = max(1.0, float(body.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS))
-            self.logs_since = float(body.get("logs_since") or self.now() - 70)
+            self.interval = _number(body.get("interval_seconds"), MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS, DEFAULT_INTERVAL_SECONDS)
+            self.logs_since = _number(body.get("logs_since"), 0.0, self.now(), self.now() - 70)
         return response
 
     @staticmethod
@@ -210,9 +261,18 @@ class Streamer:
                 if response.status_code != 200:
                     return self._refused(response)
             pending = self._merge_unsent(self._read_new_logs())
-            send = pending[:self.log_limit]
-            snapshots = [] if self._follow_up else self._snapshots()
+            send = self._batch_of(pending)
+            # Follow-ups carry only log lines, but a backlog that never ends must not stop the telemetry.
+            due = not self._follow_up or self._snapshots_at is None or abs(self.now() - self._snapshots_at) >= self.interval
+            snapshots = self._snapshots() if due else []
             batch = {"protocol": PROTOCOL, "collector_version": self.version, "snapshots": snapshots, "logs": send}
+            if self._logs_status:
+                batch["logs_status"] = self._logs_status
+            if due and self.capabilities:
+                try:
+                    batch["capabilities"] = self.capabilities()
+                except Exception as exc:  # worth less than the telemetry around it
+                    self._dropped_categories.append(f"capabilities ({type(exc).__name__})")
             response = self._post(BATCH_PATH, batch)
         except Exception as exc:  # no network, DNS failure, master asleep: try again later
             self._unsent = pending
@@ -222,6 +282,15 @@ class Streamer:
             return self._refused(response)
         self._unsent = pending[len(send):]
         self._dropped_noted = False
+        if due:
+            self._snapshots_at = self.now()
+        self.log_limit = min(LOG_LIMIT, self.log_limit * 2)  # after a 413 it was halved; try larger again
+        try:
+            answer = response.json()
+        except ValueError:
+            answer = None
+        if isinstance(answer, dict):  # a master that sends it applies a changed interval without a restart
+            self.interval = _number(answer.get("interval_seconds"), MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS, self.interval)
         self._follow_up = bool(self._unsent) or self._more_logs
         refused = self._stored_nothing(response, len(snapshots))
         if refused:
@@ -234,10 +303,23 @@ class Streamer:
 
 
 def run(stop: threading.Event, **options: Any) -> None:
-    streamer = Streamer(**options)
-    stop.wait(streamer.rand(0, streamer.interval))  # hosts that start together do not all arrive together
+    """Never ends on an error: the service would go on looking healthy while nothing was sent."""
+    log, streamer, last = _safe(options.get("log", print)), None, None
     while not stop.is_set():
-        stop.wait(streamer.tick())
+        try:
+            if streamer is None:
+                streamer = Streamer(**options)
+                if stop.wait(streamer.rand(0, streamer.interval)):  # hosts that start together do not all arrive together
+                    break
+                continue
+            delay = streamer.tick()
+        except Exception as exc:
+            problem = f"{type(exc).__name__}: {str(exc)[:160]}"
+            if problem != last:
+                log(f"[palantir-collector] stream: {problem}; trying again in {int(LONG_WAIT_SECONDS)} s")
+                last = problem
+            delay = LONG_WAIT_SECONDS
+        stop.wait(delay)
 
 
 def start(**options: Any) -> threading.Event:

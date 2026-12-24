@@ -80,5 +80,5 @@ def _start_stream() -> None:
     stream.start(
         master_url=master_url, key=agent_config.AGENT_TOKEN, machine_id=_host_machine_id, collectors=COLLECTORS,
         read_logs=lambda since, limit: collect_logs(since, limit), ca_file=os.getenv("PALANTIR_MASTER_CA", "").strip(),
-        version=agent_config.APP_VERSION, log=lambda message: print(message, flush=True),
+        version=agent_config.APP_VERSION, log=lambda message: print(message, flush=True), capabilities=telemetry.capability_report,
     )

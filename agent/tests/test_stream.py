@@ -277,3 +277,158 @@ def test_a_follow_up_for_waiting_log_lines_does_not_resend_every_snapshot():
 
     first, second = master.batches()
     assert first_delay == stream.FOLLOW_UP_SECONDS and len(first["snapshots"]) == 2 and second["snapshots"] == []
+
+
+# What the audit found.
+def _events(count, size=1):
+    return [{"event_id": f"a{n}", "timestamp": "2026-12-24T10:00:00+00:00", "timestamp_epoch": 2000.0 + n, "message": "x" * size}
+            for n in range(count)]
+
+
+def _once(events):
+    handed = []
+
+    def read(since, limit):
+        fresh = [] if handed else events
+        handed.append(1)
+        return {"status": "available", "data": {"events": fresh, "next_since": max(since, 3000.0), "has_more": False}}
+
+    return read
+
+
+def test_a_long_log_backlog_does_not_stop_the_telemetry():
+    clock = {"now": 1_700_000_000.0}
+    more = lambda since, limit: {"data": {"events": _events(1), "next_since": since + 1, "has_more": True}}  # noqa: E731
+    master = Master()
+    streamer = _streamer(master, read_logs=more, now=lambda: clock["now"])
+
+    for _ in range(40):  # one follow-up a second, interval 30 s
+        streamer.tick()
+        clock["now"] += 1
+
+    assert [len(batch["snapshots"]) for batch in master.batches() if batch["snapshots"]] == [2, 2]
+
+
+def test_an_interval_that_is_not_a_sensible_number_is_not_used():
+    for value in ("inf", "nan", "soon", -5, 0, None):
+        master = lambda request: httpx.Response(200, json={"interval_seconds": value, "logs_since": "inf"})  # noqa: E731,B023
+        streamer = _streamer(master)
+
+        delay = streamer.tick()
+
+        assert 1 <= delay <= 3600 and streamer.logs_since < float("inf")
+
+
+def test_a_changed_interval_is_taken_from_the_batch_reply():
+    master = Master(httpx.Response(200, json={"stored": 2, "interval_seconds": 120}))
+
+    assert _streamer(master).tick() == 120
+
+
+def test_a_batch_is_limited_by_size_and_the_rest_follows():
+    events = _events(10, size=1_000_000)
+    master = Master()
+    streamer = _streamer(master, read_logs=_once(events))
+
+    for _ in range(6):
+        streamer.tick()
+
+    batches = master.batches()
+    assert all(len(json.dumps(batch["logs"])) <= stream.MAX_BATCH_LOG_BYTES + 1000 for batch in batches)
+    assert [e["event_id"] for batch in batches for e in batch["logs"]] == [e["event_id"] for e in events]
+
+
+def test_lines_waiting_to_be_sent_are_capped_by_size_too(monkeypatch):
+    monkeypatch.setattr(stream, "MAX_UNSENT_LOG_BYTES", 5000)
+    master = Master(httpx.ConnectError("down"))
+    streamer = _streamer(master, read_logs=_once(_events(50, size=1000)))
+
+    streamer.tick()
+
+    assert 0 < len(streamer._unsent) <= 5 and streamer._unsent[-1]["event_id"] == "a49"  # the newest are kept
+
+
+def test_the_log_limit_recovers_once_batches_get_through():
+    master = Master(httpx.Response(413, json={"error": "too_large"}))
+    streamer = _streamer(master)
+
+    for _ in range(3):
+        streamer.tick()
+
+    assert streamer.log_limit == stream.LOG_LIMIT
+
+
+def test_a_name_that_is_not_valid_text_does_not_spoil_the_batch():
+    master = Master()
+    streamer = _streamer(master, collectors={"processes": lambda: {"data": {"command": "a\udc80b"}}})
+
+    streamer.tick()
+
+    assert master.batches()[0]["snapshots"][0]["payload"]["data"]["command"] == "a?b"
+
+
+def test_the_batch_says_what_the_host_can_do_and_whether_its_logs_can_be_read():
+    master = Master()
+    read = lambda since, limit: {"status": "permission_denied", "data": {"events": [], "reason": "Security: not readable"}}  # noqa: E731
+
+    _streamer(master, read_logs=read, capabilities=lambda: {"capabilities": [{"name": "logs"}]}).tick()
+
+    sent = master.batches()[0]
+    assert sent["capabilities"] == {"capabilities": [{"name": "logs"}]}
+    assert sent["logs_status"] == {"status": "permission_denied", "reason": "Security: not readable"}
+
+
+class _Stop:
+    """A stop event that records the waits and stops after `rounds` of them."""
+
+    def __init__(self, rounds):
+        self.rounds, self.waits = rounds, []
+
+    def is_set(self):
+        return len(self.waits) >= self.rounds
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        return self.is_set()
+
+
+def test_an_unexpected_error_does_not_end_the_sender():
+    lines = []
+
+    def log(line):
+        lines.append(line)
+        if "delivered" in line:
+            raise UnicodeEncodeError("cp1252", "x", 0, 1, "the service log cannot take this character")
+
+    stop = _Stop(4)
+    stream.run(stop, master_url="https://master.example", key=KEY, machine_id=lambda: MACHINE, collectors={}, read_logs=_logs,
+               client=httpx.Client(transport=httpx.MockTransport(Master())), rand=lambda low, high: low, log=log)
+    assert len(stop.waits) == 4
+
+
+def test_a_sender_that_cannot_start_says_so_and_tries_again():
+    lines, stop = [], _Stop(2)
+    stream.run(stop, master_url="https://master.example", key=KEY, machine_id=lambda: MACHINE, collectors={}, read_logs=_logs,
+               ca_file="no-such-file.crt", log=lines.append)
+    assert len(stop.waits) == 2 and any("stream:" in line for line in lines)
+
+
+def test_the_app_gives_both_senders_only_options_they_take(monkeypatch):
+    """They start in threads, where a wrong option ends the thread and nothing else notices."""
+    import inspect
+
+    import app
+    import heartbeat
+
+    given = {}
+    monkeypatch.setattr(heartbeat, "start", lambda **options: given.update(heartbeat=options))
+    monkeypatch.setattr(app.stream, "start", lambda **options: given.update(stream=options))
+    monkeypatch.setattr(app.agent_config, "AGENT_TOKEN", KEY)
+    monkeypatch.setenv("PALANTIR_MASTER_URL", "https://master.example")
+    monkeypatch.delenv("PALANTIR_STREAM", raising=False)
+    app._start_heartbeat()
+    monkeypatch.setenv("PALANTIR_STREAM", "1")
+    app._start_stream()
+
+    inspect.signature(heartbeat.run).bind(None, **given["heartbeat"])
+    inspect.signature(stream.Streamer).bind(**given["stream"])
