@@ -16,7 +16,7 @@ import agent_config  # noqa: E402
 import canonical  # noqa: E402
 import capabilities  # noqa: E402
 import platforms  # noqa: E402
-from collectors import identity, kernel_stats, network, storage, system  # noqa: E402
+from collectors import identity, kernel_stats, network, storage, system, windows_events  # noqa: E402
 from collectors import windows as readers  # noqa: E402
 from platforms import windows as table  # noqa: E402
 
@@ -356,6 +356,7 @@ def test_what_is_not_collected_on_windows_says_so(windows, name):
 def test_windows_capabilities_are_not_linux_ones(monkeypatch, windows):
     monkeypatch.setattr(psutil, "win_service_iter", lambda: [], raising=False)
     _commands(monkeypatch, {})
+    monkeypatch.setattr(windows_events, "capability", lambda: {"status": "available", "sources": ["System"], "reason": None})
     capabilities.clear_cache()
     try:
         found = capabilities.discover_capabilities()

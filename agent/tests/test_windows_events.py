@@ -1,0 +1,226 @@
+"""Windows event logs, from XML in the shape `wevtutil qe ... /f:RenderedXml /uni:true /e:Events` writes."""
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import agent_config  # noqa: E402
+from collectors import logs  # noqa: E402
+from collectors import windows_events as events  # noqa: E402
+
+BASE = datetime(2026, 6, 1, 10, 0, 0, tzinfo=timezone.utc).timestamp()  # in the past whenever the tests run
+SYSMON = "Microsoft-Windows-Sysmon/Operational"
+
+
+def _stamp(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f0Z")
+
+
+def event(channel="System", number=7045, record=1, at=BASE, level=4, message="A service was installed in the system.",
+          data=(("ServiceName", "Updater"), ("ImagePath", r"C:\x.exe")), provider="Service Control Manager"):
+    fields = "".join(f"<Data Name='{name}'>{value}</Data>" for name, value in data)
+    rendering = f"<RenderingInfo Culture='en-US'><Message>{message}</Message></RenderingInfo>" if message else ""
+    return ("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+            f"<Provider Name='{provider}'/><EventID Qualifiers='16384'>{number}</EventID><Level>{level}</Level>"
+            f"<TimeCreated SystemTime='{_stamp(at)}'/><EventRecordID>{record}</EventRecordID>"
+            f"<Execution ProcessID='1352' ThreadID='1'/><Channel>{channel}</Channel><Computer>HOST</Computer></System>"
+            f"<EventData>{fields}</EventData>{rendering}</Event>")
+
+
+class FakeWevtutil:
+    """`channels` is {name: [(epoch, xml)]}. A name in `denied` exits 5; one in `broken` times out."""
+
+    def __init__(self, channels, denied=(), broken=(), installed=()):
+        self.channels, self.denied, self.broken, self.installed = channels, set(denied), set(broken), set(installed)
+        self.calls = []
+
+    def __call__(self, argv, **kwargs):
+        assert isinstance(argv, list) and kwargs.get("timeout") and not kwargs.get("shell")
+        verb, channel = argv[1], argv[2]
+        if verb == "gl":
+            return subprocess.CompletedProcess(argv, 0 if channel in self.installed else 15007, b"", b"")
+        options = dict(item.split(":", 1) for item in argv[3:])
+        self.calls.append((channel, options))
+        if channel in self.broken:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        if channel in self.denied:
+            return subprocess.CompletedProcess(argv, 5, b"", "Access is denied.".encode("utf-16"))
+        since = datetime.fromisoformat(options["/q"].split("@SystemTime>='")[1].split("'")[0].replace("Z", "+00:00")).timestamp()
+        found = [xml for at, xml in self.channels.get(channel, []) if at >= since][:int(options["/c"])]
+        return subprocess.CompletedProcess(argv, 0, ("<Events>\r\n" + "".join(found) + "</Events>\r\n").encode("utf-16"), b"")
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch):
+    monkeypatch.setattr(agent_config, "WINDOWS", True)
+    events.reset()
+    yield
+    events.reset()
+
+
+def _wevtutil(monkeypatch, **options):
+    fake = FakeWevtutil(**options)
+    monkeypatch.setattr(events.subprocess, "run", fake)
+    return fake
+
+
+def _read(since=BASE - 60, limit=5000):
+    return logs.collect_logs(since, limit)
+
+
+@pytest.mark.parametrize("channel,number,level,severity", [
+    ("Security", 1102, 4, "warning"), ("System", 104, 4, "warning"), ("Security", 4625, 0, "warning"),
+    ("System", 7045, 4, "notice"), ("Security", 4720, 0, "notice"), ("Security", 4732, 0, "notice"),
+    ("Security", 4698, 0, "notice"), ("Application", 1000, 2, "error"), ("System", 41, 1, "critical"),
+])
+def test_every_watched_event_starts_with_its_channel_and_number(monkeypatch, channel, number, level, severity):
+    _wevtutil(monkeypatch, channels={channel: [(BASE, event(channel, number, level=level))]})
+    (found,) = _read()["data"]["events"]
+    assert found["message"].startswith(f"[{channel}/{number}] ") and found["severity"] == severity
+
+
+def test_an_event_has_the_same_shape_as_a_linux_one(monkeypatch):
+    _wevtutil(monkeypatch, channels={"System": [(BASE, event(message="A service was installed.&#13;&#10;&#13;&#10;Name:  x"))]})
+    reply = _read()
+    assert reply["status"] == "available"
+    (found,) = reply["data"]["events"]
+    assert set(found) == {"event_id", "timestamp", "timestamp_epoch", "source", "severity", "service", "pid", "message",
+                          "fields", "parser"}
+    assert len(found["event_id"]) == 64 and found["timestamp_epoch"] == BASE and found["source"] == "System"
+    assert found["service"] == "Service Control Manager" and found["pid"] == 1352 and found["parser"] == "windows-eventlog"
+    assert found["message"] == "[System/7045] A service was installed. Name: x"
+    assert found["fields"]["ServiceName"] == "Updater" and found["fields"]["record_id"] == 1
+    assert reply["data"]["next_since"] == BASE and reply["data"]["has_more"] is False
+
+
+def test_the_queries_ask_only_for_what_is_wanted(monkeypatch):
+    fake = _wevtutil(monkeypatch, channels={})
+    _read()
+    queries = {channel: options["/q"] for channel, options in fake.calls}
+    assert set(queries) == {"Security", "System", "Application"}  # Sysmon is not installed, so it is not asked
+    assert "Level=1 or Level=2 or Level=3 or EventID=104 or EventID=7045" in queries["System"]
+    assert "EventID=104" not in queries["Application"]
+    assert "EventID=1102 or EventID=4625 or EventID=4720 or EventID=4732 or EventID=4698" in queries["Security"]
+    assert "Level" not in queries["Security"]
+    assert all(options["/uni"] == "true" and options["/f"] == "RenderedXml" and options["/rd"] == "false"
+               and 0 < int(options["/c"]) <= 500 for _, options in fake.calls)
+
+
+def test_sysmon_is_read_only_where_it_is_installed(monkeypatch):
+    fake = _wevtutil(monkeypatch, installed=[SYSMON], channels={SYSMON: [(BASE, event(SYSMON, 1, provider="Sysmon"))]})
+    (found,) = _read()["data"]["events"]
+    assert found["message"].startswith("[Sysmon/1] ") and SYSMON in [channel for channel, _ in fake.calls]
+
+
+def test_an_event_without_a_rendered_message_shows_its_data(monkeypatch):
+    _wevtutil(monkeypatch, channels={"System": [(BASE, event(message=None))]})
+    assert _read()["data"]["events"][0]["message"] == r"[System/7045] ServiceName=Updater ImagePath=C:\x.exe"
+
+
+def test_secrets_are_redacted_in_the_message_and_the_fields(monkeypatch):
+    _wevtutil(monkeypatch, channels={"Security": [(BASE, event(
+        "Security", 4698, message="Task made: tool.exe --password=hunter2",
+        data=(("TaskContent", "tool.exe --password=hunter2"), ("Password", "hunter2"))))]})
+    (found,) = _read()["data"]["events"]
+    assert "hunter2" not in found["message"] + str(found["fields"])
+
+
+def test_a_channel_we_may_not_read_does_not_hide_the_others(monkeypatch):
+    _wevtutil(monkeypatch, channels={"System": [(BASE, event())]}, denied=["Security"])
+    reply = _read()
+    assert reply["status"] == "available" and len(reply["data"]["events"]) == 1
+    assert reply["data"]["reason"] == "Security: not readable by this account"
+
+
+def test_nothing_readable_is_said_as_denied_not_as_no_events(monkeypatch):
+    _wevtutil(monkeypatch, channels={}, denied=["Security", "System", "Application"])
+    assert _read()["status"] == "permission_denied"
+
+
+def test_a_doctype_is_never_parsed(monkeypatch):
+    hostile = '<!DOCTYPE x [<!ENTITY a "aaaa">]>' + event()
+    _wevtutil(monkeypatch, channels={"System": [(BASE, hostile)], "Application": [(BASE, event("Application", 9, level=2))]})
+    reply = _read()
+    assert [item["source"] for item in reply["data"]["events"]] == ["Application"]
+    assert "System" in reply["data"]["reason"]
+
+
+def test_an_oversized_event_still_says_that_it_happened_without_its_content(monkeypatch):
+    big = event("Security", 4698, record=7, data=(("TaskContent", "A" * 400_000),), message=None)
+    _wevtutil(monkeypatch, channels={"Security": [(BASE, big)]})
+    (found,) = _read()["data"]["events"]
+    assert found["message"] == "[Security/4698] event too large, details not read"
+    assert found["fields"] == {"channel": "Security", "event_code": 4698, "record_id": 7}
+
+
+def test_one_malformed_event_does_not_lose_the_rest_and_control_characters_are_dropped(monkeypatch):
+    bad = event(record=1).replace("</Level>", "</Lvl>")
+    odd = event(record=2, message="bad\x01byte")
+    _wevtutil(monkeypatch, channels={"System": [(BASE, bad), (BASE + 1, odd)]})
+    (found,) = _read()["data"]["events"]
+    assert found["message"] == "[System/7045] badbyte"
+
+
+def test_long_text_and_many_fields_are_capped(monkeypatch):
+    many = tuple((f"f{i}", "v" * 1500) for i in range(100))  # long, but under the size at which nothing is read
+    _wevtutil(monkeypatch, channels={"System": [(BASE, event(data=many, message="m" * 40_000))]})
+    (found,) = _read()["data"]["events"]
+    assert len(found["message"]) == 16_384 and len(found["fields"]) <= 45
+    assert max(len(str(value)) for value in found["fields"].values()) <= 1024
+
+
+def test_a_backlog_in_one_channel_is_not_skipped_because_another_is_newer(monkeypatch):
+    system = [(BASE + i, event(record=i, at=BASE + i)) for i in range(1200)]
+    security = [(BASE + 5000, event("Security", 4720, record=1, at=BASE + 5000))]
+    _wevtutil(monkeypatch, channels={"System": system, "Security": security})
+    seen, since = set(), BASE - 1
+    for _ in range(6):  # the sender's loop: ask again from the newest line it has
+        data = _read(since)["data"]
+        seen.update(item["event_id"] for item in data["events"])
+        since = max(since, data["next_since"])
+        if not data["has_more"]:
+            break
+    assert len(seen) == 1201 and data["has_more"] is False
+
+
+def test_a_small_limit_leaves_the_rest_for_later_without_losing_any(monkeypatch):
+    system = [(BASE + i, event(record=i, at=BASE + i)) for i in range(30)]
+    security = [(BASE + 15.5, event("Security", 4720, record=1, at=BASE + 15.5))]
+    _wevtutil(monkeypatch, channels={"System": system, "Security": security})
+    seen, since = set(), BASE - 1
+    for _ in range(10):
+        data = _read(since, 10)["data"]
+        assert len(data["events"]) <= 10
+        seen.update(item["event_id"] for item in data["events"])
+        since = max(since, data["next_since"])
+        if not data["has_more"]:
+            break
+    assert len(seen) == 31
+
+
+def test_a_channel_that_timed_out_is_read_from_where_it_was_next_time(monkeypatch):
+    fake = _wevtutil(monkeypatch, channels={"System": [(BASE, event())], "Application": [(BASE + 100, event("Application", 9, level=2, at=BASE + 100))]},
+                     broken=["System"])
+    first = _read()["data"]
+    assert first["next_since"] == BASE + 100 and len(first["events"]) == 1
+    fake.broken.clear()
+    second = _read(first["next_since"])["data"]
+    assert "System" in {item["source"] for item in second["events"]}
+
+
+def test_an_event_dated_in_the_future_does_not_move_the_cursor_past_now(monkeypatch):
+    import time
+    ahead = time.time() + 86_400
+    _wevtutil(monkeypatch, channels={"System": [(ahead, event(at=ahead))]})
+    first, second = _read()["data"], _read()["data"]
+    assert first["next_since"] <= time.time()
+    assert first["events"][0]["event_id"] == second["events"][0]["event_id"]  # read twice, stored once
+
+
+def test_the_log_capability_names_the_channels_that_can_be_read(monkeypatch):
+    _wevtutil(monkeypatch, channels={}, denied=["Security"])
+    assert events.capability() == {"status": "available", "sources": ["System", "Application"],
+                                   "reason": "Security: not readable by this account"}

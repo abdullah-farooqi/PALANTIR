@@ -17,6 +17,7 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+from collectors import windows_events
 from common import _redact_text, _safe_fields, _status_data
 import agent_config
 
@@ -378,6 +379,8 @@ def _read_journals(journalctl: str, files: list[str], since: float, limit: int) 
 def collect_logs(since: float, limit: int, redact: bool = True) -> dict[str, Any]:
     """Journal lines oldest first from `since`, then new lines of the allowlisted files, `limit` in all.
     `has_more` says the next poll will find more."""
+    if agent_config.WINDOWS:
+        return windows_events.collect(since, limit, redact)
     limit = min(limit, agent_config.LOG_LIMIT_MAX)
     journalctl = shutil.which("journalctl")
     files = sorted(name for directory in journal_dirs() for pattern in ("*.journal", "*.journal~")

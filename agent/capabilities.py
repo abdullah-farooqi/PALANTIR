@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from collectors import init_systems, windows
+from collectors import init_systems, windows, windows_events
 from collectors.containers import _discover_k8s_endpoint
 from collectors.logs import journal_dirs
 from collectors.network import _firewall_state
@@ -44,7 +44,7 @@ def _probe_windows() -> dict[str, Any]:
                                 "source": "windows-scm", "reason": None}
     for name in ("containers", "vms", "temperatures", "load_average", "pressure", "raid"):
         capabilities[name] = windows.unsupported(name)
-    capabilities["logs"] = {"status": "unavailable", "sources": [], "reason": "Windows event logs are not read yet."}
+    capabilities["logs"] = windows_events.capability()
     capabilities["firewall"] = _firewall_state()
     return capabilities
 

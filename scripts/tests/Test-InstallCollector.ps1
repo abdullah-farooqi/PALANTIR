@@ -73,6 +73,7 @@ try {
 
     $output = (Invoke-CollectorSetup -MasterUrl 'http://192.0.2.1:18765' -WinSW $fake -InstallDir $install -DataDir $data *>&1 | Out-String)
     $key = Get-Content -LiteralPath (Join-Path $data 'config\agent.key') -TotalCount 1
+    Check 'the audit command for scheduled tasks is shown, not run' ($output -match 'auditpol /set /subcategory:"\{0CCE9227-' -and ($calls -join ',') -notmatch 'auditpol')
     Check 'the agent is copied' ((Test-Path (Join-Path $install 'agent\app.py')) -and (Test-Path (Join-Path $install 'agent\collectors\windows.py')))
     Check 'tests are not copied to the host' (-not (Test-Path (Join-Path $install 'agent\tests')))
     Check 'both folders are locked down before anything is put in them' ($calls[0] -like 'protect *' -and $calls[1] -like 'protect *')

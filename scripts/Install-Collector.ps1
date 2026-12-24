@@ -38,6 +38,8 @@ $ServiceName = 'palantir-collector'
 $WinSWUrl = 'https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe'
 $WinSWSha256 = '05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da'
 $RepoRoot = Split-Path $PSScriptRoot -Parent
+# The GUID is the "Other Object Access Events" subcategory: its name is translated, the GUID is not.
+$AuditCommand = 'auditpol /set /subcategory:"{0CCE9227-69AE-11D9-BED3-505054503030}" /success:enable'
 
 function Test-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -289,6 +291,8 @@ function Invoke-CollectorSetup {
     if (-not $upgrade) { Invoke-ServiceTool $serviceExe 'install' }
     Invoke-ServiceTool $serviceExe 'start'
     Write-Host "The service $ServiceName is running. Its log is in $DataDir\logs (open it from an elevated shell)."
+    Write-Host 'Scheduled-task events (4698) are only logged after this, which this script does not run for you:'
+    Write-Host "  $AuditCommand"
     Register-Host "$InstallDir\venv\Scripts\python.exe" $agentDir $keyFile $MasterUrl $caFile
 }
 

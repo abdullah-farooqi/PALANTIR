@@ -301,7 +301,7 @@ def canonical_logs(
         "status": {
             "state": state,
             "reason": legacy_data.get("reason"),
-            "source": "journald-and-allowlisted-files",
+            "source": "windows-event-log" if agent_config.WINDOWS else "journald-and-allowlisted-files",
             "last_success": _iso_z(datetime.now(timezone.utc)) if state == "available" else None,
             "last_attempt": _iso_z(datetime.now(timezone.utc)),
         },
