@@ -5,7 +5,7 @@ fastapi==0.162.5
 uvicorn==0.54.0  # the [standard] extras (uvloop, httptools, watchfiles, websockets, yaml) are 26 MB the collector does not use
 psutil==7.2.2
 httpx==0.29.0
-opentelemetry-api==1.45.3  # fastapi's tracing hook calls the logs API the way it was before 1.46, which breaks every request
+opentelemetry-api==1.46.2  # fastapi's tracing hook calls the logs API the way it was before 1.46, which breaks every request
 annotated-doc==0.0.6
 annotated-types==0.8.0
 anyio==4.16.0
