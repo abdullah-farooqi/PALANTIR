@@ -173,6 +173,9 @@ class Settings(BaseSettings):
     HEARTBEAT_RATE_LIMIT_PER_MINUTE: int = Field(
         default=30, ge=0, le=100000, description="Address reports per caller per minute; a host sends one a minute. 0 disables",
     )
+    STREAM_RATE_LIMIT_PER_MINUTE: int = Field(
+        default=120, ge=0, le=100000, description="Streaming requests per caller per minute; a host sends a hello and about one batch a minute. 0 disables",
+    )
     ENROLL_RATE_LIMIT_PER_MINUTE: int = Field(
         default=10, ge=0, le=100000, description="Host registrations per caller per minute. 0 disables",
     )

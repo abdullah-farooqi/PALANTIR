@@ -118,3 +118,17 @@ async def test_rejected_report_log_names_the_sender(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="api.v1.nodes"):
         assert (await _send(monkeypatch, _report(stranger, "http://10.8.0.5:20000"))).status_code == 404
     assert stranger[:12] in caplog.text and "http://10.8.0.5:20000" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_streaming_host_is_never_turned_into_a_pulled_one_by_a_report(monkeypatch):
+    own_key = "own-key-for-heartbeat-tests-0123456789abcdef"
+    node_id, machine = _node(own_key=own_key)
+    with get_sync_session() as session:
+        session.get(MonitoredNode, node_id).collector_url = f"stream://{machine}"
+        session.commit()
+
+    response = await _send(monkeypatch, _report(machine, "http://10.8.0.5:20000", token=own_key))
+
+    assert response.status_code == 409 and "streams" in response.json()["detail"]
+    assert _stored(node_id)[0] == f"stream://{machine}"

@@ -491,7 +491,7 @@ class MetricsService:
             if category == "system":
                 typed = system_typed_values(payload_data)
                 # The per-second rows must sort BEFORE the full snapshot, so "newest system snapshot" is always the full one.
-                sample_rows = await self._cpu_sample_rows(node_id, session)
+                sample_rows = await self._cpu_sample_rows(node_id, session) if self.collector is not None else []  # a streaming host sends its own
                 for sample_row in sample_rows:
                     session.add(sample_row)
                 if sample_rows:
@@ -603,30 +603,43 @@ class MetricsService:
                 logger.debug("Skipping malformed host log event from node %s: %s", node_id, exc)
         return rows
 
+    async def log_resume_point(self, node_id: int, session) -> float:
+        """Where to ask a host for log lines from: just behind the newest one stored."""
+        ceiling = datetime.now(timezone.utc) + timedelta(seconds=LOG_CURSOR_FUTURE_SECONDS)
+        newest = (await _maybe_await(session.execute(
+            select(func.max(LogEvent.event_at)).where(LogEvent.node_id == node_id, LogEvent.event_at <= ceiling)
+        ))).scalar()
+        if newest is None:
+            return (datetime.now(timezone.utc) - timedelta(seconds=70)).timestamp()
+        if newest.tzinfo is None:
+            newest = newest.replace(tzinfo=timezone.utc)
+        # Small overlap protects events sharing a timestamp; event_id makes retries idempotent.
+        return max(0.0, newest.timestamp() - 2.0)
+
+    async def _store_log_rows(self, session, rows: list[dict]) -> List[str]:
+        """Insert parsed log rows once each; returns the messages stored for the first time."""
+        fresh: List[str] = []
+        for start in range(0, len(rows), LOG_INSERT_BATCH):
+            statement = pg_insert(LogEvent).values(rows[start:start + LOG_INSERT_BATCH]).on_conflict_do_nothing(
+                constraint="uq_log_events_node_event"
+            ).returning(LogEvent.message)
+            fresh.extend(row[0] for row in await _maybe_await(session.execute(statement)))
+        await _maybe_await(session.commit())  # per page: the host has already moved past these file lines
+        return fresh
+
+    async def store_log_events(self, node_id: int, session, events: list) -> List[str]:
+        """Log events a host pushed: same parse and same once-only insert as a poll."""
+        return await self._store_log_rows(session, self._log_rows(node_id, events))
+
     async def _collect_logs(self, node_id: int, session) -> None:
         assert self.collector is not None
         fresh: List[str] = []  # messages stored for the first time in this poll
         try:
-            ceiling = datetime.now(timezone.utc) + timedelta(seconds=LOG_CURSOR_FUTURE_SECONDS)
-            newest = (await _maybe_await(session.execute(
-                select(func.max(LogEvent.event_at)).where(LogEvent.node_id == node_id, LogEvent.event_at <= ceiling)
-            ))).scalar()
-            if newest is None:
-                since = (datetime.now(timezone.utc) - timedelta(seconds=70)).timestamp()
-            else:
-                if newest.tzinfo is None:
-                    newest = newest.replace(tzinfo=timezone.utc)
-                # Small overlap protects events sharing a timestamp; event_id makes retries idempotent.
-                since = max(0.0, newest.timestamp() - 2.0)
+            since = await self.log_resume_point(node_id, session)
             for _ in range(LOG_MAX_PAGES):
                 data = (await self.collector.get_logs(since=since)).get("data") or {}
                 rows = self._log_rows(node_id, data.get("events", []))
-                for start in range(0, len(rows), LOG_INSERT_BATCH):
-                    statement = pg_insert(LogEvent).values(rows[start:start + LOG_INSERT_BATCH]).on_conflict_do_nothing(
-                        constraint="uq_log_events_node_event"
-                    ).returning(LogEvent.message)
-                    fresh.extend(row[0] for row in await _maybe_await(session.execute(statement)))
-                await _maybe_await(session.commit())  # per page: the host has already moved past these file lines
+                fresh.extend(await self._store_log_rows(session, rows))
                 last = max((row["event_at"].timestamp() for row in rows), default=since)
                 if not data.get("has_more") or last <= since:
                     break

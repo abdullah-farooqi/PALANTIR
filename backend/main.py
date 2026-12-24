@@ -15,6 +15,7 @@ from core.audit import audit_request
 from core.request_guards import guard_request
 from services.nodes import NodeService
 from api.v1.nodes import router as nodes_router
+from api.v1.stream import router as stream_router
 from api.v1.metrics import router as metrics_router
 from api.v1.alerts import router as alerts_router
 from api.v1.investigations import host_router as host_evidence_router, router as investigations_router
@@ -151,6 +152,7 @@ async def whoami(role: str = Depends(get_api_role)):
 
 # Public API v1 routers
 app.include_router(nodes_router, prefix=settings.API_V1_STR)
+app.include_router(stream_router, prefix=settings.API_V1_STR)  # signed by the host's key, no bearer token
 app.include_router(host_evidence_router, prefix=settings.API_V1_STR)
 app.include_router(metrics_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
 app.include_router(alerts_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_read)])
