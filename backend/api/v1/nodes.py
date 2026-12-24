@@ -16,7 +16,7 @@ from models.pcap_analysis import PcapAnalysisRuns, PcapSeverityScores
 from models.category_status import CategoryCollectionStatus
 from integrations.agent.client import AgentCollectorClient
 from services.node_diagnostics import diagnostics_view
-from services.nodes import CollectorUnavailable, EnrollmentDenied, NodeService
+from services.nodes import STREAM_ADDRESS, CollectorUnavailable, EnrollmentDenied, NodeService
 from services.collection_status import summarize_category_statuses
 from core.config import settings
 from core.cursors import decode_cursor, encode_cursor
@@ -58,6 +58,8 @@ class NodeRegisterRequest(BaseModel):
     @field_validator("collector_url")
     @classmethod
     def validate_collector_url(cls, v: str) -> str:
+        if STREAM_ADDRESS.match(v.strip()):  # a host that connects out has no address to check
+            return v.strip()
         try:
             return validate_collector_url(v)
         except ValueError as err:

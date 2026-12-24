@@ -97,6 +97,38 @@ def test_an_alert_capture_leaves_the_poll_and_still_produces_evidence(node_id, q
     assert _run_scheduled(monkeypatch, queue) == ["queued"]
 
 
+def test_an_alert_capture_for_a_streaming_host_is_unavailable_and_asks_nobody(node_id, queue, monkeypatch):
+    from services.metrics import MetricsService
+
+    class MustNotBeCalled:
+        def __init__(self, *_args, **_kwargs):
+            raise AssertionError("the master cannot call a host that connects out")
+
+    with get_sync_session() as session:
+        session.get(MonitoredNode, node_id).collector_url = "stream://" + uuid4().hex
+        session.commit()
+
+    async def raise_alert():
+        with get_sync_session() as session:
+            event = AlertEvent(node_id=node_id, alert_name="cpu", chart="system.cpu", status="CRITICAL", value=99.0,
+                               triggered_agent=False, received_at=datetime.now(timezone.utc))
+            session.add(event)
+            session.flush()
+            await MetricsService()._investigate(session, node_id, event)
+            session.commit()
+
+    asyncio.run(asyncio.wait_for(raise_alert(), timeout=10))
+    monkeypatch.setattr(investigations, "AgentCollectorClient", MustNotBeCalled)
+    (job, _countdown), = queue
+    with get_sync_session() as session:
+        asyncio.run(investigations.capture_trigger_evidence(session, **job))
+    with get_sync_session() as session:
+        rows = session.execute(select(InvestigationEvidence.status, InvestigationEvidence.error_message).where(
+            InvestigationEvidence.investigation_id == job["investigation_id"])).all()
+
+    assert [status for status, _ in rows] == ["unavailable"] and "connects out" in rows[0][1]
+
+
 def test_an_anomaly_capture_leaves_the_anomaly_pass(node_id, queue, monkeypatch):
     import services.anomaly as anomaly
 

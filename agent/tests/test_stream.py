@@ -157,3 +157,11 @@ def test_the_same_problem_is_logged_once_not_every_minute():
         streamer.tick()
 
     assert len([line for line in lines if "reaching" in line]) == 1
+
+
+def test_a_host_waiting_for_approval_asks_again_within_a_minute_or_so():
+    master = Master(httpx.Response(403, json={"error": "inactive", "detail": "waiting for an admin"}))
+
+    delay = _streamer(master).tick()
+
+    assert stream.INACTIVE_WAIT_SECONDS <= delay <= 2 * stream.INACTIVE_WAIT_SECONDS

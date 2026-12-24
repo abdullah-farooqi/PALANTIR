@@ -224,3 +224,70 @@ async def test_bad_content_is_refused_by_name_and_stores_nothing(host):
         assert response.json()["error"] in {"bad_request", "unsupported_version"}, name
     not_json = await _post(BATCH, machine, None, raw=b"{not json")
     assert not_json.status_code == 400 and _count(MetricSnapshot, node_id) == 0
+
+
+# Enrolment of a streaming host: the master cannot call it, so it takes the host's own key and the machine id in the address.
+from tests.test_host_keys import OWN_KEY, OTHER_KEY, _client as _role_client, _name, _register, fleet  # noqa: E402,F401
+
+
+@pytest.mark.asyncio
+async def test_a_streaming_host_enrols_with_its_own_key_and_waits_for_approval(fleet):
+    machine = uuid4().hex
+    enrolled = await _register("enroll", _name(fleet), f"stream://{machine}", OWN_KEY)
+
+    assert enrolled.status_code == 201 and enrolled.json()["pending_approval"] is True
+    node_id = enrolled.json()["id"]
+    refused = await _post(BATCH, machine, {"protocol": 1, "snapshots": [_snapshot("system")]}, key=OWN_KEY)
+    assert refused.status_code == 403 and refused.json()["error"] == "inactive"  # approval is still pending
+
+    async with _role_client("admin") as client:
+        assert (await client.post(f"/api/v1/nodes/{node_id}/approve")).status_code == 200
+    stored = await _post(BATCH, machine, {"protocol": 1, "snapshots": [_snapshot("system")]}, key=OWN_KEY)
+    assert stored.status_code == 200 and stored.json()["stored"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_streaming_host_cannot_enrol_without_a_key_of_its_own(fleet):
+    for role in ("enroll", "admin"):
+        response = await _register(role, _name(fleet), f"stream://{uuid4().hex}")
+        assert response.status_code in {400, 409}, role
+
+
+@pytest.mark.asyncio
+async def test_the_enroll_token_cannot_take_over_a_host_that_holds_another_key(fleet):
+    machine = uuid4().hex
+    name = _name(fleet)
+    await _register("enroll", name, f"stream://{machine}", OWN_KEY)
+
+    takeover = await _register("enroll", _name(fleet), f"stream://{machine}", OTHER_KEY)
+
+    assert takeover.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_a_streaming_address_must_be_a_plain_machine_id(fleet):
+    for bad in ("stream://", "stream://a b", "stream://x/../y", "stream://" + "a" * 200):
+        assert (await _register("admin", _name(fleet), bad, OWN_KEY)).status_code in {400, 422}, bad
+
+
+# A host that connects out cannot be called, so nothing on the master may try.
+def test_the_poller_leaves_a_streaming_host_alone(host):
+    from workers import metrics_tasks
+
+    node_id, _machine = host
+    with get_sync_session() as session:
+        fast, slow = metrics_tasks._poll_lists(session, datetime.now(timezone.utc))
+
+    assert node_id not in {item[0] for item in fast + slow}
+
+
+@pytest.mark.asyncio
+async def test_calling_a_streaming_host_fails_with_a_plain_reason_and_makes_no_request():
+    import respx
+    from integrations.agent.client import AgentCollectorClient, CollectorRequestError
+
+    with respx.mock(assert_all_called=False) as router:
+        with pytest.raises(CollectorRequestError, match="connects out"):
+            await AgentCollectorClient("stream://abc123", token="k" * 40).get_metrics("system")
+        assert not router.calls
+

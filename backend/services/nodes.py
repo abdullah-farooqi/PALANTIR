@@ -1,4 +1,5 @@
 import hmac
+import re
 import logging
 from typing import List, Optional
 from datetime import datetime, timezone
@@ -37,6 +38,9 @@ def _why_unreachable(exc: Exception) -> str:
     if isinstance(cause, httpx.ConnectError):
         return "could not connect (is the collector running, and the address right?)"
     return "the address did not answer like a PALANTIR collector"
+
+
+STREAM_ADDRESS = re.compile(r"^stream://([A-Za-z0-9._-]{1,128})$")  # the machine ID is the only thing in it
 
 
 def _enroll_refusal(node: MonitoredNode, collector_url: str, agent_token: Optional[str]) -> Optional[str]:
@@ -98,7 +102,13 @@ class NodeService:
         """Register (or update) a node using PALANTIR host collector."""
         if not collector_url:
             raise ValueError("collector_url is required")
-        collector_url = validate_collector_url(collector_url)
+        streaming = STREAM_ADDRESS.match(collector_url.strip())
+        if collector_url.strip().startswith("stream://") and not streaming:
+            raise ValueError("A streaming address is stream:// followed by the host's machine ID")
+        # A streaming host connects out, so there is nothing to call or to check as an address.
+        collector_url = streaming.group(0) if streaming else validate_collector_url(collector_url)
+        if streaming and not agent_token:
+            raise ValueError("A streaming host signs every request with its own key, so it needs one.")
         if enroll_only and not agent_token:
             # The enroll token is on every host and the address is the caller's choice: without a key of its own the
             # master would call that address with the shared key and hand it over.
@@ -107,20 +117,23 @@ class NodeService:
             )
         if not agent_token and not settings.ALLOW_SHARED_AGENT_TOKEN:
             raise ValueError("This host needs a key of its own: run host setup on it again, or give its key (the shared key is turned off).")
-        await ensure_collector_host_allowed(collector_url)
         os_type = os_type.strip().lower() if os_type else "linux"
 
-        try:
-            collector = AgentCollectorClient(collector_url, token=agent_token)
-            info = await collector.info()
-        except Exception as exc:
-            logger.warning("Host collector unreachable during enrollment for %s: %s", hostname, exc)
-            raise CollectorUnavailable(_why_unreachable(exc)) from exc
-        try:
-            capabilities = await collector.capabilities()
-        except Exception as exc:  # the node is still usable; the next poll refreshes capabilities
-            logger.warning("Could not read collector capabilities for %s: %s", hostname, exc)
-            capabilities = None
+        if streaming:
+            info, capabilities = {}, None
+        else:
+            await ensure_collector_host_allowed(collector_url)
+            try:
+                collector = AgentCollectorClient(collector_url, token=agent_token)
+                info = await collector.info()
+            except Exception as exc:
+                logger.warning("Host collector unreachable during enrollment for %s: %s", hostname, exc)
+                raise CollectorUnavailable(_why_unreachable(exc)) from exc
+            try:
+                capabilities = await collector.capabilities()
+            except Exception as exc:  # the node is still usable; the next poll refreshes capabilities
+                logger.warning("Could not read collector capabilities for %s: %s", hostname, exc)
+                capabilities = None
 
         # `os_type` is a platform family constrained to linux/windows in the node
         # registry. Preserve the distro name in the agent's os_release telemetry.
@@ -133,7 +146,7 @@ class NodeService:
         elif os_type not in {"linux", "windows"}:
             os_type = "linux"
 
-        machine_id = str(info.get("machine_id", "")).strip().lower() or None
+        machine_id = streaming.group(1).lower() if streaming else str(info.get("machine_id", "")).strip().lower() or None
 
         # 1. First look up by persistent machine_id if available
         existing = None

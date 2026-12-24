@@ -136,7 +136,7 @@ def _poll_lists(session, now: datetime):
     rows = session.execute(
         select(MonitoredNode, answered)
         .outerjoin(CategoryCollectionStatus, CategoryCollectionStatus.node_id == MonitoredNode.id)
-        .where(MonitoredNode.active == True)  # noqa: E712
+        .where(MonitoredNode.active == True, ~MonitoredNode.collector_url.like("stream://%"))  # noqa: E712  a host that connects out is not polled
         .group_by(MonitoredNode.id).order_by(MonitoredNode.id)
     ).all()
     cutoff = now - timedelta(seconds=settings.NODE_REACHABLE_SECONDS)
