@@ -10,6 +10,11 @@ from urllib.parse import urlsplit
 
 import psutil
 
+import platforms
+
+
+WINDOWS = platforms.detect() == "windows"
+
 
 APP_VERSION = os.getenv("APP_VERSION", "0.1.0")  # the image sets it from its build (git tag or commit)
 
@@ -20,16 +25,17 @@ SCHEMA_VERSION = "1.0"
 logger = logging.getLogger("palantir.agent")
 
 
-HOST_PROC = Path(os.getenv("HOST_PROC", "/host/proc" if Path("/host/proc").exists() else "/proc"))
-
-
-HOST_SYS = Path(os.getenv("HOST_SYS", "/host/sys" if Path("/host/sys").exists() else "/sys"))
-
-
-HOST_ROOT = Path(os.getenv("HOST_ROOT", "/host" if Path("/host").exists() else "/"))
-
-
-HOST_LOG = Path(os.getenv("HOST_LOG", str(HOST_ROOT / "var/log")))
+if WINDOWS:
+    # There is no /proc, /sys or /etc here. Those paths would resolve to C:\proc and C:\etc, which any user can
+    # create and fill with made-up data for a LocalSystem service to believe. "<" cannot be part of a file name.
+    HOST_PROC = HOST_SYS = HOST_ROOT = HOST_LOG = Path("<not-on-windows>")
+    STATE_DIR = Path(os.getenv("ProgramData", r"C:\ProgramData")) / "PALANTIR"
+else:
+    HOST_PROC = Path(os.getenv("HOST_PROC", "/host/proc" if Path("/host/proc").exists() else "/proc"))
+    HOST_SYS = Path(os.getenv("HOST_SYS", "/host/sys" if Path("/host/sys").exists() else "/sys"))
+    HOST_ROOT = Path(os.getenv("HOST_ROOT", "/host" if Path("/host").exists() else "/"))
+    HOST_LOG = Path(os.getenv("HOST_LOG", str(HOST_ROOT / "var/log")))
+    STATE_DIR = Path("/var/lib/palantir-agent")
 
 
 AGENT_TOKEN = os.getenv("PALANTIR_AGENT_TOKEN", "")
@@ -41,12 +47,12 @@ LOG_MIN_PRIORITY = int(os.getenv("LOG_MIN_PRIORITY", "7"))
 LOG_LIMIT_MAX = int(os.getenv("LOG_LIMIT_MAX", "5000"))
 
 
-APP_LOG_GLOBS = [item for item in os.getenv("APP_LOG_GLOBS", f"{HOST_LOG}/**/*.log").split(",") if item]
+APP_LOG_GLOBS = [item for item in os.getenv("APP_LOG_GLOBS", "" if WINDOWS else f"{HOST_LOG}/**/*.log").split(",") if item]
 
 
 # The classic syslog files, read only where no journal carries the same lines (Alpine, minimal and older hosts).
 # Names under HOST_LOG; set to an empty value to read none.
-SYSLOG_FILE_NAMES = [item for item in os.getenv("SYSLOG_FILE_NAMES", "messages,syslog,secure,cron,maillog").split(",") if item]
+SYSLOG_FILE_NAMES = [item for item in os.getenv("SYSLOG_FILE_NAMES", "" if WINDOWS else "messages,syslog,secure,cron,maillog").split(",") if item]
 
 
 # Docker's json-file logs (var/lib/docker/containers/*/*-json.log). Off by default: container output is noisy and
@@ -130,7 +136,7 @@ PROXMOX_API_TOKEN = os.getenv("PROXMOX_API_TOKEN", "")
 PROXMOX_CA_CERT = os.getenv("PROXMOX_CA_CERT", "")
 
 
-LOG_STATE = Path(os.getenv("LOG_STATE", "/var/lib/palantir-agent/log-offsets.json"))
+LOG_STATE = Path(os.getenv("LOG_STATE") or STATE_DIR / "log-offsets.json")
 
 
 SENSITIVE_KEY = re.compile(r"password|passwd|token|secret|api[_-]?key|authorization|credential", re.IGNORECASE)
@@ -251,7 +257,7 @@ def _default_pcap_exclude() -> str:
 PCAP_FILTER_EXCLUDE = os.getenv("PCAP_FILTER_EXCLUDE") or _default_pcap_exclude()
 
 
-PCAP_STORAGE_DIR = Path(os.getenv("PCAP_STORAGE_DIR", "/var/lib/palantir-agent/pcap"))
+PCAP_STORAGE_DIR = Path(os.getenv("PCAP_STORAGE_DIR") or STATE_DIR / "pcap")
 
 
 PCAP_COMPRESSION = os.getenv("PCAP_COMPRESSION", "zstd").strip().lower()

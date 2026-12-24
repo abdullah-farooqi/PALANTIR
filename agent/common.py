@@ -3,6 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+import psutil
+
 import agent_config
 
 
@@ -73,6 +76,8 @@ def _host_net_lines(name: str) -> Iterator[str]:
     namespace (it only has eth0).  PID 1 lives in the host namespace, so /host/proc/1/net/<name>
     is the real host view (wlan0, enp3s0, ...).  Falls back to the container view if unreadable.
     """
+    if agent_config.WINDOWS:
+        return  # no /proc; C:\proc is not it
     for path in (agent_config.HOST_PROC / "1" / "net" / name, agent_config.HOST_PROC / "net" / name, Path("/proc/net") / name):
         try:
             with path.open("r", encoding="utf-8", errors="replace") as stream:
@@ -114,7 +119,19 @@ def _parse_proc_net_dev() -> dict[str, dict[str, int]]:
                 }
             except ValueError:
                 continue
-    return interfaces
+    return interfaces or _psutil_net_counters()
+
+
+def _psutil_net_counters() -> dict[str, dict[str, int]]:
+    """The same counters where there is no /proc/net/dev (Windows, macOS), so the rate sampler works there too."""
+    try:
+        counters = psutil.net_io_counters(pernic=True, nowrap=True)
+    except (OSError, RuntimeError):
+        return {}
+    return {name: {"bytes_sent": item.bytes_sent, "bytes_recv": item.bytes_recv, "packets_sent": item.packets_sent,
+                   "packets_recv": item.packets_recv, "errors_in": item.errin, "errors_out": item.errout,
+                   "drops_in": item.dropin, "drops_out": item.dropout}
+            for name, item in (counters or {}).items()}
 
 
 def _iso_z(value: datetime | None) -> str | None:

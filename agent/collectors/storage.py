@@ -30,10 +30,10 @@ _SKIP_MOUNT_PREFIXES = ("/proc", "/sys", "/dev", "/run", "/snap", "/var/snap", "
 # One thread per mount that can hang: a dead NFS server blocks statvfs in the kernel and nothing can cancel it.
 _STAT_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="palantir-statvfs")
 _STAT_PENDING: dict[str, Future] = {}  # mountpoint -> a call that has not come back yet; never asked twice
-_statvfs = os.statvfs
+_statvfs = getattr(os, "statvfs", None)  # POSIX only; Windows passes its own `stat` below
 
 
-def _stat_mounts(mountpoints: list[str]) -> tuple[dict[str, Any], list[str]]:
+def _stat_mounts(mountpoints: list[str], stat: Any = None, path: Any = _proc_mount_path) -> tuple[dict[str, Any], list[str]]:
     """statvfs for every mount at once, within one shared deadline.
 
     Returns (answers by mountpoint, mountpoints that did not answer in time). A mount whose earlier call is
@@ -48,7 +48,7 @@ def _stat_mounts(mountpoints: list[str]) -> tuple[dict[str, Any], list[str]]:
             unresponsive.append(mountpoint)
             continue
         _STAT_PENDING.pop(mountpoint, None)
-        futures[mountpoint] = _STAT_POOL.submit(_statvfs, _proc_mount_path(mountpoint))
+        futures[mountpoint] = _STAT_POOL.submit(stat or _statvfs, path(mountpoint))
     wait(futures.values(), timeout=agent_config.STORAGE_STAT_TIMEOUT_SECONDS)
     answers: dict[str, Any] = {}
     for mountpoint, future in futures.items():

@@ -7,7 +7,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -16,12 +15,14 @@ import agent_config  # noqa: E402
 from collectors import logs as logs_collector  # noqa: E402
 from routes import telemetry  # noqa: E402
 
-KARACHI = ZoneInfo("Asia/Karachi")  # UTC+5, no daylight saving
+KARACHI = timezone(timedelta(hours=5))  # Asia/Karachi: UTC+5, no daylight saving. No tz database needed here
 
 
 @pytest.fixture
 def karachi_host(tmp_path, monkeypatch):
     """A host whose /etc/localtime says UTC+5."""
+    if not Path("/usr/share/zoneinfo/Asia/Karachi").exists():
+        pytest.skip("needs the Linux time zone database")
     (tmp_path / "etc").mkdir()
     shutil.copy("/usr/share/zoneinfo/Asia/Karachi", tmp_path / "etc" / "localtime")
     monkeypatch.setattr(agent_config, "HOST_ROOT", tmp_path)
@@ -115,6 +116,8 @@ for entry in entries:
 @pytest.fixture
 def fake_journal(tmp_path, monkeypatch):
     """A host journal served by a fake journalctl. Returns a function that fills it."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("needs a fake journalctl script and O_NOFOLLOW")
     host = tmp_path / "host"
     (host / "var/log/journal/machine").mkdir(parents=True)
     (host / "var/log/journal/machine/system.journal").write_bytes(b"")
@@ -213,6 +216,7 @@ def test_a_half_written_line_is_read_whole_on_the_next_poll(fake_journal):
     assert first == [] and [event["message"] for event in second] == ["start of a line"]
 
 
+@pytest.mark.linux_only
 def test_a_native_install_finds_file_logs_and_the_run_journal(tmp_path):
     (tmp_path / "run/log/journal").mkdir(parents=True)
     script = (

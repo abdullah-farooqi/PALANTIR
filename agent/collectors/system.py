@@ -9,7 +9,7 @@ from typing import Any
 import psutil
 
 import agent_config
-from collectors import identity, kernel_stats
+from collectors import identity, kernel_stats, windows
 from common import _read_first_line, _read_text, _status_data
 from samplers import _CPU_SAMPLER, _RATE_SAMPLER
 
@@ -151,6 +151,8 @@ def _reboot_required(os_release: dict[str, str]) -> bool | None:
 
 def _host_hostname() -> str:
     """The HOST's name.  Inside a container socket.gethostname() is the container id, so prefer /etc/hostname."""
+    if agent_config.WINDOWS:
+        return windows.hostname()
     for path in (agent_config.HOST_ROOT / "etc/hostname", Path("/etc/hostname")):
         name = _read_first_line(path, 256)
         if name:
@@ -160,7 +162,9 @@ def _host_hostname() -> str:
 
 def _host_machine_id() -> str:
     """Unique persistent machine ID for this OS / VM / bare-metal host."""
-    for path in (
+    if agent_config.WINDOWS and (guid := windows.machine_id()):
+        return guid
+    for path in () if agent_config.WINDOWS else (
         agent_config.HOST_ROOT / "etc/machine-id",
         Path("/etc/machine-id"),
         agent_config.HOST_ROOT / "var/lib/dbus/machine-id",

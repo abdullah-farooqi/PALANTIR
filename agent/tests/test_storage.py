@@ -39,6 +39,7 @@ def two_mounts(monkeypatch):
     release.set()
 
 
+@pytest.mark.linux_only
 def test_a_hung_mount_does_not_freeze_the_storage_category(two_mounts):
     started = time.monotonic()
     result = storage.collect_storage()
@@ -50,6 +51,7 @@ def test_a_hung_mount_does_not_freeze_the_storage_category(two_mounts):
     assert result["status"] == "partial"
 
 
+@pytest.mark.linux_only
 def test_a_hung_mount_is_not_asked_again_while_the_first_call_still_waits(two_mounts):
     storage.collect_storage()
     storage.collect_storage()

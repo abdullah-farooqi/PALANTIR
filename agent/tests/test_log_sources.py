@@ -39,6 +39,7 @@ def _poll(**kwargs):
     return events
 
 
+@pytest.mark.linux_only
 def test_classic_syslog_files_are_read_when_the_host_has_no_journal(host):
     log_dir = host / "var/log"
     _append(log_dir / "messages", "Dec 22 10:00:00 web01 kernel: old line")
@@ -52,6 +53,7 @@ def test_classic_syslog_files_are_read_when_the_host_has_no_journal(host):
     assert {(event["source"], event["service"]) for event in events} == {("messages", "chronyd"), ("secure", "sshd")}
 
 
+@pytest.mark.linux_only
 def test_a_journal_that_cannot_be_read_does_not_hide_the_classic_files(host, monkeypatch):
     # journalctl is installed and a journal file exists, but reading it fails (permission, damage): the files are all there is.
     journal_dir = host / "var/log/journal"
@@ -74,6 +76,7 @@ def test_a_journal_that_cannot_be_read_does_not_hide_the_classic_files(host, mon
     assert [event["message"] for event in result["data"]["events"]] == ["new line"]
 
 
+@pytest.mark.linux_only
 def test_they_are_skipped_when_the_journal_already_carries_the_same_lines(host):
     log_dir = host / "var/log"
     _append(log_dir / "messages", "Dec 22 10:00:00 web01 kernel: old line")
@@ -100,6 +103,7 @@ def test_the_list_of_classic_files_can_be_emptied(host, monkeypatch):
     assert _poll(journal_active=False) == []
 
 
+@pytest.mark.linux_only
 def test_a_classic_log_replaced_by_a_link_to_another_file_is_never_read(host, tmp_path_factory):
     outside = tmp_path_factory.mktemp("outside") / "shadow"
     outside.write_text("root:$6$secret:19000::::::\n")
@@ -110,6 +114,7 @@ def test_a_classic_log_replaced_by_a_link_to_another_file_is_never_read(host, tm
     assert _poll(journal_active=False) == []
 
 
+@pytest.mark.linux_only
 def test_a_log_and_the_link_to_it_are_read_once(host):
     pod_log = host / "var/log/pods/default_web_uid/nginx/0.log"
     _append(pod_log, "2026-12-22T10:00:00.000000000Z stdout F old")
@@ -186,6 +191,7 @@ def test_an_audit_line_takes_its_time_from_the_audit_stamp():
     assert event["message"] == raw
 
 
+@pytest.mark.linux_only
 def test_docker_container_logs_are_only_read_when_switched_on(host, monkeypatch):
     docker_log = host / "var/lib/docker/containers/c0ffee1234567890/c0ffee1234567890-json.log"
     _append(docker_log, json.dumps({"log": "old\n", "stream": "stdout", "time": "2026-12-22T10:00:00Z"}))

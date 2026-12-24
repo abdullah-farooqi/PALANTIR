@@ -9,14 +9,36 @@ from common import _read_text, _redact_text, _status_data
 from samplers import _CPU_SAMPLER, _RATE_SAMPLER
 
 
+_ATTRS = ("pid", "ppid", "name", "status", "memory_info", "num_threads", "username", "uids", "create_time", "cpu_times", "cmdline")
+
+
+def _ppid_map() -> dict[int, int]:
+    """Every process's parent from one snapshot. psutil on Windows takes a new snapshot per process when asked one
+    by one (1.5 s for 270 processes, 3 ms for this). shortcut: a private psutil function; the version is pinned."""
+    build = getattr(psutil, "_ppid_map", None)
+    return build() if build else {}
+
+
+def _process_infos():
+    attrs = [name for name in _ATTRS if name != "uids" or hasattr(psutil.Process, "uids")]  # POSIX only
+    if not agent_config.WINDOWS:
+        yield from (proc.info for proc in psutil.process_iter(attrs=attrs))
+        return
+    # On Windows "status" costs most of a second and says "running" for nearly everything, so it is left unknown.
+    parents = _ppid_map()
+    for proc in psutil.process_iter(attrs=[name for name in attrs if name not in {"ppid", "status"}]):
+        info = dict(proc.info)
+        info.setdefault("ppid", parents.get(info.get("pid")))
+        yield info
+
+
 def collect_processes() -> dict[str, Any]:
     rates = _RATE_SAMPLER.process_rates()  # % of ONE core, from two real reads; empty until measured
     cores = len(_CPU_SAMPLER.current()["cores"] or []) if _CPU_SAMPLER.current() else 0
     cores = cores or psutil.cpu_count(logical=True) or 1
     rows: list[dict[str, Any]] = []
-    for proc in psutil.process_iter(attrs=["pid", "ppid", "name", "status", "memory_info", "num_threads", "username", "uids", "create_time", "cpu_times", "cmdline"]):
+    for item in _process_infos():
         try:
-            item = proc.info
             pid = item.get("pid")
             memory = item.get("memory_info")
             cpu_times = item.get("cpu_times")

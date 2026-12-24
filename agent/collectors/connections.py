@@ -6,6 +6,9 @@ from collections import Counter
 import socket
 from pathlib import Path
 from typing import Any
+
+import psutil
+
 from common import _host_net_lines, _read_text, _status_data
 import agent_config
 
@@ -70,7 +73,46 @@ def _socket_inode_owners(wanted: set[str]) -> tuple[dict[str, int], int]:
     return owners, denied
 
 
+def _process_name(pid: int) -> str | None:
+    try:
+        return psutil.Process(pid).name() or None
+    except (psutil.Error, OSError):
+        return None
+
+
+def _psutil_connections() -> dict[str, Any]:
+    """The same rows from psutil, for systems without /proc. A table we may not read is said so, never shown as empty."""
+    try:
+        found = psutil.net_connections("inet")
+    except (psutil.AccessDenied, OSError) as exc:
+        return _status_data({"count": None, "truncated": False, "sockets": [], "states": {},
+                             "reason": f"The socket table could not be read: {type(exc).__name__}"}, "permission_denied")
+    states: Counter[str] = Counter()
+    names: dict[int, str | None] = {}
+    rows: list[dict[str, Any]] = []
+    for item in found:
+        kind = "tcp" if item.type == socket.SOCK_STREAM else "udp"
+        state = item.status if kind == "tcp" else "NONE"
+        if kind == "tcp":
+            states[state] += 1
+        if len(rows) >= _MAX_SOCKETS or not item.laddr:
+            continue
+        pid = item.pid or None
+        if pid is not None and pid not in names:
+            names[pid] = _process_name(pid)
+        rows.append({
+            "pid": pid, "process": names.get(pid), "family": "ipv6" if item.family == socket.AF_INET6 else "ipv4", "type": kind,
+            "local_address": item.laddr.ip, "local_port": item.laddr.port,
+            "remote_address": item.raddr.ip if item.raddr else None,
+            "remote_port": item.raddr.port if item.raddr else None,
+            "state": state,
+        })
+    return _status_data({"count": len(found), "truncated": len(found) > len(rows), "sockets": rows, "states": dict(states)})
+
+
 def collect_connections() -> dict[str, Any]:
+    if agent_config.WINDOWS:
+        return _psutil_connections()
     # Read the HOST's socket tables (not this container's) and resolve owners in a single pass.
     parsed: list[dict[str, Any]] = []
     total_count = 0

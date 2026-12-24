@@ -195,6 +195,9 @@ def _discover_k8s_endpoint() -> tuple[str, dict[str, str], str | bool | httpx.Ce
         verify: str | bool = agent_config.KUBERNETES_CA_CERT or False
         return agent_config.KUBERNETES_API_URL, headers, verify
 
+    if agent_config.WINDOWS:
+        return "", {}, False  # the paths below would be user-creatable folders on C:\; only explicit settings count
+
     # In-cluster service account
     sa_token_path = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
     sa_ca_path = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")

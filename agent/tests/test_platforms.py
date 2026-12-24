@@ -49,7 +49,7 @@ def test_a_platform_without_collectors_falls_back_to_linux_instead_of_failing(mo
 
 
 def test_the_canonical_layer_reads_the_selected_platform():
-    assert canonical.COLLECTORS.keys() == platforms.select("linux").collectors.keys()
+    assert canonical.COLLECTORS.keys() == platforms.select().collectors.keys()
     canonical._CANONICAL_CACHE.clear()
     envelope = canonical._canonical_collect("system")
-    assert envelope["status"]["source"] == canonical.PLATFORM.source == "linux-host-collector"
+    assert envelope["status"]["source"] == canonical.PLATFORM.source == platforms.select().source

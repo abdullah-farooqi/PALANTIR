@@ -297,6 +297,7 @@ def test_a_host_with_tens_of_thousands_of_sockets_counts_them_all(monkeypatch, t
     assert result["data"]["count"] == 40_000 and result["data"]["states"]["TIME_WAIT"] == 40_000
 
 
+@pytest.mark.linux_only
 def test_socket_owners_are_found_and_refused_reads_are_counted(monkeypatch, tmp_path):
     fd_dir = tmp_path / "4242" / "fd"
     fd_dir.mkdir(parents=True)
@@ -474,6 +475,7 @@ def test_process_termination_checks_identity_before_signaling(monkeypatch):
     assert process.signals == [signal.SIGTERM]
 
 
+@pytest.mark.linux_only
 def test_terminate_tree_signals_descendants_deepest_first_and_never_the_agent(monkeypatch):
     monkeypatch.setattr(agent_config, "AGENT_TOKEN", "configured-token")
     monkeypatch.setattr(agent_config, "ACTIONS_ENABLED", True)
@@ -584,6 +586,7 @@ def test_vm_action_failures_surface_hypervisor_error_and_unknown_vm_is_404(monke
     assert missing.value.detail["code"] == "not_found"
 
 
+@pytest.mark.linux_only
 def test_firewall_rules_are_read_without_nsenter_when_already_in_the_host_network(monkeypatch, tmp_path):
     (tmp_path / "1/ns").mkdir(parents=True)
     (tmp_path / "1/ns/net").symlink_to("/proc/self/ns/net")  # --net=host: the same namespace

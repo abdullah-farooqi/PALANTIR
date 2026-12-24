@@ -56,6 +56,7 @@ def _void_runit(host: Path, name: str, stat: str) -> None:
     (host / "etc/service" / name).symlink_to(f"/etc/sv/{name}")
 
 
+@pytest.mark.linux_only
 def test_runit_is_found_when_the_service_folder_is_itself_an_absolute_link(host):
     _pid1(host, "runit")
     _void_runit(host, "sshd", "run")
@@ -66,6 +67,7 @@ def test_runit_is_found_when_the_service_folder_is_itself_an_absolute_link(host)
     assert rows["sshd"]["active"] == "active" and rows["cron"]["active"] == "inactive"
 
 
+@pytest.mark.linux_only
 def test_a_relative_link_cannot_lead_outside_the_host_folder(host, tmp_path_factory):
     outside = tmp_path_factory.mktemp("outside")
     (outside / "stat").write_text("run\n")
@@ -82,6 +84,7 @@ def test_systemd_is_recognised_by_the_name_of_pid_1(host):
     assert init_systems.detect_manager() == "systemd"
 
 
+@pytest.mark.linux_only
 def test_openrc_is_recognised_by_its_state_folder_because_pid_1_is_plain_init(host):
     _pid1(host, "init")
     _openrc(host, started=["sshd"])
@@ -117,6 +120,7 @@ def test_a_host_with_no_known_manager_is_none(host):
     assert init_systems.detect_manager() == "none"
 
 
+@pytest.mark.linux_only
 def test_openrc_services_report_state_and_runlevel(host):
     _openrc(host, started=["sshd", "crond"], stopped=["killprocs"], failed=["chronyd"], starting=["networking"])
 
@@ -130,6 +134,7 @@ def test_openrc_services_report_state_and_runlevel(host):
     assert set(rows["sshd"]) == {"unit", "load", "active", "sub", "description"}
 
 
+@pytest.mark.linux_only
 def test_an_openrc_service_that_is_running_but_in_no_runlevel_is_still_listed(host):
     _openrc(host, started=["sysfs"])
     (host / "etc/runlevels/default/sysfs").unlink()
@@ -179,6 +184,7 @@ def test_a_service_command_that_hangs_is_given_up_on(host, monkeypatch):
     assert result["data"]["manager"] == "sysv"
 
 
+@pytest.mark.linux_only
 def test_collect_services_on_openrc_returns_the_existing_shape(host):
     _pid1(host, "init")
     _openrc(host, started=["sshd"], stopped=["killprocs"])

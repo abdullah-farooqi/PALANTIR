@@ -26,8 +26,18 @@ _PROTECTED_NAMES = {"dockerd", "containerd", "containerd-shim", "podman"}
 _PROTECTED_CONTAINER_PREFIX = "palantir-"
 
 
+# Windows stops with a blue screen, or logs everybody out, when one of these ends. Compared without ".exe", any case.
+_WINDOWS_CRITICAL_NAMES = {"system idle process", "system", "registry", "memory compression", "secure system", "smss", "csrss",
+                           "wininit", "winlogon", "services", "lsass", "lsaiso", "svchost", "palantir-collector"}
+
+
 def _own_ancestors() -> set[int]:
-    """Every process above the collector, from /proc (the collector is Linux-only); the parent alone elsewhere."""
+    """Every process above the collector: from /proc on Linux, from psutil where there is none."""
+    if agent_config.WINDOWS:
+        try:
+            return {parent.pid for parent in psutil.Process(os.getpid()).parents()}
+        except psutil.Error:
+            return {os.getppid()}
     found, current = set(), os.getpid()
     try:
         while current > 1 and len(found) < 64:
@@ -42,10 +52,20 @@ def _own_ancestors() -> set[int]:
 def _protected_process_reason(pid: int) -> str | None:
     """Why this process may not be ended from here, or None. A process that has already gone is not protected."""
     try:
+        if agent_config.WINDOWS and pid in (0, 4):
+            return "part of Windows itself"
         if pid == os.getpid() or pid in _own_ancestors():
             return "the collector or something it runs under"
         target = psutil.Process(pid)
-        name = target.name()
+        try:
+            name = target.name()
+        except psutil.AccessDenied:
+            # On Windows a name that cannot be read is most likely a protected process: refuse rather than guess.
+            return "a process whose name cannot be read" if agent_config.WINDOWS else None
+        if agent_config.WINDOWS:
+            name = name.lower().removesuffix(".exe")
+            if name in _WINDOWS_CRITICAL_NAMES:
+                return f"{name}, which Windows or the collector depends on"
         if name in _PROTECTED_NAMES:
             return f"{name}, which the host's containers depend on"
         if name == "sshd" and target.ppid() == 1:
@@ -415,13 +435,14 @@ def canonical_terminate_process(
         raise HTTPException(status_code=400, detail={"code": "missing_start_time", "message": "expected_start_time is required: send the start time of the process you mean."})
     try:
         process = psutil.Process(pid)
+        # First of all: it needs no access rights, unlike reading a protected Windows process.
+        if reason := _protected_process_reason(pid):
+            raise HTTPException(status_code=400, detail={"code": "protected_process", "message": f"Refusing to terminate a protected process: {reason}."})
         current_name = process.name()
         current_start = process.create_time()
         command_line = process.cmdline()
         if not command_line:
             raise HTTPException(status_code=400, detail={"code": "protected_process", "message": "Refusing to terminate kernel threads or processes without a command line."})
-        if reason := _protected_process_reason(pid):
-            raise HTTPException(status_code=400, detail={"code": "protected_process", "message": f"Refusing to terminate a protected process: {reason}."})
         if expected_name is not None and str(expected_name) != current_name:
             raise HTTPException(status_code=409, detail={"code": "process_identity_mismatch", "message": "The process name no longer matches the requested identity."})
         try:
@@ -438,7 +459,8 @@ def canonical_terminate_process(
             raise HTTPException(status_code=400, detail={"code": "protected_pid", "message": "Refusing to terminate a tree that contains a protected process."})
         _audit_action(f"terminate:{signal_name}", str(pid), x_palantir_agent_token, x_palantir_user,
                       {"tree": len(descendants)} if descendants else None)
-        sig = signal.SIGKILL if signal_name == "SIGKILL" else signal.SIGTERM
+        # Windows has no SIGKILL, and its "SIGTERM" already ends the process outright.
+        sig = signal.SIGKILL if signal_name == "SIGKILL" and not agent_config.WINDOWS else signal.SIGTERM
         for child in reversed(descendants):
             try:
                 child.send_signal(sig)
@@ -453,8 +475,11 @@ def canonical_terminate_process(
         raise
     except OSError as exc:
         raise HTTPException(status_code=500, detail={"code": "signal_failed", "message": str(exc)[:300]}) from exc
-    return {"schema_version": agent_config.SCHEMA_VERSION, "success": True, "pid": pid, "signal": signal_name,
-            "descendants_signaled": len(descendants)}
+    reply = {"schema_version": agent_config.SCHEMA_VERSION, "success": True, "pid": pid, "signal": signal_name,
+             "descendants_signaled": len(descendants)}
+    if agent_config.WINDOWS:
+        reply["note"] = "Windows has no graceful signal: the process was ended at once."
+    return reply
 
 
 @router.post("/v1/containers/{container_id}/action")

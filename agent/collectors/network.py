@@ -54,22 +54,7 @@ def _interface_details() -> dict[str, dict[str, Any]]:
 
 
 def collect_network() -> dict[str, Any]:
-    interfaces = _parse_proc_net_dev()
-    if not interfaces:
-        try:
-            for name, counters in psutil.net_io_counters(pernic=True, nowrap=True).items():
-                interfaces[name] = {
-                    "bytes_sent": counters.bytes_sent,
-                    "bytes_recv": counters.bytes_recv,
-                    "packets_sent": counters.packets_sent,
-                    "packets_recv": counters.packets_recv,
-                    "errors_in": counters.errin,
-                    "errors_out": counters.errout,
-                    "drops_in": counters.dropin,
-                    "drops_out": counters.dropout,
-                }
-        except (OSError, RuntimeError):
-            pass
+    interfaces = _parse_proc_net_dev()  # falls back to psutil where there is no /proc
     rates = _RATE_SAMPLER.network_rates()
     details = _interface_details()
     for name, counters in interfaces.items():

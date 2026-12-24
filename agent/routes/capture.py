@@ -55,7 +55,8 @@ def _save_settings(**changes: Any) -> None:
     try:
         _SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         descriptor = os.open(_SETTINGS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(descriptor, 0o600)  # an older, looser file is tightened too
+        if hasattr(os, "fchmod"):  # not on Windows, where the state folder's access list protects the file
+            os.fchmod(descriptor, 0o600)  # an older, looser file is tightened too
         with os.fdopen(descriptor, "w") as stream:
             stream.write(merged)
     except OSError:

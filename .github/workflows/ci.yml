@@ -155,6 +155,30 @@ jobs:
       - name: Run host collector tests
         run: pytest -q agent/tests
 
+  agent-tests-windows:
+    name: Host Collector Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: agent/requirements.txt
+
+      - name: Install host collector and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent/requirements.txt pytest
+
+      - name: Run host collector tests
+        run: python -m pytest -q agent/tests
+
   frontend-build:
     name: Frontend Build & Verification
     runs-on: ubuntu-latest

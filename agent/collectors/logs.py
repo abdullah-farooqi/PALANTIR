@@ -203,6 +203,9 @@ def _log_file_names(journal_active: bool) -> list[str]:
 def _open_log(path: Path):
     """Open a log that really lies in an allowlisted folder. An account that can write under /var/log could
     otherwise swap its log for a symlink to /etc/shadow and have it shipped to the server."""
+    if agent_config.WINDOWS:
+        # The check below needs /proc/self/fd and O_NOFOLLOW. Without it, read no file: Windows logs are event logs.
+        raise OSError("file logs are not read on Windows")
     fd = os.open(os.path.realpath(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         opened = Path(os.readlink(f"/proc/self/fd/{fd}"))  # what was opened, whatever was swapped meanwhile

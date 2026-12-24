@@ -193,6 +193,7 @@ def test_invalid_capture_configuration_is_rejected(tmp_path, field, value):
         manager_for(tmp_path, **{field: value})
 
 
+@pytest.mark.linux_only
 def test_captures_are_readable_only_by_the_collector(tmp_path):
     manager = manager_for(tmp_path / "pcap", compression="gzip")
     add_segment(manager, 10)
@@ -679,6 +680,7 @@ def test_saved_history_settings_survive_a_restart_and_a_damaged_file_is_ignored(
         assert routes._saved_settings() == {}
 
 
+@pytest.mark.linux_only
 def test_the_saved_settings_file_is_private_to_the_collector(tmp_path, monkeypatch):
     from routes import capture as routes
 
