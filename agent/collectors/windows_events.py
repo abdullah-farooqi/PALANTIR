@@ -14,6 +14,7 @@ shortcut: that position is in memory; a restart in the middle of a backlog resum
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import threading
@@ -31,6 +32,8 @@ MAX_EVENT_CHARS = 256_000  # above this only the event's number and time are rea
 MAX_MESSAGE_CHARS = 16_384
 MAX_FIELDS = 40
 MAX_FIELD_CHARS = 1024
+# The master refuses a streamed batch over 8 MiB unpacked, and the snapshots share it.
+REPLY_BUDGET_BYTES = 4 * 1024 * 1024
 COMMAND_TIMEOUT_SECONDS = 8
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
 
@@ -188,6 +191,16 @@ def _read(channel: str, since: float, count: int, redact: bool) -> _Reading:
     return _Reading(events, len(chunks) >= count, None, False)
 
 
+def _fitting(events: list[dict[str, Any]]) -> int:
+    """How many of the events fit in one reply; never none, or the same one would be asked for forever."""
+    size = 0
+    for index, event in enumerate(events):
+        size += len(json.dumps(event))
+        if size > REPLY_BUDGET_BYTES and index:
+            return index
+    return len(events)
+
+
 def collect(since: float, limit: int, redact: bool = True) -> dict[str, Any]:
     """Events from `since` on, oldest first, at most `limit`. `has_more` says the next call will find more."""
     limit = max(1, min(limit, agent_config.LOG_LIMIT_MAX))
@@ -215,11 +228,12 @@ def collect(since: float, limit: int, redact: bool = True) -> dict[str, Any]:
                 more = True
             events.extend(reading.events)
         events.sort(key=lambda event: event["timestamp_epoch"])
-        for event in events[limit:]:  # left for the next call: that channel starts again from there
+        keep = _fitting(events[:limit])
+        for event in events[keep:]:  # left for the next call: that channel starts again from there
             channel = SYSMON if event["source"] == "Sysmon" else event["source"]
             _BEHIND[channel] = min(event["timestamp_epoch"], _BEHIND.get(channel, event["timestamp_epoch"]))
             more = True
-        events = events[:limit]
+        events = events[:keep]
     payload = {"events": events, "next_since": max([since, *(event["timestamp_epoch"] for event in events)]),
                "has_more": more}
     if problems:

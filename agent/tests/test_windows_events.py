@@ -1,4 +1,5 @@
 """Windows event logs, from XML in the shape `wevtutil qe ... /f:RenderedXml /uni:true /e:Events` writes."""
+import json
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -199,6 +200,20 @@ def test_a_small_limit_leaves_the_rest_for_later_without_losing_any(monkeypatch)
         if not data["has_more"]:
             break
     assert len(seen) == 31
+
+
+def test_one_reply_stays_under_the_masters_batch_limit_and_loses_nothing(monkeypatch):
+    system = [(BASE + i, event(record=i, at=BASE + i, message="m" * 16_000)) for i in range(400)]
+    _wevtutil(monkeypatch, channels={"System": system})
+    seen, since = set(), BASE - 1
+    for _ in range(10):
+        data = _read(since)["data"]
+        assert len(json.dumps(data["events"])) < 5 * 1024 * 1024  # the master refuses a batch over 8 MiB
+        seen.update(item["event_id"] for item in data["events"])
+        since = max(since, data["next_since"])
+        if not data["has_more"]:
+            break
+    assert len(seen) == 400
 
 
 def test_a_channel_that_timed_out_is_read_from_where_it_was_next_time(monkeypatch):
