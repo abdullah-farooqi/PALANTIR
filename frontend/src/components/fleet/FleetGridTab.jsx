@@ -7,6 +7,7 @@ import { formatBytes, formatRelative, formatNetworkSpeed } from '../../lib/forma
 
 import { fetchCpuHistory } from '../../hooks/useNodeData';
 import { distroFor } from '../../lib/a11y';
+import { cloudLabel, hostNotices } from '../../lib/hostFacts';
 
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
@@ -51,6 +52,8 @@ function NodeCard({ node, host, onSelect, onRemove, CAN_WRITE, refreshMs }) {
   }
 
   const osInfo = distroFor(host?.os_release, node.os_type);
+  const cloud = cloudLabel(host?.cloud);
+  const notices = hostNotices(host);
   const addressUrl = node.collector_url;
   const cleanAddress = addressUrl ? addressUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '—';
   const ipAddress = cleanAddress.endsWith(':20000') ? cleanAddress.replace(':20000', '') : cleanAddress;
@@ -169,6 +172,15 @@ function NodeCard({ node, host, onSelect, onRemove, CAN_WRITE, refreshMs }) {
           </div>
         </div>
       </div>
+
+      {(cloud || notices.length > 0) && (
+        <p className="host-facts">
+          {cloud && <span title="Where this host runs, as the collector read it from the cloud's metadata or the hardware labels">{cloud}</span>}
+          {isOnline && notices.map((notice) => (
+            <span key={notice.key} className="host-notice" title={notice.title}>{notice.text}</span>
+          ))}
+        </p>
+      )}
 
       {!isOnline ? (
         <p className="host-silent">

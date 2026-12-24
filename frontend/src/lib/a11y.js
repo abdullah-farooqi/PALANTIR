@@ -102,6 +102,8 @@ const DISTROS = [
   [['pop'], 'Pop!_OS', 'pop', 'ubuntu'], [['arch'], 'Arch Linux', 'arch', 'linux'], [['ubuntu'], 'Ubuntu', 'ubuntu', 'linux'],
   [['debian'], 'Debian', 'debian', 'linux'], [['fedora', 'rhel', 'centos', 'rocky', 'almalinux'], 'RedHat/Fedora', 'fedora', 'linux', 'redhat'],
   [['alpine'], 'Alpine', 'alpine', 'linux'],
+  // No icon files for these yet: the proper name, with the generic Linux icon.
+  [['amzn', 'amazon'], 'Amazon Linux', 'linux', 'linux'], [['opensuse', 'suse', 'sles'], 'SUSE', 'linux', 'linux'],
 ];
 
 /**

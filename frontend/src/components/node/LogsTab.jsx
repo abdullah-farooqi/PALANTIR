@@ -120,7 +120,7 @@ export default function LogsTab({ node, scope, setScope, refreshMs, onBack, onCh
             <p>
               {filtered
                 ? 'Widen the time range or clear a filter. Search matches whole words in the message.'
-                : 'The host collector reads systemd journald and allow-listed log files. If this stays empty, check the collector log source on the host.'}
+                : 'The host collector reads the systemd journal where there is one, and allow-listed log files such as syslog and the audit log. If this stays empty, check the collector log source on the host.'}
             </p>
           </div>
         ) : (
