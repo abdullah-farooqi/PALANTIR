@@ -11,13 +11,15 @@ from typing import Any
 import psutil
 
 import agent_config
-from collectors import kernel_stats
+from collectors import kernel_stats, windows
 from common import _host_net_file, _parse_proc_net_dev, _read_first_line, _status_data
 from samplers import _RATE_SAMPLER
 
 
 def _interface_details() -> dict[str, dict[str, Any]]:
     """Link state, speed, MTU, MAC, wired/wireless/virtual kind and IP addresses per interface."""
+    if agent_config.WINDOWS:
+        return windows.interface_details()
     details: dict[str, dict[str, Any]] = {}
     base = agent_config.HOST_SYS / "class/net"
     try:
@@ -116,6 +118,8 @@ _FIREWALL_TTL_SECONDS = 300.0
 
 
 def _firewall_state() -> dict[str, Any]:
+    if agent_config.WINDOWS:
+        return windows.firewall_state()  # keeps its own cache: it is read in the background
     # `nft list ruleset` is comparatively expensive; the ruleset rarely changes, so reuse it for a few minutes.
     now = time.monotonic()
     if _FIREWALL_CACHE["value"] is not None and now - _FIREWALL_CACHE["at"] < _FIREWALL_TTL_SECONDS:

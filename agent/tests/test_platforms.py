@@ -40,7 +40,7 @@ def test_each_selection_gets_its_own_table():
     assert platforms.select("linux").collectors["system"] is not None
 
 
-@pytest.mark.parametrize("reported", ["win32", "darwin", "sunos5"])
+@pytest.mark.parametrize("reported", ["darwin", "sunos5"])
 def test_a_platform_without_collectors_falls_back_to_linux_instead_of_failing(monkeypatch, reported):
     monkeypatch.setattr(sys, "platform", reported)
     chosen = platforms.select()

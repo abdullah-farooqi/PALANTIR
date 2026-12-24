@@ -199,7 +199,7 @@ def diagnostics(x_palantir_agent_token: str | None = Header(default=None)) -> di
             "docker": str(agent_config.DOCKER_SOCKET) if agent_config.DOCKER_SOCKET.exists() else None,
             "lxd": str(agent_config.LXD_SOCKET) if agent_config.LXD_SOCKET.exists() else None,
             "libvirt": str(agent_config.LIBVIRT_SOCKET) if agent_config.LIBVIRT_SOCKET.exists() else None,
-            "dbus": next((str(path) for path in (Path("/host/run/dbus/system_bus_socket"), Path("/run/dbus/system_bus_socket")) if path.exists()), None),
+            "dbus": None if agent_config.WINDOWS else next((str(path) for path in (Path("/host/run/dbus/system_bus_socket"), Path("/run/dbus/system_bus_socket")) if path.exists()), None),
         },
         "tools": {name: bool(shutil.which(name)) for name in ("busctl", "systemctl", "journalctl", "virsh", "nft", "tcpdump", "zstd")},
         "packet_capture": _PCAP_MANAGER.status(),

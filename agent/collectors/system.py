@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import platform
 import re
+import shutil
 import socket
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,9 @@ _CPU_MODEL_CACHE: list[str | None] = []
 def _cpu_model() -> str | None:
     if _CPU_MODEL_CACHE:
         return _CPU_MODEL_CACHE[0]
+    if agent_config.WINDOWS:
+        _CPU_MODEL_CACHE.append(windows.cpu_model())
+        return _CPU_MODEL_CACHE[0]
     found: dict[str, str] = {}
     for line in _read_text(agent_config.HOST_PROC / "cpuinfo", 1_000_000).splitlines():
         key, _, value = line.partition(":")
@@ -101,6 +105,8 @@ def _cpu_model() -> str | None:
 
 
 def _read_os_release() -> dict[str, str]:
+    if agent_config.WINDOWS:
+        return windows.os_release()
     for os_file in (agent_config.HOST_ROOT / "etc/os-release", agent_config.HOST_ROOT / "usr/lib/os-release", Path("/etc/os-release"), Path("/usr/lib/os-release")):
         text = _read_text(os_file, 16_000)
         if not text:
@@ -124,6 +130,9 @@ _PACKAGE_MANAGERS = {
 
 def _package_manager(os_release: dict[str, str]) -> str | None:
     """The distro's package manager, from ID then each ID_LIKE family. Releases that predate dnf say yum."""
+    if agent_config.WINDOWS:
+        # shortcut: winget is installed per user, so a service account usually does not see it and reports null.
+        return "winget" if shutil.which("winget") else None
     distro = os_release.get("ID", "")
     names = [distro, *os_release.get("ID_LIKE", "").split()]
     major = os_release.get("VERSION_ID", "").split(".")[0]
@@ -141,6 +150,8 @@ def _reboot_required(os_release: dict[str, str]) -> bool | None:
     That is the Debian family with update-notifier-common (Ubuntu has it; plain Debian often does not): without the
     package a missing marker says nothing, so it is not read as "no reboot needed".
     shortcut: the RHEL family needs `needs-restarting -r`, a slow dnf call that does not exist in the container."""
+    if agent_config.WINDOWS:
+        return windows.reboot_required()
     if "debian" not in {os_release.get("ID", ""), *os_release.get("ID_LIKE", "").split()}:
         return None
     root = agent_config.HOST_ROOT
@@ -198,15 +209,26 @@ _VIRT_MARKERS = (
 )
 
 
+def _hypervisor(vendor: str | None, product: str | None) -> str | None:
+    haystack = f"{vendor or ''} {product or ''}".lower()
+    return next((label for marker, label in _VIRT_MARKERS if marker in haystack), None)
+
+
 def _virtualization() -> dict[str, Any]:
     """Is this machine itself a virtual machine (and on what)?  is_virtual is None when it cannot be told."""
+    if agent_config.WINDOWS:
+        vendor, product = windows.bios_labels()
+        hypervisor = _hypervisor(vendor, product)
+        # shortcut: no CPU hypervisor flag to read (Windows' own flag is set on real hardware with VBS), so a
+        # virtual machine with made-up labels reads as physical.
+        virtual = True if hypervisor else False if vendor and product else None
+        return {"is_virtual": virtual, "hypervisor": hypervisor, "vendor": vendor, "product": product}
     cpuinfo = _read_text(agent_config.HOST_PROC / "cpuinfo", 1_000_000)
     flags_line = next((line for line in cpuinfo.splitlines() if line.lower().startswith(("flags", "features"))), "")
     dmi = agent_config.HOST_SYS / "class/dmi/id"
     vendor = _read_first_line(dmi / "sys_vendor")
     product = _read_first_line(dmi / "product_name")
-    haystack = f"{vendor or ''} {product or ''}".lower()
-    hypervisor = next((label for marker, label in _VIRT_MARKERS if marker in haystack), None)
+    hypervisor = _hypervisor(vendor, product)
     flagged = " hypervisor" in f" {flags_line}"
     if flagged or hypervisor:
         return {"is_virtual": True, "hypervisor": hypervisor, "vendor": vendor, "product": product}
@@ -243,6 +265,8 @@ def _temperatures() -> list[dict[str, Any]]:
 
 
 def _batteries() -> list[dict[str, Any]]:
+    if agent_config.WINDOWS:
+        return windows.batteries()
     batteries: list[dict[str, Any]] = []
     try:
         supplies = sorted((agent_config.HOST_SYS / "class/power_supply").iterdir())
@@ -256,12 +280,25 @@ def _batteries() -> list[dict[str, Any]]:
     return batteries
 
 
+def _kernel() -> str | None:
+    if agent_config.WINDOWS:
+        return windows.kernel()
+    return _read_first_line(agent_config.HOST_PROC / "sys/kernel/osrelease", 128)
+
+
 def _uptime_seconds() -> float | None:
+    if agent_config.WINDOWS:
+        return windows.uptime_seconds()
     first = _read_first_line(agent_config.HOST_PROC / "uptime", 128)
     try:
         return round(float(first.split()[0]), 1) if first else None
     except (ValueError, IndexError):
         return None
+
+
+def _cpu_times(times: dict[str, float]) -> dict[str, float]:
+    # Windows counts only these; the sampler's zeros for the others would be graphed as measurements.
+    return {key: value for key, value in times.items() if key in {"user", "system", "idle"}} if agent_config.WINDOWS else times
 
 
 def collect_system() -> dict[str, Any]:
@@ -296,7 +333,7 @@ def collect_system() -> dict[str, Any]:
         # Current CPU = mean of the last few 1-second samples. None (not 0) when unavailable.
         "cpu_pct": cpu["cpu_pct"] if cpu else None,
         "cpu_cores_pct": cpu["cores"] if cpu else [],
-        "cpu_times": cpu["times"] if cpu else {},
+        "cpu_times": _cpu_times(cpu["times"]) if cpu else {},
         "cpu_window_seconds": round(cpu["window_samples"] * agent_config.CPU_SAMPLE_INTERVAL, 1) if cpu else None,
         # last 60 one-second samples, oldest first
         "cpu_history": _CPU_SAMPLER.history(60),
@@ -320,7 +357,7 @@ def collect_system() -> dict[str, Any]:
         },
         "load_average": _read_loadavg(),
         "hostname": _host_hostname(),
-        "kernel": _read_first_line(agent_config.HOST_PROC / "sys/kernel/osrelease", 128),
+        "kernel": _kernel(),
         "architecture": platform.machine(),
         "uptime_seconds": _uptime_seconds(),
         "virtualization": _virtualization(),

@@ -135,7 +135,8 @@ def _canonical_data(category: str, original: dict[str, Any]) -> dict[str, Any]:
         if raid is not None and not raid.get("detected"):
             data["raid_details"] = raid
             data["raid"] = None
-            data["raid_status"] = {"state": "unsupported", "reason": "No software RAID arrays were found in /proc/mdstat."}
+            data["raid_status"] = {"state": "unsupported",
+                                   "reason": raid.get("reason") or "No software RAID arrays were found in /proc/mdstat."}
         else:
             data["raid_status"] = {"state": "available", "reason": None}
     elif category == "services":

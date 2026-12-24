@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import agent_config
+from collectors import windows
 from common import _read_first_line
 
 COMMAND_TIMEOUT_SECONDS = 2  # under the 4 s a category may take, so one stuck command cannot make it stale
@@ -108,7 +109,7 @@ def read_sockstat() -> dict[str, Any]:
     }
 
 
-_time_sync_cache: tuple[float, dict[str, Any]] | None = None
+_time_sync_cache: tuple[float, dict[str, Any]] | None = None  # one host, one clock: cleared only by tests
 
 
 def read_time_sync() -> dict[str, Any]:
@@ -123,6 +124,8 @@ def read_time_sync() -> dict[str, Any]:
 
 def _read_time_sync() -> dict[str, Any]:
     """Is the clock disciplined? Log timestamps from an unsynchronised host cannot be lined up with other hosts'."""
+    if agent_config.WINDOWS:
+        return windows.time_sync()
     tool = shutil.which("timedatectl")
     if tool:
         try:
@@ -140,8 +143,13 @@ def _read_time_sync() -> dict[str, Any]:
 
 
 def system_stats() -> dict[str, Any]:
+    if agent_config.WINDOWS:
+        return {**{name: windows.unsupported(name) for name in ("pressure", "file_handles", "entropy")},
+                "time_sync": read_time_sync()}
     return {"pressure": read_pressure(), "file_handles": read_file_handles(), "entropy": read_entropy(), "time_sync": read_time_sync()}
 
 
 def network_stats() -> dict[str, Any]:
+    if agent_config.WINDOWS:
+        return {"conntrack": windows.unsupported("conntrack"), "sockets": windows.socket_counts()}
     return {"conntrack": read_conntrack(), "sockets": read_sockstat()}

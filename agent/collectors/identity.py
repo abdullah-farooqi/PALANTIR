@@ -16,6 +16,7 @@ from typing import Any, Callable
 import httpx
 
 import agent_config
+from collectors import windows
 from common import _now, _read_first_line
 
 _METADATA_HOST = "http://169.254.169.254"
@@ -42,6 +43,8 @@ _THREAD: dict[str, threading.Thread | None] = {"refresher": None}
 
 
 def read_dmi() -> dict[str, str]:
+    if agent_config.WINDOWS:
+        return windows.read_dmi()
     folder = agent_config.HOST_SYS / "class/dmi/id"
     names = ("sys_vendor", "product_name", "product_version", "bios_vendor", "board_asset_tag", "chassis_asset_tag")
     return {name: _read_first_line(folder / name, 128) or "" for name in names}
@@ -178,6 +181,8 @@ def snapshot() -> dict[str, Any]:
 
 def refresh(client: httpx.Client | None = None) -> None:
     """One probe: re-read the labels and, for a cloud with a reader, ask its metadata service."""
+    if agent_config.WINDOWS:
+        windows.refresh_chassis_tag()
     dmi = read_dmi()
     block = _block(*detect_provider(dmi))
     with _LOCK:

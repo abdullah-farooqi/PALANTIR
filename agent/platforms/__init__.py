@@ -32,8 +32,12 @@ def _linux() -> CollectorTable:
     return import_module("platforms.linux").build_collectors()
 
 
+def _windows() -> CollectorTable:
+    return import_module("platforms.windows").build_collectors()
+
+
 # Loaders run on first use, so a host never imports another operating system's collectors.
-_LOADERS: dict[str, Callable[[], CollectorTable]] = {"linux": _linux}
+_LOADERS: dict[str, Callable[[], CollectorTable]] = {"linux": _linux, "windows": _windows}
 
 
 def detect() -> str:
@@ -48,7 +52,7 @@ def detect() -> str:
 
 def select(name: str | None = None) -> Platform:
     """The platform named, or the detected one. Without collectors of its own it falls back to Linux, as
-    before, and says so in its name: a Windows host must not report `windows-host-collector` for Linux code."""
+    before, and says so in its name: a macOS host must not report `macos-host-collector` for Linux code."""
     wanted = name or detect()
     loader = _LOADERS.get(wanted)
     if loader is None:

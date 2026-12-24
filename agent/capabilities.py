@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from collectors import init_systems
+from collectors import init_systems, windows
 from collectors.containers import _discover_k8s_endpoint
 from collectors.logs import journal_dirs
 from collectors.network import _firewall_state
@@ -38,7 +38,20 @@ def discover_capabilities() -> dict[str, Any]:
     return {**capabilities, **_live_capabilities()}
 
 
+def _probe_windows() -> dict[str, Any]:
+    capabilities = {name: {"status": "available", "source": "windows host collector"} for name in agent_config.CATEGORIES}
+    capabilities["services"] = {"status": "available" if windows.services() is not None else "unavailable",
+                                "source": "windows-scm", "reason": None}
+    for name in ("containers", "vms", "temperatures", "load_average", "pressure", "raid"):
+        capabilities[name] = windows.unsupported(name)
+    capabilities["logs"] = {"status": "unavailable", "sources": [], "reason": "Windows event logs are not read yet."}
+    capabilities["firewall"] = _firewall_state()
+    return capabilities
+
+
 def _probe_host() -> dict[str, Any]:
+    if agent_config.WINDOWS:
+        return _probe_windows()
     capabilities = {name: {"status": "available", "source": "linux host collector"} for name in agent_config.CATEGORIES}
     manager = init_systems.detect_manager()
     capabilities["services"] = {
