@@ -29,7 +29,7 @@ logger = logging.getLogger("palantir.audit")
 CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 EVIDENCE_READS = re.compile(r"/(download|stream|export)$|/containers/[^/]+/logs$")
 # Constant and harmless when they succeed (one heartbeat a minute per host, a question to the copilot); a refusal is still recorded.
-QUIET_WHEN_ALLOWED = {"/api/v1/nodes/heartbeat", "/api/v1/copilot/query"}
+QUIET_WHEN_ALLOWED = {"/api/v1/nodes/heartbeat", "/api/v1/stream/hello", "/api/v1/stream/batch", "/api/v1/copilot/query"}
 DENIED_ROWS_PER_MINUTE = 30
 ACTOR_MAX_LENGTH = 128
 

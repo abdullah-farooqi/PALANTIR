@@ -78,7 +78,9 @@ async def guard_request(request: Request, call_next):
     now = time.time()
     path = request.url.path.rstrip("/")
     named = {("POST", "/api/v1/nodes/heartbeat"): ("heartbeat", settings.HEARTBEAT_RATE_LIMIT_PER_MINUTE),
-             ("POST", "/api/v1/nodes"): ("enroll", settings.ENROLL_RATE_LIMIT_PER_MINUTE)}.get((request.method, path))
+             ("POST", "/api/v1/nodes"): ("enroll", settings.ENROLL_RATE_LIMIT_PER_MINUTE),
+             ("POST", "/api/v1/stream/hello"): ("stream", settings.STREAM_RATE_LIMIT_PER_MINUTE),
+             ("POST", "/api/v1/stream/batch"): ("stream", settings.STREAM_RATE_LIMIT_PER_MINUTE)}.get((request.method, path))
     if named and named[1]:
         wait = bucket_limiter.retry_after(f"{named[0]}|{client}", named[1], now)
         if wait:

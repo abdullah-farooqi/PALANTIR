@@ -88,6 +88,8 @@ async def apply_heartbeat(
         raise HeartbeatRejected(404, "No enrolled host has this machine ID; enroll it first")
     if not node.active:  # a deactivated host stays deactivated
         return {"status": "ignored", "node_id": node.id}
+    if (node.collector_url or "").startswith("stream://"):  # it connects out, so it has no address to report
+        raise HeartbeatRejected(409, "This host streams to the master, so it must not report an address. Turn the heartbeat off on it")
     if node.heartbeat_ts is not None and timestamp <= node.heartbeat_ts:
         raise HeartbeatRejected(409, "This heartbeat is older than one already accepted")
 

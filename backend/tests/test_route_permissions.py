@@ -20,7 +20,8 @@ TOKENS = {
 }
 LEVELS = ["read", "analyst", "operator", "admin"]  # each level may do what the ones before it may
 
-PUBLIC = {("GET", "/healthz"), ("POST", "/api/v1/nodes/heartbeat")}  # heartbeat proves itself with an HMAC
+PUBLIC = {("GET", "/healthz"), ("POST", "/api/v1/nodes/heartbeat"),
+          ("POST", "/api/v1/stream/hello"), ("POST", "/api/v1/stream/batch")}  # these prove themselves with an HMAC
 ENROLL = {("POST", "/api/v1/nodes")}
 # Writes a read-only account may make (a question to the copilot changes nothing).
 READ_WRITES = {("POST", "/api/v1/copilot/query")}

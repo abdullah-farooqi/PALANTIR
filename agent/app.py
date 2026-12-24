@@ -4,10 +4,12 @@ import os
 
 from fastapi import FastAPI
 import heartbeat
+import stream
 
 import agent_config
 from routes import actions, capture, telemetry
-from canonical import PLATFORM
+from canonical import COLLECTORS, PLATFORM
+from collectors.logs import collect_logs
 from collectors import identity
 from collectors.system import _host_machine_id
 from routes.capture import _PCAP_MANAGER
@@ -53,7 +55,7 @@ def _warn_open_collector() -> None:
 @app.on_event("startup")
 def _start_heartbeat() -> None:
     master_url = os.getenv("PALANTIR_MASTER_URL", "").strip()
-    if not master_url:
+    if not master_url or os.getenv("PALANTIR_STREAM", "").strip() == "1":  # a streaming host has no address to report
         return
     if not agent_config.AGENT_TOKEN:
         print("[palantir-collector] heartbeat needs PALANTIR_AGENT_TOKEN; not started", flush=True)
@@ -64,4 +66,19 @@ def _start_heartbeat() -> None:
         override=os.getenv("PALANTIR_ADVERTISE_URL", "").strip(),
         ca_file=os.getenv("PALANTIR_MASTER_CA", "").strip(),
         log=lambda message: print(message, flush=True),
+    )
+
+
+@app.on_event("startup")
+def _start_stream() -> None:
+    if os.getenv("PALANTIR_STREAM", "").strip() != "1":
+        return
+    master_url = os.getenv("PALANTIR_MASTER_URL", "").strip()
+    if not master_url or not agent_config.AGENT_TOKEN:
+        print("[palantir-collector] streaming needs PALANTIR_MASTER_URL and PALANTIR_AGENT_TOKEN; not started", flush=True)
+        return
+    stream.start(
+        master_url=master_url, key=agent_config.AGENT_TOKEN, machine_id=_host_machine_id, collectors=COLLECTORS,
+        read_logs=lambda since, limit: collect_logs(since, limit), ca_file=os.getenv("PALANTIR_MASTER_CA", "").strip(),
+        version=agent_config.APP_VERSION, log=lambda message: print(message, flush=True),
     )
