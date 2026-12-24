@@ -233,7 +233,7 @@ function Invoke-CollectorSetup {
     if ($Uninstall) {
         if ($DryRun) { Write-Host "+ stop and remove the service $ServiceName, delete $InstallDir, keep $DataDir"; return }
         if (Test-CollectorService) {
-            Invoke-ServiceTool $serviceExe 'stop'
+            Invoke-ServiceTool $serviceExe 'stopwait'
             Invoke-ServiceTool $serviceExe 'uninstall'
         }
         if (Test-Path -LiteralPath $serviceExe) { Remove-Item -LiteralPath $InstallDir -Recurse -Force }
@@ -276,7 +276,7 @@ function Invoke-CollectorSetup {
     Protect-Folder $InstallDir
     Protect-Folder $DataDir
     New-Item -ItemType Directory -Force -Path "$DataDir\config", "$DataDir\logs", $serviceDir | Out-Null
-    if ($upgrade) { Invoke-ServiceTool $serviceExe 'stop' }
+    if ($upgrade) { Invoke-ServiceTool $serviceExe 'stopwait' }  # "stop" returns while the folder is still in use
 
     Copy-Agent (Join-Path $RepoRoot 'agent') $agentDir
     Install-Venv $python "$InstallDir\venv" "$agentDir\requirements.txt"

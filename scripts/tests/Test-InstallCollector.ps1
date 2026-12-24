@@ -84,12 +84,13 @@ try {
     $calls.Clear()
     Invoke-CollectorSetup -WinSW $fake -InstallDir $install -DataDir $data *>&1 | Out-Null
     Check 'an upgrade keeps the master address it had' (($calls -join ',') -match 'register http://192\.0\.2\.1:18765')
-    Check 'an upgrade stops the service, then starts the new code' (($calls -join ',') -match 'service stop,.*venv,.*service start' -and ($calls -join ',') -notmatch 'service install')
+    # "stop" returns while the old program still holds the folder that is about to be replaced.
+    Check 'an upgrade waits for the service to stop, then starts the new code' (($calls -join ',') -match 'service stopwait,.*venv,.*service start' -and ($calls -join ',') -notmatch 'service install')
     Check 'an upgrade keeps the key' ((Get-Content -LiteralPath (Join-Path $data 'config\agent.key') -TotalCount 1) -eq $key)
 
     $calls.Clear()
     Invoke-CollectorSetup -Uninstall -InstallDir $install -DataDir $data *>&1 | Out-Null
-    Check 'uninstall stops and removes the service and the program' (($calls -join ',') -eq 'service stop,service uninstall' -and -not (Test-Path $install))
+    Check 'uninstall waits for the service to stop, then removes it and the program' (($calls -join ',') -eq 'service stopwait,service uninstall' -and -not (Test-Path $install))
     Check 'uninstall keeps the key, so a reinstall is the same host' (Test-Path (Join-Path $data 'config\agent.key'))
     Check 'no master address on a first install is an error' (Refuses { Invoke-CollectorSetup -WinSW $fake -InstallDir (Join-Path $work 'i2') -DataDir (Join-Path $work 'd2') })
 }
