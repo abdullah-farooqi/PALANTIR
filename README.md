@@ -148,7 +148,7 @@ A Windows host runs the collector as a native service, not in Docker. It only co
 
 | Monitored host | What has been tested | Tier |
 |---|---|---|
-| Windows 11 (x64) | Unit tests on saved samples, and live collection on one Windows 11 Enterprise laptop without administrator rights. Installing the service and streaming to a real master have not been tested. | Experimental |
+| Windows 11 (x64) | Unit tests on saved samples, and one Windows 11 Enterprise laptop: installed as a service and streaming to a test master over plain `http` on a LAN, where the host and a test Application event arrived. Restart on failure, log rotation, upgrade, uninstall and `https` have not been tested. | Experimental |
 
 You need Python 3.10 or newer installed for all users (`winget install Python.Python.3.12 --scope machine`), a copy of this repository, and a PowerShell opened as administrator. The installer downloads the Python packages from PyPI and WinSW 2.12.0 (the service wrapper, checked against a pinned SHA-256) from GitHub; `-WinSW <file>` uses a copy you already have.
 
@@ -172,7 +172,7 @@ You need Python 3.10 or newer installed for all users (`winget install Python.Py
 
 Running the installer again upgrades the service and keeps the host's key; `-Uninstall` removes it. The service's log is in `%ProgramData%\PALANTIR\logs`.
 
-Not on Windows yet: containers, virtual machines and packet capture. Event logs arrive in the host's logs, but the master has no alert rules for them yet. The root-disk alert does not fire (it looks for `/`); the alert on the fullest disk does. Details are in [docs/agent-contract.md](docs/agent-contract.md#windows-hosts).
+Not on Windows yet: containers, virtual machines and packet capture. Event logs arrive in the host's logs, but the master has no alert rules for them yet. The host card shows no Disk figure and the root-disk alert does not fire (the master looks for `/`); the alert on the fullest disk does. The card's CPU history stays empty, as for any streaming host: the master only fetches CPU samples from hosts it polls. Details are in [docs/agent-contract.md](docs/agent-contract.md#windows-hosts).
 
 ---
 

@@ -94,7 +94,13 @@ folders in the drive root, so a LocalSystem service must not read or trust these
 | 15 | Run `wevtutil` with `/uni:true /e:Events`: the default output is not UTF-8, and without a root element it is not one XML document |
 | 15 | `wevtutil` is fast enough; `pywin32` is not needed (decision B7) |
 
-## 4. Not measured
+## 4. Measured later, on the installed service
 
-Behaviour as LocalSystem (elevated was measured as an administrator), a real service's `CTRL_BREAK_EVENT`, a mapped drive with a dead
+The service runs as LocalSystem. One `/v1/snapshot` took 2.3 s with `system`, `storage`, `network`, `services`,
+`processes` and `connections` all `available`, so process collection fits the category limit. The log capability
+listed Security, System and Application as readable.
+
+## 5. Not measured
+
+A real service's `CTRL_BREAK_EVENT`, a mapped drive with a dead
 server, BIOS labels on an AWS or Azure Windows VM, Windows Server, and reboot behaviour.
