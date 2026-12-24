@@ -72,6 +72,32 @@ Files stay pinned until released or until the snapshot expires. `status.history`
 reports the seconds and bytes really retained. PCAP access still requires
 `PALANTIR_AGENT_TOKEN`.
 
+## Windows hosts
+
+A Windows host serves and streams the same payload shapes, with
+`windows-host-collector` as the status source. The differences:
+
+- `containers` and `virtual_machines` report `unsupported` with a reason, and RAID
+  is reported as not detected with a reason.
+- `services` come from the Service Control Manager (`manager` is `windows-scm`).
+  No service is reported as `failed`.
+- CPU times hold `user`, `system` and `idle` only, and there is no load average.
+- Filesystems are drive letters (`C:\`), so nothing has the mount point `/`.
+- Logs are event logs read through `wevtutil`; no log file is read. The source is
+  `System`, `Application`, `Security` or `Sysmon`, and every message starts with
+  `[Source/EventID]` in any display language. Read: critical, error and warning
+  events of System and Application, System 104 and 7045, Security 1102, 4625,
+  4720, 4732 and 4698, and everything from Sysmon where it is already installed.
+  4698 is only written when "Other Object Access Events" auditing is on. One read
+  takes at most 500 events per channel and 4 MiB in all, and `has_more` says that
+  more wait. A message is cut at 16384 characters and an event keeps 40 data
+  values of 1024 characters; of an event over 256000 characters only its number and
+  time are read. A channel the account may not read is named in `reason`. The
+  place in a backlog is kept in memory.
+- Windows has no graceful signal: `SIGTERM` and `SIGKILL` both end a process at
+  once, and the reply says so in `note`. Protected system processes are refused.
+- Packet capture is not available. The installer sets `PCAP_ENABLED=0`.
+
 ## Configuration
 
 New settings are optional for existing deployments:
@@ -95,6 +121,9 @@ New settings are optional for existing deployments:
 | `PCAP_MAX_PINNED_SIZE_MB` | same as total | Limit for the evidence waiting to be fetched, inside the total |
 | `APP_VERSION` | `0.1.0` | Reported as `collector_version`; the image sets it from its build |
 | `PCAP_SNAPSHOT_TTL_SECONDS` | `21600` | How long unfetched evidence is kept |
+| `PALANTIR_AGENT_TOKEN_FILE` | unset | File whose first line is the host's key, used when `PALANTIR_AGENT_TOKEN` is unset |
+| `PALANTIR_STREAM` | unset | `1` sends telemetry and logs to `PALANTIR_MASTER_URL` instead of waiting to be polled |
+| `PALANTIR_MASTER_CA` | unset | Certificate authority file for an `https` master |
 
 `PCAP_MAX_FILES` is no longer used. Below 512 MB free on the capture disk, history
 is given up oldest first and capture pauses until space returns.

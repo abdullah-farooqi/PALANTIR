@@ -5,7 +5,7 @@
 .DESCRIPTION
   Run from an elevated PowerShell in a copy of the repository:
 
-    .\scripts\Install-Collector.ps1 -MasterUrl https://master:8443 -MasterCa .\palantir-ca.crt
+    .\scripts\Install-Collector.ps1 -MasterUrl https://master:8444 -MasterCa .\palantir-ca.crt
 
   The collector only connects out. It listens on 127.0.0.1 only and no firewall rule is made.
   To register the host, the enroll token is taken from PALANTIR_ENROLL_TOKEN or asked for without echo. It is
@@ -237,7 +237,7 @@ function Invoke-CollectorSetup {
 
     $upgrade = Test-CollectorService
     if (-not $MasterUrl) { $MasterUrl = Get-ServiceSetting $serviceXml 'PALANTIR_MASTER_URL' }
-    if (-not $MasterUrl) { throw 'Give the master address: -MasterUrl https://<master>:8443' }
+    if (-not $MasterUrl) { throw 'Give the master address: -MasterUrl https://<master>:8444' }
     $MasterUrl = $MasterUrl.TrimEnd('/')
     Assert-MasterUrl $MasterUrl
     $caFile = ''

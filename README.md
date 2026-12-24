@@ -142,6 +142,38 @@ docker ps --filter "name=palantir-collector"
 docker logs -f --tail 50 palantir-collector
 ```
 
+### Windows hosts (experimental)
+
+A Windows host runs the collector as a native service, not in Docker. It only connects out to the master: it listens on `127.0.0.1` alone and no firewall rule is made.
+
+| Monitored host | What has been tested | Tier |
+|---|---|---|
+| Windows 11 (x64) | Unit tests on saved samples, and live collection on one Windows 11 Enterprise laptop without administrator rights. Installing the service and streaming to a real master have not been tested. | Experimental |
+
+You need Python 3.10 or newer installed for all users (`winget install Python.Python.3.12 --scope machine`), a copy of this repository, and a PowerShell opened as administrator. The installer downloads the Python packages from PyPI and WinSW 2.12.0 (the service wrapper, checked against a pinned SHA-256) from GitHub; `-WinSW <file>` uses a copy you already have.
+
+1. Fetch the master's certificate authority and print its fingerprint. It must equal the `PALANTIR_MASTER_CA_SHA256` the master setup printed.
+
+   ```powershell
+   curl.exe -sk -o palantir-ca.crt https://<master-ip>:8444/palantir-ca.crt
+   ```
+
+   ```powershell
+   $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2("$PWD\palantir-ca.crt"); [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)).Replace('-','')
+   ```
+
+2. Install. It asks for the enroll token without showing it. Add `-DryRun` first to see every step without changing anything.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\Install-Collector.ps1 -MasterUrl https://<master-ip>:8444 -MasterCa .\palantir-ca.crt
+   ```
+
+3. Approve the host in the UI.
+
+Running the installer again upgrades the service and keeps the host's key; `-Uninstall` removes it. The service's log is in `%ProgramData%\PALANTIR\logs`.
+
+Not on Windows yet: containers, virtual machines and packet capture. Event logs arrive in the host's logs, but the master has no alert rules for them yet. The root-disk alert does not fire (it looks for `/`); the alert on the fullest disk does. Details are in [docs/agent-contract.md](docs/agent-contract.md#windows-hosts).
+
 ---
 
 ## 3. VirtualBox / NAT VM Networking Guide
@@ -523,6 +555,7 @@ PALANTIR/
 │   ├── Automatic-Build-And-Push-Docker-Image.sh # Automated Docker build & push
 │   ├── Automatic-VM-Setup-For-NAT.sh           # Port forwarding for VMs behind NAT
 │   ├── Install-Collector-Service.sh            # Native collector: systemd, OpenRC or runit (needs root)
+│   ├── Install-Collector.ps1                   # Windows collector service (elevated PowerShell)
 │   └── tests/              # Installer tests with every tool stubbed
 ├── sql/
 │   ├── init.sql            # PostgreSQL schema, indexes & time partitions
