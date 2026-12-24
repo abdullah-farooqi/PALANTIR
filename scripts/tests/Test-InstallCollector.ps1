@@ -97,8 +97,30 @@ finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# --- the real access lists need an elevated shell (a CI runner has one) -----------------------------------------------
 . $script  # the real functions again
+
+# --- a paste that did not arrive: the console gave one character for a whole token ------------------------------------
+$savedToken = $env:PALANTIR_ENROLL_TOKEN
+Remove-Item Env:PALANTIR_ENROLL_TOKEN -ErrorAction SilentlyContinue
+$full = 'e' * 40
+$script:typed = @([string][char]22)
+$script:asked = 0
+$script:sent = ''
+function Read-Host { $script:asked++; ConvertTo-SecureString $script:typed[[Math]::Min($script:asked, $script:typed.Count) - 1] -AsPlainText -Force }
+function Fake-Python { $script:sent = @($input) -join ''; $global:LASTEXITCODE = 0; 'pending' }
+$problem = ''
+try { Register-Host 'Fake-Python' 'C:\agent' 'C:\key' 'http://192.0.2.1:1' '' *>&1 | Out-Null } catch { $problem = "$_" }
+Check 'a cut-off token is asked for again, then reported, and never sent' ($asked -eq 3 -and -not $sent -and $problem -match 'did not arrive')
+
+$script:typed = @([string][char]22, "  $full ")
+$script:asked = 0
+$output = (Register-Host 'Fake-Python' 'C:\agent' 'C:\key' 'http://192.0.2.1:1' '' *>&1 | Out-String)
+Check 'a second paste that arrives whole is sent, without its spaces' ($asked -eq 2 -and ($sent | ConvertFrom-Json).enroll_token -ceq $full)
+Check 'the token is not shown' (-not $output.Contains($full))
+Remove-Item Function:\Read-Host
+$env:PALANTIR_ENROLL_TOKEN = $savedToken
+
+# --- the real access lists need an elevated shell (a CI runner has one) -----------------------------------------------
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ((New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $folder = Join-Path ([IO.Path]::GetTempPath()) ("palantir-acl-" + [Guid]::NewGuid().ToString('N'))

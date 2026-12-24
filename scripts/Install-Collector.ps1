@@ -168,12 +168,18 @@ function Install-Venv([string]$Python, [string]$Venv, [string]$Requirements) {
 }
 
 function Read-EnrollToken {
-    if ($env:PALANTIR_ENROLL_TOKEN) { return $env:PALANTIR_ENROLL_TOKEN }
-    try { $secure = Read-Host -AsSecureString 'Enroll token from the master (empty: do not register now)' }
-    catch { return '' }  # no one to ask
-    $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-    try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+    if ($env:PALANTIR_ENROLL_TOKEN) { return $env:PALANTIR_ENROLL_TOKEN.Trim() }
+    foreach ($attempt in 1..3) {
+        try { $secure = Read-Host -AsSecureString 'Enroll token from the master (empty: do not register now)' }
+        catch { return '' }  # no one to ask
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer).Trim() }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+        # The master takes no token shorter than 32 characters: fewer means the paste did not arrive.
+        if (-not $token -or $token.Length -ge 32) { return $token }
+        Write-Warning "Only $($token.Length) character(s) arrived, and a token has at least 32. Paste with a right-click: Ctrl+V does not work here in every console."
+    }
+    throw 'The token did not arrive whole in three tries. The service is installed; set PALANTIR_ENROLL_TOKEN in this window and run this again.'
 }
 
 function Register-Host([string]$Python, [string]$AgentDir, [string]$KeyFile, [string]$MasterUrl, [string]$CaFile) {

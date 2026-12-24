@@ -162,7 +162,7 @@ You need Python 3.10 or newer installed for all users (`winget install Python.Py
    $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2("$PWD\palantir-ca.crt"); [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)).Replace('-','')
    ```
 
-2. Install. It asks for the enroll token without showing it. Add `-DryRun` first to see every step without changing anything.
+2. Install. It asks for the enroll token without showing it; paste it with a right-click. Add `-DryRun` first to see every step without changing anything.
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\Install-Collector.ps1 -MasterUrl https://<master-ip>:8444 -MasterCa .\palantir-ca.crt
