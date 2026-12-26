@@ -49,7 +49,7 @@ respx==0.23.1
 scapy==2.8.0
 six==1.17.0
 sqlalchemy==2.1.10
-starlette==1.10.0
+starlette==1.11.2
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 tzlocal==5.4.5
